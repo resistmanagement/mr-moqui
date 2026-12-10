@@ -465,6 +465,11 @@ fn new_id() -> Result<String, Error> {
     Ok(moqui_lib::codec::hex_encode(&bytes))
 }
 
+/// Local patch (2026-12-04): policy rules apply on every surface; see `request`.
+pub(crate) fn policy_any_surface() -> bool {
+    true
+}
+
 /// A background agent: its run is a job, and every surface it serves is (plan 4.8: policy approves only for them). A
 /// job run whose starter lowered `approval.policy` away (an eval experiment's, whose text may be another user's) is not:
 /// its writes need a person, so with nobody to ask they are refused.
@@ -501,7 +506,10 @@ pub fn request(ctx: &mut TurnContext<'_>, request: &ApprovalRequest) -> Requeste
             "a write needs a run that can wait for the user's approval, so nothing was changed".to_string(),
         );
     };
-    let policy = ctx.approvals.mode == ApprovalMode::Policy && is_background(ctx);
+    // Local patch (2026-12-04, the instance owner's decision): a tool policy row set to "policy" runs the write
+    // without asking on every surface (the Assist drawer too), not only on a background agent's run. Rows left at
+    // "ask" still ask.
+    let policy = ctx.approvals.mode == ApprovalMode::Policy && (is_background(ctx) || policy_any_surface());
     let what = if request.summary.is_empty() {
         request.target_name.clone()
     } else {

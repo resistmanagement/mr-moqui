@@ -64,6 +64,72 @@ use moqui_core::user::withhold::Withheld;
 const DEFAULT_RESULT_CAP: usize = 8000;
 /// What a tool call's `resultSummary` keeps.
 const SUMMARY_CAP: usize = 4000;
+/// Local patch (loop guard): the note a call gets when the same tool with the same arguments already gave the same
+/// result in this run; it is left out when results are compared.
+const ECHO_NOTE: &str = "\n\nrepeated: ";
+/// Local patch (loop guard): this many repeats (same tool, arguments and result) since the run's last question stop the
+/// run: an interactive run asks whether to go on, a background run fails.
+const STALL_REPEATS: usize = 3;
+
+/// A result summary without the loop guard's note, as repeats are compared.
+fn echo_key(summary: &str) -> &str {
+    summary.split(ECHO_NOTE).next().unwrap_or(summary).trim()
+}
+
+/// Local patch (loop guard): what the model is told when its reply was stopped for repeating itself.
+const LOOP_NUDGE: &str = "Loop guard: your last reply started repeating the same text over and over and was stopped. Do not \
+think at length or restate earlier text. Take the next step now: call one tool, or answer with what you have.";
+
+/// Local patch (loop guard): watches a reply as it streams (its text and reasoning) for a stretch of text that comes back
+/// again and again, the sign of a model stuck repeating itself, so the call can be stopped instead of running to its
+/// output limit.
+#[derive(Default)]
+pub(crate) struct RepeatWatch {
+    tail: String,
+    since_check: usize,
+}
+
+impl RepeatWatch {
+    /// The text kept, in bytes.
+    const WINDOW: usize = 8000;
+    /// The end of the text looked for earlier in the window.
+    const PROBE: usize = 160;
+    /// How many times the probe must be in the window.
+    const TIMES: usize = 3;
+    /// Bytes between checks.
+    const EVERY: usize = 400;
+
+    pub(crate) fn reset(&mut self) {
+        self.tail.clear();
+        self.since_check = 0;
+    }
+
+    /// Add a delta; whether the reply now repeats itself.
+    pub(crate) fn feed(&mut self, delta: &str) -> bool {
+        self.tail.push_str(delta);
+        self.since_check += delta.len();
+        if self.tail.len() > Self::WINDOW * 2 {
+            let mut cut = self.tail.len() - Self::WINDOW;
+            while !self.tail.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.tail.drain(..cut);
+        }
+        if self.since_check < Self::EVERY || self.tail.len() < Self::PROBE * Self::TIMES {
+            return false;
+        }
+        self.since_check = 0;
+        let mut start = self.tail.len() - Self::PROBE;
+        while !self.tail.is_char_boundary(start) {
+            start += 1;
+        }
+        let probe = &self.tail[start..];
+        if probe.split_whitespace().map(str::len).sum::<usize>() < Self::PROBE / 2 {
+            return false;
+        }
+        self.tail.matches(probe).count() >= Self::TIMES
+    }
+}
 /// What the calls besides a step's own (the intent hint, the summary, the schema repair) spent, until the run's totals
 /// and budget take it ([`Turn::settle_side`]).
 #[derive(Clone, Copy, Debug, Default)]
@@ -1312,6 +1378,9 @@ impl Turn {
         if let Some(exhausted) = self.exhausted()? {
             return self.budget_stop(exhausted);
         }
+        if self.stalled() {
+            return self.budget_stop(Exhausted::Stalled);
+        }
         if self.local.cancel.is_canceled() {
             return self.end_canceled();
         }
@@ -1335,10 +1404,20 @@ impl Turn {
         let facade = self.facade.clone();
         let run_id = self.run.run_id.clone();
         if exhausted == Exhausted::Quota || !self.run.caps.interactive() {
-            let text = format!("the run reached its {} limit", exhausted.as_str());
-            return fail(&facade, &mut self.sink, &run_id, "budget_exhausted", &text);
+            let text = if exhausted == Exhausted::Stalled {
+                "the run kept repeating calls that gave the same result (a loop)".to_string()
+            } else {
+                format!("the run reached its {} limit", exhausted.as_str())
+            };
+            let code = if exhausted == Exhausted::Stalled { "stalled" } else { "budget_exhausted" };
+            return fail(&facade, &mut self.sink, &run_id, code, &text);
         }
-        let text = format!("This run reached its limit of {}. Continue?", exhausted.as_str());
+        let text = if exhausted == Exhausted::Stalled {
+            "Assist keeps repeating the same steps with the same results, so it may be stuck in a loop. Continue?"
+                .to_string()
+        } else {
+            format!("This run reached its limit of {}. Continue?", exhausted.as_str())
+        };
         let holder = self.sink.holder().clone();
         let question_id = quietly(|| {
             in_tx(&facade, || {
@@ -1721,7 +1800,22 @@ impl Turn {
         let sink = &mut self.sink;
         // the program of a write_ui call as it streams, for the canvas's canvas.delta
         let mut canvases = crate::ui::StreamingPrograms::default();
-        let mut on_signal = |signal: Signal<'_>| match signal {
+        // local patch (loop guard): a reply that repeats itself is stopped through a child of the run's token
+        let step_cancel = std::cell::RefCell::new(self.local.cancel.child());
+        let watch = std::cell::RefCell::new(RepeatWatch::default());
+        let looped = std::cell::Cell::new(false);
+        let mut on_signal = |signal: Signal<'_>| {
+            match &signal {
+                Signal::Event(ProviderEvent::Text { delta, .. } | ProviderEvent::Reasoning { delta }) => {
+                    if !looped.get() && watch.borrow_mut().feed(delta) {
+                        looped.set(true);
+                        step_cancel.borrow().cancel();
+                    }
+                }
+                Signal::Restart { .. } => watch.borrow_mut().reset(),
+                Signal::Event(_) => {}
+            }
+            match signal {
             // a JSON-mode reply is protocol text: its answer is sent once it is read
             Signal::Event(ProviderEvent::Text { .. }) if json_tools => {}
             Signal::Event(ProviderEvent::Text { delta, .. }) => sink.text_delta(&message_id, 0, delta),
@@ -1747,12 +1841,13 @@ impl Turn {
             }
             Signal::Event(_) => {}
             Signal::Restart { attempt, reason } => sink.restart(&message_id, attempt, reason),
+            }
         };
         let mut options = CallOptions::new(CallSource::Agent);
         options.user_id = Some(self.run.user_id.clone());
         options.run_id = Some(run_id.clone());
         options.step_seq = Some(step_seq);
-        options.cancel = self.local.cancel.clone();
+        options.cancel = step_cancel.borrow().clone();
         options.deadline = deadline;
         options.nudge = Some(provider::EMPTY_NUDGE.to_string());
         // each attempt (a retry, the larger-output re-ask, the nudge) is admitted with what it may use
@@ -1785,7 +1880,7 @@ impl Turn {
             options.user_id = Some(self.run.user_id.clone());
             options.run_id = Some(run_id.clone());
             options.step_seq = Some(step_seq);
-            options.cancel = self.local.cancel.clone();
+            options.cancel = step_cancel.borrow().clone();
             options.deadline = deadline;
             options.nudge = Some(provider::EMPTY_NUDGE.to_string());
             options.quota = Some("agent");
@@ -1800,6 +1895,44 @@ impl Turn {
             down_endpoints(&self.factory).remember(&run_id, &target.endpoint.id, fallback);
         }
         let target = fallback.as_ref().unwrap_or(target);
+        // local patch (loop guard): a reply stopped for repeating itself is asked once more, told so, with no thinking;
+        // a second one stops the run as stalled (an interactive run asks whether to go on)
+        if looped.get() && !self.local.cancel.is_canceled() {
+            tracing::warn!(
+                "agent run {run_id} step {step_seq}: the reply of model {} repeated itself and was stopped; asking once more",
+                target.model.id
+            );
+            *step_cancel.borrow_mut() = self.local.cancel.child();
+            looped.set(false);
+            on_signal(Signal::Restart {
+                attempt: reply.attempts + 1,
+                reason: "the reply repeated itself",
+            });
+            let mut again = request.clone();
+            again.history.push(Message::user(LOOP_NUDGE.to_string()));
+            again.reasoning = Some(crate::conf::ReasoningLevel::None);
+            let mut options = CallOptions::new(CallSource::Agent);
+            options.user_id = Some(self.run.user_id.clone());
+            options.run_id = Some(run_id.clone());
+            options.step_seq = Some(step_seq);
+            options.cancel = step_cancel.borrow().clone();
+            options.deadline = deadline;
+            options.nudge = Some(provider::EMPTY_NUDGE.to_string());
+            options.quota = Some("agent");
+            options.recorder = Some(Recorder {
+                llm: &llm,
+                facade: &facade,
+            });
+            options.sink = Some(&mut on_signal);
+            reply = provider::call(target, &again, &mut options);
+            drop(options);
+            if looped.get() && !self.local.cancel.is_canceled() {
+                tracing::warn!(
+                    "agent run {run_id} step {step_seq}: the reply repeated itself again; the run stops as stalled"
+                );
+                return self.budget_stop(Exhausted::Stalled);
+            }
+        }
         if let Some(fallback) = &fallback {
             self.note_fallback(fallback);
         }
@@ -2537,11 +2670,27 @@ impl Turn {
         if self.tool_off(&call.name) {
             return Err(tools::tool_off(&call.name).to_text());
         }
-        let Some(offered) = self
+        // local patch: a catalog tool called by its own name runs through run_tool instead of failing a step
+        let mut rerouted: Option<Json> = None;
+        let found = self
             .offered
             .iter()
-            .find(|offered| offered.tool.spec().name == call.name)
-        else {
+            .find(|offered| offered.tool.spec().name == call.name);
+        let found = match found {
+            Some(offered) => Some(offered),
+            None => {
+                let lazy = tools::lazy_names(&self.facade);
+                let run_tool = self.offered.iter().find(|offered| offered.tool.spec().name == "run_tool");
+                match run_tool {
+                    Some(run_tool) if lazy.iter().any(|name| call.name.starts_with(name.as_str())) => {
+                        rerouted = Some(serde_json::json!({"name": call.name, "parameters": call.arguments}));
+                        Some(run_tool)
+                    }
+                    _ => None,
+                }
+            }
+        };
+        let Some(offered) = found else {
             let names: Vec<&str> = self
                 .offered
                 .iter()
@@ -2578,7 +2727,8 @@ impl Turn {
         }
         // the arguments fitted to the schema first (plan 7.9); what is left over is reported with the result
         let schema = &offered.tool.spec().parameters;
-        let repaired = tools::repair::repair(&call.arguments, schema);
+        let folded = fold_run_tool(&call.name, rerouted.as_ref().unwrap_or(&call.arguments));
+        let repaired = tools::repair::repair(folded.as_ref().or(rerouted.as_ref()).unwrap_or(&call.arguments), schema);
         let Err(problem) = tools::schema::check_arguments(&repaired.args, schema) else {
             return Ok((offered.clone(), repaired.args));
         };
@@ -2673,6 +2823,100 @@ impl Turn {
                 );
                 None
             }
+        }
+    }
+
+    /// Local patch (loop guard): the result with a note when this run's same call (the tool and the hash of its
+    /// arguments) already gave the same result, so the model moves on instead of asking again.
+    fn echoed(&self, call: &StoredCall, text: &str) -> Option<String> {
+        let hash = moqui_lib::json::canonical_sha256(&call.arguments);
+        let summary: String = text.chars().take(SUMMARY_CAP).collect();
+        let key = echo_key(&summary);
+        let earlier = quietly(|| {
+            self.facade
+                .find(TOOL_CALL)?
+                .eq("runId", Value::string(&self.run.run_id))
+                .eq("toolName", Value::string(&call.name))
+                .eq("argumentsHash", Value::string(&hash))
+                .condition(Condition::is_in(
+                    "statusId",
+                    vec![Value::string("AgtcDone"), Value::string("AgtcFailed")],
+                ))
+                .disable_authz()
+                .list()
+        })
+        .ok()?;
+        let times = earlier
+            .values()
+            .iter()
+            .filter(|row| {
+                text_of(row, "toolCallId").as_deref() != Some(call.tool_call_id.as_str())
+                    && text_of(row, "resultSummary").is_some_and(|earlier| echo_key(&earlier) == key)
+            })
+            .count();
+        (times > 0).then(|| {
+            format!(
+                "{text}{ECHO_NOTE}this exact {} call already gave this exact result ({times} time{} before). Do not \
+                 call it again: use the result above, try a different call, or answer the user with what you have.",
+                call.name,
+                if times == 1 { "" } else { "s" }
+            )
+        })
+    }
+
+    /// Local patch (loop guard): whether the run repeated calls (the same tool, arguments and result as an earlier call)
+    /// [`STALL_REPEATS`] times since its last question (a budget question answered with continue starts the count
+    /// again).
+    fn stalled(&self) -> bool {
+        let found = quietly(|| {
+            let since = self
+                .facade
+                .find(super::QUESTION)?
+                .eq("runId", Value::string(&self.run.run_id))
+                .order_by("createdDate", false)
+                .disable_authz()
+                .list()?
+                .values()
+                .first()
+                .and_then(|row| row.get("createdDate"))
+                .and_then(crate::millis_of)
+                .unwrap_or(0);
+            let calls = self
+                .facade
+                .find(TOOL_CALL)?
+                .eq("runId", Value::string(&self.run.run_id))
+                .condition(Condition::is_in(
+                    "statusId",
+                    vec![Value::string("AgtcDone"), Value::string("AgtcFailed")],
+                ))
+                .order_by("endedDate", true)
+                .disable_authz()
+                .list()?;
+            let mut seen = std::collections::HashSet::new();
+            let mut repeats = 0;
+            for row in calls.values() {
+                let summary = text_of(row, "resultSummary").unwrap_or_default();
+                let key = (
+                    text_of(row, "toolName").unwrap_or_default(),
+                    text_of(row, "argumentsHash").unwrap_or_default(),
+                    echo_key(&summary).to_string(),
+                );
+                let ended = row.get("endedDate").and_then(crate::millis_of).unwrap_or(0);
+                if !seen.insert(key) && ended > since {
+                    repeats += 1;
+                }
+            }
+            Ok::<_, Error>(repeats)
+        });
+        match found {
+            Ok(repeats) if repeats >= STALL_REPEATS => {
+                tracing::warn!(
+                    "agent run {} repeated {repeats} calls with the same result: it stops as stalled",
+                    self.run.run_id
+                );
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2925,7 +3169,10 @@ impl Turn {
             .offered
             .iter()
             .find(|offered| offered.tool.spec().name == call.name)
-            .map(|offered| tools::repair::repair(&call.arguments, &offered.tool.spec().parameters).ignored)
+            .map(|offered| {
+                let folded = fold_run_tool(&call.name, &call.arguments);
+                tools::repair::repair(folded.as_ref().unwrap_or(&call.arguments), &offered.tool.spec().parameters).ignored
+            })
             .unwrap_or_default();
         let note = if ignored.is_empty() {
             String::new()
@@ -2937,6 +3184,7 @@ impl Turn {
                 // outside the read fence: an over-cap result is stored as the call's artifact, with the result
                 let (text, artifact) = spill.finish(&result.text);
                 let text = text + &note;
+                let text = self.echoed(call, &text).unwrap_or(text);
                 quietly(|| {
                     store_result_with(
                         &facade,
@@ -3214,4 +3462,37 @@ pub(crate) fn invoke(
         }
     }
     outcome
+}
+
+/// Local patch: small models call `run_tool` with the tool's own parameters beside `name` (`{"name": "x", "dataset":
+/// "y"}`) instead of inside `parameters`; the schema repair would drop them as not arguments of run_tool and the call
+/// fail again and again. Those keys are moved into `parameters` (without overwriting one given there). `None` when
+/// there is nothing to move.
+fn fold_run_tool(name: &str, args: &serde_json::Value) -> Option<serde_json::Value> {
+    if name != "run_tool" {
+        return None;
+    }
+    let map = args.as_object()?;
+    let loose: Vec<(&String, &serde_json::Value)> =
+        map.iter().filter(|(key, _)| !matches!(key.as_str(), "name" | "parameters")).collect();
+    if loose.is_empty() {
+        return None;
+    }
+    let mut parameters = match map.get("parameters") {
+        Some(serde_json::Value::Object(given)) => given.clone(),
+        Some(serde_json::Value::String(text)) => match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(serde_json::Value::Object(given)) => given,
+            _ => serde_json::Map::new(),
+        },
+        _ => serde_json::Map::new(),
+    };
+    for (key, value) in loose {
+        parameters.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    let mut out = serde_json::Map::new();
+    if let Some(tool) = map.get("name") {
+        out.insert("name".to_string(), tool.clone());
+    }
+    out.insert("parameters".to_string(), serde_json::Value::Object(parameters));
+    Some(serde_json::Value::Object(out))
 }

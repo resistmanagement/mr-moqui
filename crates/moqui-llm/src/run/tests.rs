@@ -2050,6 +2050,69 @@ fn the_same_call_failing_the_same_way_twice_is_answered_repeated_and_a_model_cap
 }
 
 #[test]
+fn a_run_repeating_the_same_call_with_the_same_result_is_told_and_then_stops_as_stalled() {
+    // local patch: the loop guard
+    let bed = bed_model("stalled", "", "", "");
+    let _entered = bed.ctx.enter();
+    fake::script(
+        &bed.endpoint,
+        (1..=6)
+            .map(|n| tools(vec![tool(&format!("s{n}"), "test_read", json!({"key": "same-loop"}))]))
+            .chain(std::iter::once(fake::Reply::text("Done.")))
+            .collect(),
+    );
+    let started = start_run(&bed.factory, &request("Read in a loop")).unwrap();
+    let state = wait_for(&bed.factory, &started.run_id, WAIT).unwrap();
+    assert!(
+        matches!(state, RunState::InputRequired | RunState::Failed),
+        "{state:?}"
+    );
+    let (history, _) = step::load_history(&bed.facade, &started.conversation_id).unwrap();
+    let results: Vec<&str> = history
+        .iter()
+        .filter(|message| message.role == crate::provider::Role::Tool)
+        .map(|message| message.text.as_str())
+        .collect();
+    assert_eq!(results.len(), 4, "the first call and three repeats, then the stop: {results:?}");
+    assert!(!results[0].contains("repeated: this exact"), "{}", results[0]);
+    assert!(results[1].contains("repeated: this exact test_read call"), "{}", results[1]);
+    assert!(results[3].contains("(3 times before)"), "{}", results[3]);
+}
+
+#[test]
+fn a_reply_that_repeats_itself_is_stopped_and_asked_again_without_thinking() {
+    // local patch: the streaming loop guard
+    let bed = bed_model("looped", "", "", "");
+    let _entered = bed.ctx.enter();
+    let looping = "I will look at the list of credit unions again and then decide what to do next with them. ".repeat(80);
+    fake::script(
+        &bed.endpoint,
+        vec![fake::Reply::text(&looping), fake::Reply::text("Here is the answer.")],
+    );
+    let started = start_run(&bed.factory, &request("Plan it")).unwrap();
+    assert_eq!(
+        wait_for(&bed.factory, &started.run_id, WAIT).unwrap(),
+        RunState::Completed
+    );
+    let sent = fake::requests(&bed.endpoint);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1].to_string().contains("Loop guard: your last reply"), "{}", sent[1]);
+    let (history, _) = step::load_history(&bed.facade, &started.conversation_id).unwrap();
+    assert!(history.iter().any(|message| message.text.contains("Here is the answer.")));
+    assert!(!history.iter().any(|message| message.text.contains("credit unions again and then")));
+}
+
+#[test]
+fn the_repeat_watch_tells_a_loop_from_ordinary_text() {
+    let mut watch = step::RepeatWatch::default();
+    let ordinary: String = (0..400).map(|n| format!("Row {n}: venue number {n} at {} Main Street. ", n * 7)).collect();
+    assert!(!ordinary.as_bytes().chunks(50).any(|chunk| watch.feed(std::str::from_utf8(chunk).unwrap())));
+    watch.reset();
+    let looping = "Let me check the records again to be sure. ".repeat(40);
+    assert!(looping.as_bytes().chunks(50).any(|chunk| watch.feed(std::str::from_utf8(chunk).unwrap())));
+}
+
+#[test]
 fn the_intent_hint_goes_into_the_stored_tail_once() {
     let bed = bed_model("intent", "", "", r#"intent-prefilter="hint""#);
     let _entered = bed.ctx.enter();

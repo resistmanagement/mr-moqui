@@ -82,8 +82,12 @@ pub fn preview(text: &str, cap: usize, artifact: &str) -> String {
     for line in &lines {
         let size = line.chars().count() + 1;
         if used + size > budget {
-            if kept.is_empty() {
-                kept.push(format::cut(line, budget.saturating_sub(20)));
+            // local patch: a long line after short ones (a service's one-line JSON result after "The user approved ...")
+            // is shown cut rather than left out, so the preview is never only the short lines and reading the artifact back
+            // does not spill the same way again
+            let left = budget.saturating_sub(used + 20);
+            if kept.is_empty() || left >= 200 {
+                kept.push(format::cut(line, left.max(200)));
             }
             break;
         }

@@ -38,13 +38,19 @@ const READ_SIZE: usize = 16 * 1024;
 /// Reads in the channel before the reader waits for the step thread.
 const CHANNEL_SIZE: usize = 32;
 
-/// A flag a run (or a test) sets to stop a call. Clones share it.
+/// A flag a run (or a test) sets to stop a call. Clones share it. Local patch: a child token (`child`) is also canceled
+/// when its parent is, and stops one call without canceling the run (the step's loop guard).
 #[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<AtomicBool>, Option<Arc<AtomicBool>>);
 
 impl CancelToken {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A token of its own that also reads as canceled once this one is.
+    pub fn child(&self) -> Self {
+        Self(Arc::new(AtomicBool::new(false)), Some(Arc::clone(&self.0)))
     }
 
     pub fn cancel(&self) {
@@ -52,7 +58,7 @@ impl CancelToken {
     }
 
     pub fn is_canceled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.load(Ordering::SeqCst) || self.1.as_ref().is_some_and(|parent| parent.load(Ordering::SeqCst))
     }
 }
 

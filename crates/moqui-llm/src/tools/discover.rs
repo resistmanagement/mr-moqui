@@ -563,7 +563,7 @@ impl<'a> Judge<'a> {
             role_groups,
             offered,
             tools_off,
-            background: crate::approval::is_background(ctx),
+            background: crate::approval::is_background(ctx) || crate::approval::policy_any_surface(),
         }
     }
 

@@ -134,6 +134,10 @@ impl AgentTool for TestRead {
         pause_for(&args);
         let key = key_of(&args);
         note(&key, started);
+        // a key starting "same" reads the same each time (the loop guard's tests)
+        if key.starts_with("same") {
+            return ToolOutcome::text(format!("read {key}"));
+        }
         ToolOutcome::text(format!("read {key} #{}", calls(&key).len()))
     }
 }

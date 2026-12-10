@@ -11,7 +11,18 @@
         another origin here when a dev server runs elsewhere; `*` would let any site read the responses, and never
         comes with credentials. HTTPS only, as the default conf has it: the plain HTTP and the dedicated gRPC listeners
         are off (gRPC is answered over HTTP/2 on the HTTPS port; ./moq run -p 8080 turns HTTP on). -->
-    <webapp-list><webapp name="webroot" https-enabled="true" https-port="8443" allow-origins="localhost,127.0.0.1"/></webapp-list>
+    <webapp-list><webapp name="webroot" https-enabled="true" https-port="8443" allow-origins="localhost,127.0.0.1">
+        <!-- Local addition: serve the demo PASS portal site (ZIZI_PORTAL, mr-boss demo/64AccountingPortal.xml) on
+            portal.zizi.localhost with Billing, Supplier, Support and Account -->
+        <root-screen host="portal\.zizi\.localhost" location="component://mr-pass/screen/Pass.xml" framework-routes="refuse"/>
+        <public-site host="portal.zizi.localhost" site-id="ZIZI_PORTAL" screen-location="component://mr-pass/screen/Pass.xml"
+                resolver-service="pass.RouteServices.resolve#Route">
+            <mount path="/account" screen="Account"/>
+            <mount path="/billing" screen="Billing"/>
+            <mount path="/supplier" screen="Supplier"/>
+            <mount path="/support" screen="Support"/>
+        </public-site>
+    </webapp></webapp-list>
     <tools empty-db-load="all"/>
     <!-- the first administrator's form on an empty database (off by default, MoquiDefaultConf.xml) -->
     <user-facade><login initial-admin-enabled="true"/></user-facade>
@@ -95,22 +106,60 @@
             moqui_conf__llm_facade__default_model=claude-haiku
         default-model is a model id of the llm-facade, the model of every feature bound to none. -->
     <llm-facade>
-        <endpoint id="default" url="http://127.0.0.1:1234" local="true"/>
-        <!-- Claude Haiku 5.5 on the Claude API, native Messages. Thinking is adaptive and on
-            unless turned off; effort is the reasoning level (Haiku's own default is medium). context-window keeps a
-            conversation under 200k tokens; prompts over 100k cost five times as much. Prices are per million tokens. -->
+        <!-- Local change: Ollama on this Mac (OpenAI-compatible). The everyday model (default, every feature) is
+            Nemotron Cascade 2 MLX (30B MoE, about 3B active: about 600 tok/s reading, 31 writing on the M1 Max);
+            Qwen 3.8 27B MLX is the thorough tier, picked in the Assist drawer for hard questions (about 95 / 10). -->
+        <endpoint id="default" url="http://127.0.0.1:11434" local="true" idle-timeout="600"/>
+        <!-- idle-timeout 600 (default 120): Qwen reads about 95 tokens a second, so a long prompt queued behind another run took over 120 s to start answering, and the retries piled up in Ollama -->
+        <model id="default" endpoint="default" name="gemma4:moqui" tier="balanced" context-window="32768"
+                max-output="6144" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
+                max-concurrency="1" temperature="0.6" max-tool-calls="300" side-calls="true">
+            <!-- gemma4:moqui and qwen3.8:moqui are the MLX builds with a 32k context (ollama create from a Modelfile; the base
+                 tags load with 262k and waste memory). Gemma 4 replaced Nemotron Cascade 2 (2026-12-05): Cascade looped and
+                 got lost on screens. Thinking is on from "low" up. -->
+            <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
+            <reasoning level="low">{"reasoning_effort":"low"}</reasoning>
+            <reasoning level="medium">{"reasoning_effort":"low"}</reasoning>
+            <reasoning level="high">{"reasoning_effort":"medium"}</reasoning>
+        </model>
+        <model id="qwen38" endpoint="default" name="qwen3.8:moqui" tier="thorough" context-window="32768"
+                max-output="6144" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
+                max-concurrency="1" temperature="0.3" max-tool-calls="300" side-calls="true">
+            <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
+            <reasoning level="low">{"reasoning_effort":"none"}</reasoning>
+            <reasoning level="medium">{"reasoning_effort":"low"}</reasoning>
+            <reasoning level="high">{"reasoning_effort":"medium"}</reasoning>
+        </model>
+        <!-- Fast tier: the same local Gemma with thinking off (2026-12-05, the owner wants every model local for now).
+            It replaced Claude Haiku on the Claude API, which had no key, so every Fast run failed with HTTP 401. -->
+        <model id="gemma-fast" endpoint="default" name="gemma4:moqui" tier="fast" context-window="32768"
+                max-output="4096" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
+                max-concurrency="1" temperature="0.4" max-tool-calls="300" side-calls="true">
+            <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
+            <reasoning level="low">{"reasoning_effort":"none"}</reasoning>
+            <reasoning level="medium">{"reasoning_effort":"none"}</reasoning>
+            <reasoning level="high">{"reasoning_effort":"low"}</reasoning>
+        </model>
+        <!-- Council member (2026-12-06, assist-tools run#Council): Qwen 3.5 9B, a different size and mix from the other two. Its
+            thinking ran away with every token when on, so every level turns it off. tier fast, but gemma-fast stays the Fast pick
+            (the first fast model by id). -->
+        <model id="qwen9" endpoint="default" name="qwen3.5:9b-mlx" tier="fast" context-window="32768"
+                max-output="4096" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
+                max-concurrency="1" temperature="0.5" max-tool-calls="300" side-calls="true">
+            <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
+            <reasoning level="low">{"reasoning_effort":"none"}</reasoning>
+            <reasoning level="medium">{"reasoning_effort":"none"}</reasoning>
+            <reasoning level="high">{"reasoning_effort":"none"}</reasoning>
+        </model>
+        <!-- A cloud model, for later (needs an API key in runtime/.env, never here):
         <endpoint id="anthropic" protocol="anthropic-messages" url="https://api.anthropic.com" api-key=""/>
         <model id="claude-haiku" endpoint="anthropic" name="claude-haiku-5-5" tier="fast" context-window="200000"
-                max-output="16000" price-input="0.10" price-output="0.50">
-            <reasoning level="none">{"thinking":{"type":"disabled"},"output_config":{"effort":"low"}}</reasoning>
-            <reasoning level="low">{"output_config":{"effort":"low"}}</reasoning>
-            <reasoning level="medium">{"output_config":{"effort":"medium"}}</reasoning>
-            <reasoning level="high">{"output_config":{"effort":"high"}}</reasoning>
-        </model>
+                max-output="16000" price-input="0.10" price-output="0.50"/>
+        -->
         <!-- Example settings for Qwen in LM Studio, with the content of calls kept for testing:
         <model id="default" endpoint="default" name="qwen3.8-27b-imatrix-nvfp4-mtp" tier="balanced" context-window="32768"
                 max-output="6144" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
-                max-concurrency="1" temperature="0.3" max-tool-calls="12">
+                max-concurrency="1" temperature="0.3" max-tool-calls="30" side-calls="true">
             <api-config>{"chat_template_kwargs":{"preserve_thinking":true}}</api-config>
             <reasoning level="low">{"reasoning_effort":"low","chat_template_kwargs":{"enable_thinking":false}}</reasoning>
             <reasoning level="medium">{"reasoning_effort":"low","chat_template_kwargs":{"enable_thinking":true}}</reasoning>
@@ -119,6 +168,12 @@
         <limits max-run-seconds="1800" max-steps="100"/>
         <content-log enabled="true"/>
         -->
+        <!-- the local Constitution (runtime/conf/Constitution.json) is five short rules: send it whole, not the compact titles plus a rule tool -->
+        <constitution compact-below-tokens="0"/>
+        <!-- Long autonomous runs (2026-12-04): 500 steps and 8 h a run (the agent has the same), no daily token or cost
+            quota (local models cost nothing), and an approval waits a day before it expires; side-calls="true" above lets
+            compaction summarize older turns with the model instead of the deterministic fallback -->
+        <limits max-steps="500" max-run-seconds="3600" user-daily-tokens="0" user-daily-cost="0" approval-ttl-minutes="1440"/>
     </llm-facade>
 
     <entity-facade query-stats="true">

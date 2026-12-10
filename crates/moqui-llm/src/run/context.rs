@@ -223,6 +223,8 @@ pub enum Exhausted {
     Time,
     /// The user's daily quota.
     Quota,
+    /// Local patch: the run keeps repeating calls that give the same result (a loop), checked by the step.
+    Stalled,
 }
 
 impl Exhausted {
@@ -234,6 +236,7 @@ impl Exhausted {
             Exhausted::Cost => "cost",
             Exhausted::Time => "time",
             Exhausted::Quota => "daily quota",
+            Exhausted::Stalled => "repeats",
         }
     }
 }

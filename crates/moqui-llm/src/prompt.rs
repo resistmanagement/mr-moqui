@@ -53,7 +53,7 @@ pub mod caps {
     /// The core prompt with its surface addenda.
     pub const CORE_AND_ADDENDUM: usize = 6_000;
     pub const SMALL: usize = 600;
-    pub const AGENT_INSTRUCTIONS: usize = 2_000;
+    pub const AGENT_INSTRUCTIONS: usize = 4_000;
     pub const ORG_INSTRUCTIONS: usize = 1_500;
     pub const CATALOG: usize = 2_200;
     /// Catalog lines before the `… N more` line.
