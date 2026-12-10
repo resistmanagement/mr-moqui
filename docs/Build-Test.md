@@ -542,9 +542,28 @@ has its own, so the artifacts of one never replace another's and switching packa
 - `lite` (Lite): `release` with `incremental = true` and 256 codegen units for the workspace and path crates
   (Cargo applies `incremental` only to those), so a rebuild after an edit to the framework is quick; the dependencies
   keep the release settings and are built once.
-- `release` (Maximal) and `enterprise`: `panic = "unwind"` (services unwind across the service boundary) and one
-  codegen unit for each of the script engine's crates (`quickjs-oxide`, `-core`, `-regexp`), otherwise Cargo's release
-  defaults.
+- `release` (Maximal) and `enterprise`: `panic = "unwind"` (services unwind across the service boundary), `incremental
+  = true` for the workspace and path crates ([Faster rebuilds](#faster-rebuilds)), and one codegen unit for each of the
+  script engine's crates (`quickjs-oxide`, `-core`, `-regexp`), otherwise Cargo's release defaults.
+
+### Faster rebuilds
+
+Two things keep the edit, rebuild and restart loop short on a development machine:
+
+- The release profile compiles the workspace and path crates incrementally (`incremental = true` in
+  `.cargo/config.toml`; Cargo then gives those crates 256 codegen units). A rebuild after an edit to moqui-core reuses
+  what did not change in it and in the crates above it, as the Lite profile does, instead of compiling them all again.
+  The dependencies are not compiled incrementally and keep the release settings. `./moq archive` and the desktop app
+  build the binary they distribute with `CARGO_PROFILE_RELEASE_INCREMENTAL=false`; switching between the two rebuilds the
+  workspace crates once. Set `CARGO_PROFILE_RELEASE_INCREMENTAL=false` to build the classic way for any task.
+- On a dev instance (`<instance purpose="dev"/>`) a render mode's built-in macro module (`ScreenQvt.js`, `ScreenHtml.js`
+  and the others in `framework/template/screen`) is read from the framework component on disk, so an edit to one takes a
+  restart, not a rebuild: `./moq run --nobuild` starts in seconds (a plain `./moq run` rebuilds first, since the binary
+  embeds the file). Other instances run the copy built into the binary.
+
+Measured on an M1 Max (Dec 10, 2026), a one-line edit to `ScreenQvt.js`: a rebuild of the Maximal package took 3 min 18 s
+before and 24 s with incremental builds (moqui-core 15 s, moqui-host 9 s, the link 2 s); the first build after turning it
+on recompiled the workspace crates once (4 min). With the file read from disk, a restart with `--nobuild` took 4 s.
 
 ### Embedded Postgres archive
 

@@ -21,7 +21,9 @@
 //!
 //! The macro modules are embedded in the binary. A `macro-template-location` that is not the
 //! built-in path and names a file that exists replaces the embedded copy of that mode, which is
-//! how a theme overrides a mode. `ScreenSupport.js` is never replaced.
+//! how a theme overrides a mode. On a dev instance the built-in path reads the framework
+//! component's file on disk when it is there, so editing a mode module takes a restart, not a
+//! rebuild. `ScreenSupport.js` is never replaced.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -636,6 +638,14 @@ fn mode_source(factory: &ExecutionContextFactory, location: &str) -> Result<Stri
             if resource.exists() && resource.is_file() {
                 return resource.read_text();
             }
+        }
+    } else if crate::devtools::is_dev_instance() {
+        // A dev instance reads the built-in module from the framework component on disk, so an edit to it takes a
+        // restart rather than a rebuild (docs/Build-Test.md, Faster rebuilds). The location stays the built-in one,
+        // so the static templates are made as in production.
+        let path = factory.framework_component_dir().join("template/screen").join(file);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            return Ok(text);
         }
     }
     MODE_MODULES

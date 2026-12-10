@@ -59,8 +59,13 @@ debug-assertions = false
 debug-assertions = false
 
 # The Maximal package with the dev tools (`./moq build`, the default, and --release; docs/Build-Test.md).
+# `incremental` (cargo applies it to the workspace and path crates only, and then defaults their codegen units to 256)
+# makes a rebuild after an edit to the framework take seconds instead of minutes, as the Lite profile's; the
+# dependencies keep the release settings and are not rebuilt. `./moq archive` and the desktop app build their
+# distributed binaries without it (CARGO_PROFILE_RELEASE_INCREMENTAL=false; docs/Build-Test.md, Faster rebuilds).
 [profile.release]
 panic = "unwind"
+incremental = true
 
 # The script engine's three crates in one codegen unit each, so the interpreter's calls inline across what would be
 # unit boundaries. Round 50 (plans/archive/Profiling2.md), js_speed best of two runs against 16 units: all 58 rows

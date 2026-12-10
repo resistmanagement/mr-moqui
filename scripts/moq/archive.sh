@@ -163,8 +163,10 @@ archive_binary() {
     ensure_vault_wasm
     js_report_fonts || return 1
     # moqui built with its CPU ML helper beside it (ML_HELPER_NEEDED), or under --nobuild the newer binary: the helper is
-    # the one in its directory
-    bin=$(ML_HELPER_NEEDED=1 moqui_binary "${OPT_PACKAGE:-release}") || exit 1
+    # the one in its directory. A distributed binary is built without the dev builds' incremental compilation
+    # (.cargo/config.toml, profile.release).
+    bin=$(ML_HELPER_NEEDED=1 CARGO_PROFILE_RELEASE_INCREMENTAL=${CARGO_PROFILE_RELEASE_INCREMENTAL:-false} \
+        moqui_binary "${OPT_PACKAGE:-release}") || exit 1
     if [ -n "$helper_out" ]; then
         helper=$(ml_helper_beside "$bin") || exit 1
     fi
@@ -316,7 +318,9 @@ task_archive() {
     ensure_vault_wasm
     js_report_fonts || return 1
     local bin
-    bin=$(ML_HELPER_NEEDED=1 moqui_binary "${OPT_PACKAGE:-release}") || exit 1
+    # without the dev builds' incremental compilation, as a distributed binary (.cargo/config.toml, profile.release)
+    bin=$(ML_HELPER_NEEDED=1 CARGO_PROFILE_RELEASE_INCREMENTAL=${CARGO_PROFILE_RELEASE_INCREMENTAL:-false} \
+        moqui_binary "${OPT_PACKAGE:-release}") || exit 1
     # the built-in engine's program, for a package with ml (plans/ML-Helper.md H-5): the one beside that moqui, which
     # moqui_binary built with it (under --nobuild, the debug binary's when that is the newer)
     ARCHIVE_ML_HELPER=$(ml_helper_beside "$bin") || exit 1

@@ -736,7 +736,8 @@ stage_desktop_notices() {
 # beside it (stage_desktop_ml_helper).
 stage_desktop_sidecar() {
     local stage=$1 bin triple
-    bin=$(ML_HELPER_NEEDED=1 moqui_binary release) || exit 1
+    # without the dev builds' incremental compilation, as a distributed binary (.cargo/config.toml, profile.release)
+    bin=$(ML_HELPER_NEEDED=1 CARGO_PROFILE_RELEASE_INCREMENTAL=${CARGO_PROFILE_RELEASE_INCREMENTAL:-false} moqui_binary release) || exit 1
     triple=$(rustc -vV | sed -n 's/^host: //p')
     [ -n "$triple" ] || die "could not get the host target triple from rustc -vV"
     run_cmd mkdir -p "$stage" || die "could not create $(rel "$stage")"
