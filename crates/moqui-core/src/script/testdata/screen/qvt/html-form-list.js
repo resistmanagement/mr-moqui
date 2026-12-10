@@ -218,7 +218,8 @@ if (sri.doBoundaryComments()) sri.write("<!-- BEGIN form-list[@name=Rich] -->\n"
             sri.popContext();
         }
         $v.fieldBoxClose();
-        }},
+        },
+                                    "textFind": {"op": "contains", "ic": true}},
         {"name": "title", "title": () => ec.l10n.localize("Title"),
                                     "orderBy": "", "dialogAction": false, "findField": true, "dialogField": () => {
         $v.fieldBox(null, "head", false);
@@ -229,11 +230,13 @@ if (sri.doBoundaryComments()) sri.write("<!-- BEGIN form-list[@name=Rich] -->\n"
             sri.popContext();
         }
         $v.fieldBoxClose();
-        }},
+        },
+                                    "textFind": null},
         {"name": "rowId", "title": () => ec.l10n.localize("Row ID"),
                                     "orderBy": "", "dialogAction": false, "findField": false, "dialogField": () => {
         $v.hidden({"name":"hidden","attrs":{},"parent":{"name":"header-field","attrs":{},"parent":{"name":"field","attrs":{"name":"rowId"},"parent":{"name":"form-list","attrs":{"name":"Rich"}}}}});
-        }}
+        },
+                                    "textFind": null}
     ],
     "allFields": [
         {"name": "id", "title": () => ec.l10n.localize("ID"), "summary": () => {  let $t = ""; sri.pushContext(); try {  $t += $v.valueText({"name":"text-find","attrs":{},"parent":{"name":"header-field","attrs":{"show-order-by":"case-insensitive"},"parent":{"name":"field","attrs":{"name":"id"},"parent":{"name":"form-list","attrs":{"name":"Rich"}}}}}); } finally { sri.popContext(); } return $t.trim(); }},

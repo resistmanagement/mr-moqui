@@ -906,9 +906,11 @@ body.m-chat-single .m-chat-attach-menu .m-chat-attach-more { display:none; }
     .m-list-views--tree .m-list-views-list .q-table__container { margin-bottom:4px; }
 .m-list-views--board .m-list-views-list .table ~ .form-list-nav-row, .m-list-views--calendar .m-list-views-list .table ~ .form-list-nav-row,
     .m-list-views--tree .m-list-views-list .table ~ .form-list-nav-row { display:none; }
-.m-list-views--board .m-list-views-list .q-table__container:not(:has(.form-list-nav-row)):not(:has(.form-header-field)),
-    .m-list-views--calendar .m-list-views-list .q-table__container:not(:has(.form-list-nav-row)):not(:has(.form-header-field)),
-    .m-list-views--tree .m-list-views-list .q-table__container:not(:has(.form-list-nav-row)):not(:has(.form-header-field)) { display:none; }
+.m-list-views--board .m-list-views-list .q-table__container:not(:has(.form-list-nav-row)):not(:has(.form-header-field)):not(.m-flow-list),
+    .m-list-views--calendar .m-list-views-list .q-table__container:not(:has(.form-list-nav-row)):not(:has(.form-header-field)):not(.m-flow-list),
+    .m-list-views--tree .m-list-views-list .q-table__container:not(:has(.form-list-nav-row)):not(:has(.form-header-field)):not(.m-flow-list) { display:none; }
+/* a flowing list keeps its toolbar in the other views (their filters are the list's), and drops its table */
+.m-list-views--board .m-flow-list .m-flow-wrap, .m-list-views--calendar .m-flow-list .m-flow-wrap, .m-list-views--tree .m-flow-list .m-flow-wrap { display:none; }
 /* the peek pane (form-list peek-url, style-guide §3.8): the views and a pane at the right with a separator to drag, the pane in view as
    the page scrolls; a peeked row is the list's selected row, a peeked card outlined */
 .m-list-views-body { min-width:0; align-items:flex-start; }
@@ -1448,3 +1450,144 @@ html.m-call-panel-open #m-canvas > .q-page, html.m-call-panel-open .m-shell-view
    takes what is left, its own min-height (the screen's) given up so the buttons stay on the screen */
 .m-call-full > .q-banner { flex-shrink:0; }
 .m-call-full > .m-call-compact { flex:1 1 auto; min-height:0 !important; }
+
+/* ---- the flowing list (ScreenQvt.js flowNav, a theme with the m-lists-flow body class): one toolbar row, chips, side panels, a
+   table that scrolls in its own box with its head and first column held, zebra rows ---- */
+.m-flow-list { --m-flow-line: #e2e8f0; --m-flow-text: #26334d; --m-flow-muted: #697991; --m-flow-zebra: #f8fafc; --m-flow-hover: #f1f5f9;
+    --m-flow-accent: var(--q-primary); --m-flow-accent-bg: #e8f1fc; margin: 0 !important; box-shadow: none !important; background: transparent !important; border: 0 !important; }
+.m-flow-bar { display: flex; align-items: center; min-height: 56px; padding: 4px 0 12px; }
+.m-flow-find { flex: 1 1 auto; min-width: 0; }
+.m-flow-toolbar { display: flex; align-items: center; gap: 8px; width: 100%; flex-wrap: wrap; }
+.m-flow-left, .m-flow-right { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.m-flow-right { margin-left: auto; gap: 8px; }
+.m-flow-tbtn.q-btn { height: 40px; min-height: 40px; padding: 0 12px; border-radius: 12px; color: var(--m-flow-accent); font-size: 14px; font-weight: 600; letter-spacing: 0; }
+.m-flow-tbtn.q-btn .q-icon { font-size: 20px; }
+.m-flow-tbtn.q-btn .q-icon.on-left { margin-right: 6px; }
+.m-flow-tbtn.q-btn .q-icon.on-right { margin-left: 2px; }
+.m-flow-tbtn.m-flow-on { background: var(--m-flow-accent-bg); }
+.m-flow-ibtn.q-btn { width: 40px; height: 40px; min-height: 40px; border-radius: 12px; color: var(--m-flow-muted); }
+.m-flow-ibtn.q-btn .q-icon { font-size: 22px; }
+.m-flow-search { width: 220px; }
+.m-flow-search .q-field__control, .m-flow-search .q-field__marginal { height: 40px; min-height: 40px; }
+.m-flow-search .q-field__control { border-radius: 12px; background: #fff; padding: 0 10px; }
+.m-flow-search .q-field__control:before { border-color: var(--m-flow-line); }
+.m-flow-search .q-field__marginal { color: var(--m-flow-muted); }
+.m-flow-search input { font-size: 14px; }
+.m-flow-screen-actions { display: flex; align-items: center; gap: 8px; }
+.m-flow-screen-actions:empty { display: none; }
+.m-flow-screen-actions .m-list-actions, .m-flow-screen-actions .m-list-actions > * { margin: 0 !important; }
+.m-flow-screen-actions .m-list-actions { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+/* a filter that is on: a pill with its value, its pop-up and an x */
+.m-flow-chip { display: inline-flex; align-items: center; height: 32px; max-width: 340px; padding: 0 4px 0 12px; border: 1px solid var(--m-flow-accent);
+    border-radius: 16px; background: #fff; color: var(--m-flow-text); font-size: 14px; }
+.m-flow-chip-open, .m-flow-chip-new { background: var(--m-flow-accent-bg); }
+.m-flow-chip-label { border: 0; padding: 0; background: none; font: inherit; color: inherit; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-flow-chip-title { font-weight: 600; }
+.m-flow-chip-x { display: inline-flex; margin-left: 2px; padding: 3px; border: 0; border-radius: 50%; background: none; color: var(--m-flow-muted); cursor: pointer; }
+.m-flow-chip-x:hover { background: var(--m-flow-hover); color: var(--m-flow-text); }
+/* the menus and pop-ups */
+.m-flow-menu.q-menu { border-radius: 16px; box-shadow: 0 2px 12px rgba(71, 85, 105, .2); --m-flow-line: #e2e8f0; --m-flow-text: #26334d; --m-flow-muted: #697991; --m-flow-hover: #f1f5f9; --m-flow-accent-bg: #e8f1fc; }
+.m-flow-menu-body { padding: 8px; min-width: 260px; }
+.m-flow-menu-empty, .m-flow-muted { padding: 8px; color: var(--m-flow-muted); font-size: 14px; }
+.m-flow-favmenu .m-flow-menu-body { width: 350px; max-height: 380px; overflow: auto; }
+.m-flow-fav { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 4px 0 8px; border-radius: 8px; }
+.m-flow-fav:hover { background: var(--m-flow-hover); }
+.m-flow-fav-on { background: var(--m-flow-accent-bg); }
+.m-flow-fav-name { flex: 1 1 auto; overflow: hidden; color: var(--m-flow-text); font-size: 14px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.m-flow-fav-tag { color: var(--m-flow-muted); font-size: 12px; }
+.m-flow-kebab.q-btn { color: var(--m-flow-muted); }
+.m-flow-menu-foot { margin-top: 6px; padding: 8px 8px 2px; border-top: 1px solid var(--m-flow-line); }
+.m-flow-menu-foot a { color: var(--q-primary); font-size: 14px; font-weight: 600; text-decoration: none; }
+.m-flow-actions-list { padding: 6px; }
+.m-flow-actions-list .q-item { min-height: 36px; padding: 0 10px; border-radius: 8px; color: var(--q-primary); font-size: 14px; font-weight: 600; }
+.m-flow-actions-list .q-item__section--avatar { min-width: 30px; padding-right: 8px; }
+.m-flow-actions-list .q-item .q-icon { font-size: 20px; }
+.m-flow-actions-list .q-item.m-flow-danger { color: var(--q-negative); }
+.m-flow-filtermenu .m-flow-menu-body { width: 300px; }
+.m-flow-menu-search { margin-bottom: 6px; }
+.m-flow-menu-search .q-field__control, .m-flow-menu-search .q-field__marginal { height: 36px; min-height: 36px; }
+.m-flow-menu-search .q-field__control { border-radius: 10px; }
+.m-flow-filterlist { max-height: 320px; overflow: auto; }
+.m-flow-filterlist .q-item { min-height: 36px; border-radius: 8px; color: var(--m-flow-text); font-size: 14px; }
+.m-flow-pop-body { width: 360px; padding: 12px 16px 16px; }
+.m-flow-pop-actions, .m-flow-drawer-foot { display: flex; align-items: center; gap: 8px; }
+.m-flow-pop-actions { margin-top: 12px; }
+.m-flow-pop-actions .q-btn, .m-flow-drawer-foot .q-btn { height: 40px; min-height: 40px; padding: 0 20px; border-radius: 12px; font-size: 14px; font-weight: 600; }
+/* the side panels: Edit filter and Table settings */
+.m-flow-drawer-card { display: flex; flex-direction: column; width: 480px; max-width: 100vw; height: 100%; border-radius: 0 !important; color: #26334d; }
+.m-flow-drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 14px 24px; border-bottom: 1px solid #e2e8f0; font-size: 20px; font-weight: 700; }
+.m-flow-drawer-body { flex: 1 1 auto; overflow: auto; padding: 16px 24px; }
+.m-flow-drawer-sub { margin-bottom: 8px; font-size: 14px; font-weight: 700; }
+.m-flow-drawer-row { margin-bottom: 12px; padding: 6px 12px 12px; border-radius: 12px; background: #f8fafc; }
+.m-flow-drawer-row-head { display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 600; }
+.m-flow-addfilter.q-btn { font-weight: 600; border-radius: 12px; }
+.m-flow-favsave { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
+.m-flow-favsave .q-btn { font-weight: 600; border-radius: 12px; }
+.m-flow-views:empty { display: none; }
+.m-flow-views .m-list-views-bar { margin: 0; }
+.m-flow-views .m-list-views-toggle { border: 1px solid var(--m-flow-line); border-radius: 12px; overflow: hidden; height: 40px; }
+.m-flow-views .m-list-views-toggle .q-btn { min-height: 38px; padding: 0 12px; }
+.m-flow-favupdate { margin-top: 8px; }
+.m-flow-favupdate .q-btn { font-weight: 600; border-radius: 12px; }
+.m-flow-fav-edited { color: var(--m-flow-muted); font-weight: 400; }
+.m-flow-drawer-foot { padding: 16px 24px; border-top: 1px solid #e2e8f0; }
+.m-flow-colrow { display: flex; align-items: center; gap: 6px; height: 40px; margin-bottom: 6px; padding: 0 12px 0 4px; border: 1px solid #e2e8f0;
+    border-radius: 8px; background: #fff; font-size: 14px; }
+.m-flow-colrow[draggable="true"] { cursor: grab; }
+.m-flow-colrow:hover { border-color: #cbd5e1; }
+.m-flow-colrow-drag { border-color: #2c85de; background: #e8f1fc; }
+.m-flow-colrow-move { visibility: hidden; color: #64748b; }
+.m-flow-colrow:hover .m-flow-colrow-move, .m-flow-colrow:focus-within .m-flow-colrow-move { visibility: visible; }
+.m-flow-drawer-sub-next { margin-top: 20px; }
+.m-flow-drawer-foot.m-flow-drawer-foot-inline { margin-top: 24px; padding: 0; border-top: 0; }
+.m-flow-colrow-label { flex: 1 1 auto; }
+.m-flow-drag { color: #94a3b8; cursor: grab; }
+/* rows chosen: the count, Select all and the row actions in place of the toolbar */
+.m-flow-selbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; width: 100%; min-height: 40px; }
+.m-flow-selcount { color: var(--m-flow-text); font-size: 14px; font-weight: 700; }
+.m-flow-selclear.q-btn { color: var(--m-flow-muted); }
+.m-flow-selall.q-btn { height: 36px; min-height: 36px; padding: 0 16px; border-radius: 12px; color: var(--q-primary); font-weight: 600; }
+.m-flow-selactions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-left: 8px; }
+.m-flow-selbtn.q-btn { height: 36px; min-height: 36px; padding: 0 12px; border-radius: 12px; background: transparent !important; color: var(--q-primary) !important;
+    box-shadow: none !important; font-size: 14px; font-weight: 600; text-transform: none; }
+.m-flow-selbtn.q-btn:before { box-shadow: none !important; }
+.m-flow-selbtn.m-flow-selbtn-negative.q-btn { color: var(--q-negative) !important; }
+.m-flow-selactions { padding-left: 12px; border-left: 1px solid #e2e8f0; }
+/* the table */
+.m-flow-wrap { position: relative; }
+.m-flow-scroll { overflow: auto; border: 1px solid var(--m-flow-line); border-radius: 12px; background: #fff; }
+.m-flow-scroll > .q-table { width: 100%; }
+.m-flow-scroll .q-table .thead .th { position: sticky; top: 0; z-index: 3; height: 48px; padding: 4px 12px 4px 8px; border-bottom: 1px solid var(--m-flow-line);
+    background: #fff; color: var(--m-flow-text); font-size: 14px; font-weight: 700; white-space: nowrap; }
+.m-flow-scroll .q-table .thead .th:last-child { padding-right: 48px; }
+.m-flow-scroll .q-table .tbody .td { height: 40px; padding: 4px 12px 4px 8px; border: 0; color: var(--m-flow-text); font-size: 14px; white-space: nowrap; }
+/* the row's color is a property the held cells take too: a cell's parent is the row's form (display: contents), whose background is none */
+.m-flow-scroll .q-table .tbody > .tr { --m-flow-row: #fff; background: var(--m-flow-row); }
+.m-flow-scroll .q-table .tbody > .tr:nth-child(odd) { --m-flow-row: var(--m-flow-zebra); }
+/* the hover, the current row and a picked row are the row's color, under the text: the cells' tint layer is above it */
+.m-flow-scroll .q-table .tbody .td:before { background: transparent; }
+body.desktop .m-flow-scroll .q-table .tbody > .tr:hover, .m-flow-scroll .q-table .tbody > .tr[tabindex]:focus { --m-flow-row: var(--m-flow-hover); }
+.m-flow-scroll .q-table .tbody > .tr.m-flow-picked { --m-flow-row: #e8f1fc; }
+.m-flow-scroll .q-table .tbody .td .form-group { margin: 0; }
+.m-flow-scroll .q-table .tbody a, .m-flow-scroll .q-table .tbody .m-link-text { color: #2c85de; font-weight: 400; text-decoration: none; }
+.m-flow-scroll .q-table .tbody a:hover { text-decoration: underline; }
+/* the box column and the first column stay as the table scrolls across */
+.m-flow-scroll .q-table .m-flow-check { position: sticky; left: 0; z-index: 2; width: 46px; min-width: 46px; padding: 0 0 0 14px !important; background: var(--m-flow-row, #fff); }
+.m-flow-scroll .q-table .thead .m-flow-check { z-index: 4; background: #fff; }
+.m-flow-scroll .q-table .m-flow-first { position: sticky; left: var(--m-flow-first-left, 0); z-index: 2; background: var(--m-flow-row, #fff); }
+.m-flow-scroll .q-table .thead .m-flow-first { z-index: 4; background: #fff; }
+.m-flow-scrolled-x .q-table .m-flow-first { box-shadow: inset -1px 0 0 var(--m-flow-line); }
+.m-flow-sort { display: inline-flex; align-items: center; gap: 2px; color: inherit !important; text-decoration: none !important; cursor: pointer; }
+.m-flow-sort-icon { font-size: 16px; color: #94a3b8; opacity: 0; transition: opacity .15s; }
+.m-flow-sort:hover .m-flow-sort-icon, .m-flow-sort:focus-visible .m-flow-sort-icon { opacity: 1; }
+.m-flow-sort.active .m-flow-sort-icon { opacity: 1; color: var(--q-primary); }
+.m-flow-th-sep { color: var(--m-flow-muted); font-weight: 400; }
+.m-flow-corner { position: absolute; top: 5px; right: 6px; z-index: 5; }
+.m-flow-gear.q-btn { background: #fff; color: var(--m-flow-muted); }
+.m-flow-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px 16px; color: var(--m-flow-muted); font-size: 14px; }
+.m-flow-sentinel { display: block; min-height: 1px; padding: 0 12px; }
+@media print {
+    .m-flow-bar, .m-flow-corner, .m-flow-sentinel { display: none !important; }
+    .m-flow-scroll { max-height: none !important; overflow: visible; border: 0; }
+}
+.m-flow-has-check { --m-flow-first-left: 46px; }

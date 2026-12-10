@@ -166,7 +166,8 @@ if (sri.doBoundaryComments()) sri.write("<!-- END   form-single[@name=UpdateSele
             sri.popContext();
         }
         $v.fieldBoxClose();
-        }}
+        },
+                                    "textFind": {"op": "contains", "ic": true}}
     ],
     "allFields": [
         {"name": "id", "title": () => ec.l10n.localize("ID"), "summary": () => {  let $t = ""; sri.pushContext(); try {  $t += $v.valueText({"name":"text-find","attrs":{},"parent":{"name":"header-field","attrs":{"show-order-by":"case-insensitive"},"parent":{"name":"field","attrs":{"name":"id"},"parent":{"name":"form-list","attrs":{"name":"Selectable"}}}}}); } finally { sri.popContext(); } return $t.trim(); }},

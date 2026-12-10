@@ -1,10 +1,11 @@
 <#-- The end of an html page: widget forms and dialogs that were saved for it, the libraries its widgets need, and its script. -->
 ${raw(sri.getAfterScreenWriterText())}
+<#-- a local file has the server's start value, as the head's do, so a browser does not keep an old copy after a restart -->
 <#list Array.from(footer_stylesheets || []) as sheet>
-<link rel="stylesheet" href="${sheet}">
+<link rel="stylesheet" href="${sheet}${(sheet.indexOf("http") !== 0 && sheet.indexOf("?") < 0) ? "?v=" + ec.web.getResourceDistinctValue() : ""}">
 </#list>
 <#list Array.from(footer_scripts || []).concat(sri.getThemeValues("STRT_SCRIPT_FOOTER")) as script>
-<script src="${script}"></script>
+<script src="${script}${(script.indexOf("http") !== 0 && script.indexOf("?") < 0) ? "?v=" + ec.web.getResourceDistinctValue() : ""}"></script>
 </#list>
 <#assign scriptText = sri.getScriptWriterText()>
 <#if scriptText>

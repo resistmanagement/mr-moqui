@@ -2551,7 +2551,8 @@
     const checkboxSetMixin = {
         props: { checkboxCount: { type: Number, default: 100 }, checkboxParameter: String, checkboxListMode: Boolean, checkboxValues: Array },
         data() {
-            return { checkboxAllState: false, checkboxLastIndex: null, checkboxLastChange: null, checkboxStates: new Array(this.checkboxCount).fill(false) };
+            // checkboxValuesMore: the keys of the rows a flowing list added after its first page (m-flow-more), after checkboxValues
+            return { checkboxAllState: false, checkboxLastIndex: null, checkboxLastChange: null, checkboxStates: new Array(this.checkboxCount).fill(false), checkboxValuesMore: [] };
         },
         methods: {
             setCheckboxAllState(newState) {
@@ -2569,9 +2570,17 @@
             },
             getCheckboxValueArray() {
                 if (!this.checkboxValues) return [];
+                const values = this.checkboxValuesMore.length ? this.checkboxValues.concat(this.checkboxValuesMore) : this.checkboxValues;
                 const out = [];
-                this.checkboxStates.forEach((state, i) => { if (state && this.checkboxValues[i]) out.push(this.checkboxValues[i]); });
+                this.checkboxStates.forEach((state, i) => { if (state && values[i]) out.push(values[i]); });
                 return out;
+            },
+            // the rows of the next page of a flowing list: their keys, each a box not checked
+            appendCheckboxes(values) {
+                (values || []).forEach((value) => {
+                    this.checkboxValuesMore.push(value === null || value === undefined ? "" : String(value));
+                    this.checkboxStates.push(false);
+                });
             },
             // formData has a set(name, value) method. Returns whether any row was selected.
             addCheckboxParameters(formData, parameter, listMode) {
@@ -2597,7 +2606,7 @@
         name: "mCheckboxSet",
         mixins: [checkboxSetMixin],
         template: '<span class="checkbox-set"><slot :checkboxAllState="checkboxAllState" :setCheckboxAllState="setCheckboxAllState"' +
-            ' :checkboxStates="checkboxStates" :clickCheckbox="clickCheckbox" :addCheckboxParameters="addCheckboxParameters"></slot></span>',
+            ' :checkboxStates="checkboxStates" :clickCheckbox="clickCheckbox" :addCheckboxParameters="addCheckboxParameters" :appendCheckboxes="appendCheckboxes"></slot></span>',
         // the selected rows of a list are the screen context's selection
         mounted() { moqui.registerScreenForm(this); },
         beforeUnmount() { moqui.unregisterScreenForm(this); }
@@ -3167,6 +3176,490 @@
                 if (this.findParameters) Object.keys(this.findParameters).forEach((key) => { fields[key] = this.findParameters[key]; });
                 if (root.innerWidth <= 600 || root.Quasar.Platform.is.mobile) fields._uiType = "mobile";
             }
+        }
+    });
+
+    // ---- the flowing list (ScreenQvt.js flowNav: a theme with the m-lists-flow body class) ----
+    // Words of the flowing list, localized when the page has the l10n client.
+    const flowT = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+    // The last search typed in a flowing list's box, by the list's form id: the screen is drawn again for the search, and the new
+    // box takes the cursor and the letters typed while the answer was on its way.
+    const flowSearchState = {};
+    // the favorite a list's filters were changed from, by the list's form id ({id}): changed filters leave the favorite (the address
+    // has no formListFindId), and the Favorites button and menu offer to save them back to it
+    const flowFindState = {};
+
+    // The toolbar of a flowing list, inside the list's find form (m-form-link, injected as mForm): Favorites (the saved finds),
+    // the active filters as chips, each with its pop-up, Edit (a side panel with every filter), Filter (the menu of the find
+    // fields), and on the right the screen's buttons (a container with the m-list-actions style before the list), export,
+    // print and the search box. The find fields are the slots f_<field name>, drawn in a chip's pop-up and in the side panel.
+    component("m-flow-toolbar", {
+        name: "mFlowToolbar",
+        inject: { mForm: { default: null } },
+        props: { formId: String, filters: { type: Array, default: () => [] }, searchField: String, searchOp: Object, searchLabel: String,
+            finds: Object, exports: { type: Array, default: () => [] }, resetFields: Object, activeFind: Boolean },
+        data() {
+            const typed = this.searchField ? flowSearchState[this.formId] : null;
+            const current = this.mForm && this.searchField ? String(this.mForm.fields[this.searchField] || "") : "";
+            return { search: typed && Date.now() - typed.at < 5000 ? typed.value : current, open: null, pending: null, snapshot: null, applying: false,
+                drawer: false, drawerRows: [], filterQuery: "", favName: "", renameId: null, renameText: "", queued: null };
+        },
+        computed: {
+            active() { return this.filters.filter((f) => f.summary); },
+            chips() { return this.pending && !this.pending.summary ? this.active.concat([this.pending]) : this.active; },
+            menuFilters() {
+                const q = this.filterQuery.trim().toLowerCase();
+                return this.filters.filter((f) => !q || String(f.title).toLowerCase().indexOf(q) >= 0);
+            },
+            addable() { return this.filters.filter((f) => this.drawerRows.indexOf(f) < 0); },
+            activeItem() { return this.finds && this.finds.active ? this.finds.items.find((item) => item.id === this.finds.active) || null : null; },
+            // the user's favorite whose filters were changed and not saved
+            editedItem() {
+                const state = flowFindState[this.formId];
+                if (!this.finds || this.finds.active || !state) return null;
+                return this.finds.items.find((item) => item.id === state.id && item.mine) || null;
+            },
+            favItem() { return this.activeItem || this.editedItem; }
+        },
+        template:
+            '<div class="m-flow-toolbar">' +
+            '<div class="m-flow-left">' +
+                // Favorites: the saved finds, hidden while filters of no favorite are on; a favorite that is on names it
+                '<q-btn v-if="finds && (!chips.length || favItem)" flat no-caps class="m-flow-tbtn" :class="{\'m-flow-on\': !!favItem}" icon="sym_o_star" :label="activeItem ? activeItem.label : editedItem ? editedItem.label + \' *\' : t(\'Favorites\')" icon-right="expand_more">' +
+                    '<q-menu class="m-flow-menu m-flow-favmenu" anchor="bottom left" self="top left" :offset="[0, 6]" @hide="renameId = null"><div class="m-flow-menu-body">' +
+                        '<div v-if="!finds.items.length" class="m-flow-menu-empty">{{t(\'No favorites yet. Filter the list, then choose Edit and Add to favorites.\')}}</div>' +
+                        '<div v-for="item in finds.items" :key="item.id" class="m-flow-fav" :class="{\'m-flow-fav-on\': item.id === finds.active}">' +
+                            '<template v-if="renameId === item.id">' +
+                                '<q-input dense outlined autofocus v-model="renameText" class="col" @focus="$event.target.select()" @keyup.enter="renameFind(item)" @keyup.esc="renameId = null"></q-input>' +
+                                '<q-btn flat dense no-caps color="primary" :label="t(\'Save\')" @click="renameFind(item)"></q-btn>' +
+                            '</template><template v-else>' +
+                                '<a class="m-flow-fav-name" href="#" v-close-popup @click.prevent="applyFind(item)">{{item.label}}<span v-if="editedItem && item.id === editedItem.id" class="m-flow-fav-edited"> · {{t(\'changed\')}}</span></a>' +
+                                '<span v-if="item.isDefault" class="m-flow-fav-tag">{{t(\'Default\')}}</span><span v-if="!item.mine" class="m-flow-fav-tag">{{t(\'Shared\')}}</span>' +
+                                '<q-btn flat round dense size="sm" icon="more_vert" class="m-flow-kebab" :aria-label="t(\'Favorite actions\')" @click.stop>' +
+                                    '<q-menu class="m-flow-menu" anchor="bottom right" self="top right"><q-list dense class="m-flow-actions-list">' +
+                                        '<q-item v-if="item.mine" clickable @click="startRename(item)"><q-item-section avatar><q-icon name="sym_o_edit"></q-icon></q-item-section><q-item-section>{{t(\'Rename\')}}</q-item-section></q-item>' +
+                                        '<q-item v-if="editedItem && item.id === editedItem.id" clickable v-close-popup @click="updateFind(item)"><q-item-section avatar><q-icon name="sym_o_save"></q-icon></q-item-section><q-item-section>{{t(\'Save current filter\')}}</q-item-section></q-item>' +
+                                        '<q-item clickable v-close-popup @click="copyFind(item)"><q-item-section avatar><q-icon name="sym_o_content_copy"></q-icon></q-item-section><q-item-section>{{t(\'Save a copy\')}}</q-item-section></q-item>' +
+                                        '<q-item clickable v-close-popup @click="defaultFind(item)"><q-item-section avatar><q-icon name="sym_o_keep"></q-icon></q-item-section><q-item-section>{{item.isDefault ? t(\'Remove as default\') : t(\'Make default\')}}</q-item-section></q-item>' +
+                                        '<q-item v-if="item.mine" clickable v-close-popup class="m-flow-danger" @click="deleteFind(item)"><q-item-section avatar><q-icon name="sym_o_delete"></q-icon></q-item-section><q-item-section>{{t(\'Delete\')}}</q-item-section></q-item>' +
+                                    '</q-list></q-menu></q-btn>' +
+                            '</template>' +
+                        '</div>' +
+                        '<div v-if="activeItem" class="m-flow-menu-foot"><a href="#" v-close-popup @click.prevent="clearFind">{{t(\'Show all, no favorite\')}}</a></div>' +
+                    '</div></q-menu></q-btn>' +
+                // the filters that are on, and the one being added
+                '<div v-for="f in chips" :key="f.name" class="m-flow-chip" :class="{\'m-flow-chip-open\': open === f.name, \'m-flow-chip-new\': !f.summary}">' +
+                    '<button type="button" class="m-flow-chip-label" @click="openChip(f)"><span class="m-flow-chip-title">{{f.title}}:</span> {{f.summary || t(\'any\')}}</button>' +
+                    '<button type="button" class="m-flow-chip-x" :aria-label="t(\'Remove filter\')" @click="removeFilter(f)"><q-icon name="close" size="16px"></q-icon></button>' +
+                    '<q-menu :model-value="open === f.name" @update:model-value="(shown) => { if (!shown) closeChip(f); }" no-parent-event class="m-flow-menu m-flow-pop" anchor="bottom left" self="top left" :offset="[0, 6]">' +
+                        '<div class="m-flow-pop-body" @keyup.enter="enterApply"><slot :name="\'f_\' + f.name"></slot>' +
+                        '<div class="m-flow-pop-actions"><q-btn unelevated no-caps color="primary" :label="t(\'Apply\')" @click="apply"></q-btn><q-btn outline no-caps color="primary" :label="t(\'Cancel\')" @click="closeChip(f)"></q-btn></div></div>' +
+                    '</q-menu>' +
+                '</div>' +
+                '<q-btn v-if="active.length" flat no-caps class="m-flow-tbtn" icon="sym_o_edit" :label="t(\'Edit\')" @click="openDrawer"></q-btn>' +
+                '<q-btn v-if="filters.length" flat no-caps class="m-flow-tbtn" icon="sym_o_filter_list" :label="t(\'Filter\')" icon-right="expand_more">' +
+                    '<q-menu class="m-flow-menu m-flow-filtermenu" anchor="bottom left" self="top left" :offset="[0, 6]" @show="filterQuery = \'\'" @hide="openQueued"><div class="m-flow-menu-body">' +
+                        '<q-input dense outlined autofocus v-model="filterQuery" :placeholder="t(\'Search\')" class="m-flow-menu-search"><template v-slot:prepend><q-icon name="search" size="18px"></q-icon></template></q-input>' +
+                        '<q-list dense class="m-flow-filterlist"><q-item v-for="f in menuFilters" :key="f.name" clickable v-close-popup @click="addFilter(f)">' +
+                            '<q-item-section>{{f.title}}</q-item-section><q-item-section v-if="f.summary" side><q-icon name="check" size="16px" color="primary"></q-icon></q-item-section></q-item>' +
+                        '<q-item v-if="!menuFilters.length"><q-item-section class="m-flow-muted">{{t(\'No matching fields\')}}</q-item-section></q-item></q-list>' +
+                    '</div></q-menu></q-btn>' +
+            '</div>' +
+            '<div class="m-flow-right">' +
+                '<div ref="views" class="m-flow-views"></div>' +
+                '<div ref="actions" class="m-flow-screen-actions"></div>' +
+                '<q-btn v-if="exports.length" flat round class="m-flow-ibtn" icon="sym_o_upload_file" :aria-label="t(\'Export\')"><q-tooltip>{{t(\'Export\')}}</q-tooltip>' +
+                    '<q-menu class="m-flow-menu" anchor="bottom right" self="top right"><q-list dense class="m-flow-actions-list"><q-item v-for="item in exports" :key="item.label" clickable v-close-popup tag="a" :href="item.href" :download="item.download ? \'\' : null" :target="item.target || null">' +
+                        '<q-item-section>{{item.label}}</q-item-section></q-item></q-list></q-menu></q-btn>' +
+                '<q-btn flat round class="m-flow-ibtn" icon="sym_o_print" :aria-label="t(\'Print\')" @click="print"><q-tooltip>{{t(\'Print\')}}</q-tooltip></q-btn>' +
+                '<q-input v-if="searchField" ref="search" dense outlined class="m-flow-search" v-model="search" :placeholder="searchLabel || t(\'Search\')" autocomplete="off" @update:model-value="searchSoon" @keydown.enter.prevent="searchNow">' +
+                    '<template v-slot:prepend><q-icon name="search" size="20px"></q-icon></template>' +
+                    '<template v-slot:append><q-icon v-if="search" name="close" size="18px" class="cursor-pointer" :aria-label="t(\'Clear search\')" @click="search = \'\'; searchNow()"></q-icon></template></q-input>' +
+            '</div>' +
+            // Edit filter: every filter in one side panel
+            '<q-dialog v-model="drawer" position="right" full-height class="m-flow-drawer" @hide="drawerHidden"><q-card class="m-flow-drawer-card">' +
+                '<div class="m-flow-drawer-head"><span>{{t(\'Edit filter\')}}</span><q-btn flat round dense icon="close" v-close-popup :aria-label="t(\'Close\')"></q-btn></div>' +
+                '<div class="m-flow-drawer-body" @keyup.enter="enterApply">' +
+                    '<div v-if="!drawerRows.length" class="m-flow-menu-empty">{{t(\'No filters yet. Add one below.\')}}</div>' +
+                    '<div v-for="f in drawerRows" :key="f.name" class="m-flow-drawer-row">' +
+                        '<div class="m-flow-drawer-row-head"><span>{{f.title}}</span><q-btn flat round dense size="sm" icon="sym_o_delete" :aria-label="t(\'Remove filter\')" @click="dropRow(f)"></q-btn></div>' +
+                        '<slot :name="\'f_\' + f.name"></slot>' +
+                    '</div>' +
+                    '<q-btn v-if="addable.length" flat no-caps color="primary" icon="add" :label="t(\'Add filter\')" class="m-flow-addfilter">' +
+                        '<q-menu class="m-flow-menu"><q-list dense class="m-flow-filterlist"><q-item v-for="f in addable" :key="f.name" clickable v-close-popup @click="drawerRows.push(f)"><q-item-section>{{f.title}}</q-item-section></q-item></q-list></q-menu></q-btn>' +
+                    '<div v-if="finds" class="m-flow-favsave">' +
+                        '<q-input dense outlined v-model="favName" :placeholder="t(\'Favorite name\')" class="col" @keyup.enter.stop="saveFavorite"></q-input>' +
+                        '<q-btn flat no-caps color="primary" icon="sym_o_star" :label="t(\'Add to favorites\')" :disable="!favName.trim()" @click="saveFavorite"></q-btn>' +
+                    '</div>' +
+                    '<div v-if="favItem && favItem.mine" class="m-flow-favupdate"><q-btn flat no-caps color="primary" icon="sym_o_save" :label="t(\'Save to\') + \' “\' + favItem.label + \'”\'" @click="updateFind(favItem)"></q-btn></div>' +
+                '</div>' +
+                '<div class="m-flow-drawer-foot"><q-btn unelevated no-caps color="primary" :label="t(\'Apply\')" @click="apply"></q-btn><q-btn outline no-caps color="primary" :label="t(\'Cancel\')" v-close-popup></q-btn>' +
+                    '<q-space></q-space><q-btn outline no-caps color="negative" :label="t(\'Clear all\')" @click="clearAll"></q-btn></div>' +
+            '</q-card></q-dialog>' +
+            '<m-form v-if="finds" ref="post" :action="finds.saveUrl" class="hidden" @submitted="posted"></m-form>' +
+            '</div>',
+        methods: {
+            t: flowT,
+            fields() { return this.mForm ? this.mForm.fields : {}; },
+            // the keys of a find field: its name and its options (name_op, name_from, name_period, ...)
+            fieldKeys(name) { return Object.keys(this.fields()).filter((key) => key === name || key.indexOf(name + "_") === 0); },
+            clearField(name) { const fields = this.fields(); this.fieldKeys(name).forEach((key) => { delete fields[key]; }); },
+            snap() { this.snapshot = moqui.deepCopy(this.fields()); },
+            restore() {
+                if (!this.snapshot) return;
+                const fields = this.fields();
+                Object.keys(fields).forEach((key) => { delete fields[key]; });
+                Object.assign(fields, moqui.deepCopy(this.snapshot));
+                this.snapshot = null;
+            },
+            submit() {
+                if (!this.mForm) return;
+                this.applying = true;
+                if (this.activeItem) flowFindState[this.formId] = { id: this.activeItem.id };
+                // new filters stand for themselves, not for the favorite they started from; the rows come a page at a time as the
+                // list scrolls, so the page and its size are not part of the address
+                delete this.fields().formListFindId;
+                delete this.fields().pageIndex;
+                delete this.fields().pageSize;
+                this.mForm.submitGo();
+            },
+            openChip(f) {
+                if (this.open && this.open !== f.name) this.restore();
+                this.snap();
+                this.open = f.name;
+            },
+            closeChip(f) {
+                if (this.open !== f.name || this.applying) return;
+                this.restore();
+                this.open = null;
+                if (this.pending === f) this.pending = null;
+            },
+            // the chip's pop-up opens once the Filter menu has gone: Quasar gives the focus back to the Filter button as that menu
+            // hides, which would close a pop-up already open
+            addFilter(f) {
+                if (!f.summary) this.pending = f;
+                this.queued = f;
+            },
+            openQueued() {
+                const f = this.queued;
+                this.queued = null;
+                if (f) setTimeout(() => this.openChip(f), 30);
+            },
+            removeFilter(f) {
+                if (!f.summary) { this.closeChip(f); this.pending = null; return; }
+                this.open = null;
+                this.snapshot = null;
+                this.clearField(f.name);
+                this.submit();
+            },
+            // Enter in a text field applies; in a drop-down it picks an option
+            enterApply(event) { if (!(event.target && event.target.closest && event.target.closest(".q-select"))) this.apply(); },
+            apply() {
+                this.open = null;
+                this.drawer = false;
+                this.submit();
+            },
+            openDrawer() {
+                this.snap();
+                this.drawerRows = this.active.slice();
+                this.favName = "";
+                this.drawer = true;
+            },
+            dropRow(f) {
+                this.clearField(f.name);
+                this.drawerRows = this.drawerRows.filter((row) => row !== f);
+            },
+            drawerHidden() {
+                if (!this.applying) this.restore();
+                this.drawerRows = [];
+            },
+            clearAll() {
+                this.filters.forEach((f) => this.clearField(f.name));
+                this.drawerRows = [];
+                this.apply();
+            },
+            searchSoon() {
+                flowSearchState[this.formId] = { value: this.search, at: Date.now() };
+                clearTimeout(this.searchTimer);
+                this.searchTimer = setTimeout(() => this.searchNow(), 600);
+            },
+            searchNow() {
+                clearTimeout(this.searchTimer);
+                if (!this.mForm || !this.searchField) return;
+                const fields = this.fields();
+                const value = String(this.search || "").trim();
+                if (value === String(fields[this.searchField] || "").trim() && this.applying) return;
+                this.clearField(this.searchField);
+                if (value) {
+                    fields[this.searchField] = value;
+                    if (this.searchOp && this.searchOp.op) fields[this.searchField + "_op"] = this.searchOp.op;
+                    if (this.searchOp && this.searchOp.ic) fields[this.searchField + "_ic"] = "Y";
+                }
+                flowSearchState[this.formId] = { value: this.search, at: Date.now(), focus: true };
+                this.submit();
+            },
+            print() { root.print(); },
+            // Favorites: the saved finds, applied by their id and changed through the screen's formSaveFind transition
+            applyFind(item) { delete flowFindState[this.formId]; this.$root.setUrl(this.finds.base + "?formListFindId=" + encodeURIComponent(item.id)); },
+            clearFind() { delete flowFindState[this.formId]; this.$root.setUrl(this.finds.base + "?formListFindId=_clear"); },
+            // the filters as they are in the form, for a favorite
+            findValues() {
+                const values = this.plainParams(this.fields());
+                ["moquiFormName", "pageIndex", "pageSize", "moquiSessionToken"].forEach((key) => { delete values[key]; });
+                return values;
+            },
+            plainParams(params) {
+                const out = Object.assign({}, params || {});
+                delete out.formListFindId;
+                return out;
+            },
+            post(values) {
+                const form = this.$refs.post;
+                if (!form) return;
+                Object.keys(form.fields).forEach((key) => { delete form.fields[key]; });
+                Object.assign(form.fields, values);
+                form.submitGo();
+            },
+            posted(resp) { if (!(resp && resp.screenUrl) && this.$root.reloadSubscreens) this.$root.reloadSubscreens(); },
+            startRename(item) { this.renameId = item.id; this.renameText = item.label; },
+            renameFind(item) {
+                const text = this.renameText.trim();
+                this.renameId = null;
+                if (!text || text === item.label) return;
+                this.post(Object.assign(this.plainParams(item.params), { formLocation: this.finds.formLocation, formListFindId: item.id, _findDescription: text }));
+            },
+            updateFind(item) {
+                delete flowFindState[this.formId];
+                this.applying = true;
+                this.post(Object.assign(this.findValues(), { formLocation: this.finds.formLocation, formListFindId: item.id, _findDescription: item.label }));
+            },
+            copyFind(item) { this.post(Object.assign(this.plainParams(item.params), { formLocation: this.finds.formLocation, _findDescription: item.label + " " + this.t("(copy)") })); },
+            defaultFind(item) {
+                if (item.isDefault) this.post({ formListFindId: item.id, ClearDefault: "Y" });
+                else this.post({ formLocation: this.finds.formLocation, formListFindId: item.id, MakeDefault: "Y" });
+            },
+            deleteFind(item) {
+                moqui.confirmAction(this.t("Delete the favorite") + " “" + item.label + "”?").then((ok) => { if (ok) this.post({ formListFindId: item.id, DeleteFind: "Y" }); });
+            },
+            saveFavorite() {
+                const name = this.favName.trim();
+                if (!name || !this.finds) return;
+                delete flowFindState[this.formId];
+                this.applying = true;
+                this.post(Object.assign(this.findValues(), { formLocation: this.finds.formLocation, _findDescription: name }));
+            },
+            // the screen's buttons for the list (a container with the m-list-actions style before it) move into the toolbar's row, and
+            // so does the views switch of the list's m-list-views (list, board, calendar), which keeps the toolbar in every view
+            adoptActions() {
+                const bar = this.$el.closest && this.$el.closest(".m-list-views");
+                const switcher = bar && Array.from(bar.children).find((kid) => kid.classList.contains("m-list-views-bar"));
+                if (switcher && this.$refs.views) this.$refs.views.appendChild(switcher);
+                const host = this.$refs.actions;
+                if (!host) return;
+                let node = this.$el;
+                // up to the screen's page: a list inside views (m-list-views) and a checkbox set is a dozen levels below it
+                for (let depth = 0; node && node.parentElement && depth < 20; depth++) {
+                    for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+                        const found = sib.classList.contains("m-list-actions") ? sib : sib.querySelector(".m-list-actions");
+                        if (found) { host.appendChild(found); return; }
+                    }
+                    node = node.parentElement;
+                    if (node.classList && (node.classList.contains("q-page") || node.hasAttribute("data-screen-root"))) break;
+                }
+            }
+        },
+        mounted() {
+            this.adoptActions();
+            const typed = flowSearchState[this.formId];
+            if (this.searchField && typed && typed.focus && Date.now() - typed.at < 5000) {
+                typed.focus = false;
+                this.$nextTick(() => {
+                    const input = this.$refs.search && this.$refs.search.$el.querySelector("input");
+                    if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+                    // letters typed while the screen was drawn again: search for them too
+                    if (String(this.search || "").trim() !== String(this.fields()[this.searchField] || "").trim()) this.searchSoon();
+                });
+            }
+        },
+        beforeUnmount() { clearTimeout(this.searchTimer); }
+    });
+
+    // The table of a flowing list scrolls in a box that fills the window to its bottom, so its head stays in view; the corner slot
+    // (the table settings) sits over the head's right end.
+    component("m-flow-scroll", {
+        name: "mFlowScroll",
+        props: { formId: String },
+        data() { return { maxHeight: null, scrolledX: false }; },
+        template: '<div class="m-flow-wrap"><div ref="scroller" class="m-flow-scroll" :class="{\'m-flow-scrolled-x\': scrolledX}" :style="maxHeight ? { maxHeight: maxHeight + \'px\' } : null" @scroll.passive="onScroll">' +
+            '<slot></slot></div><div class="m-flow-corner"><slot name="corner"></slot></div></div>',
+        methods: {
+            size() {
+                const el = this.$refs.scroller;
+                if (!el || !el.isConnected) return;
+                // in a dialog or side panel the list keeps its own height
+                if (el.closest(".q-dialog, .m-record-panel")) { this.maxHeight = null; return; }
+                const top = el.getBoundingClientRect().top + (root.scrollY || 0);
+                this.maxHeight = Math.max(260, Math.round(root.innerHeight - top - 12));
+            },
+            onScroll() { this.scrolledX = this.$refs.scroller.scrollLeft > 0; }
+        },
+        mounted() {
+            this.onResize = () => this.size();
+            root.addEventListener("resize", this.onResize);
+            if (root.ResizeObserver && this.$el.parentElement) {
+                this.observer = new root.ResizeObserver(() => this.size());
+                this.observer.observe(this.$el.parentElement);
+            }
+            this.size();
+            setTimeout(() => this.size(), 250);
+        },
+        beforeUnmount() {
+            root.removeEventListener("resize", this.onResize);
+            if (this.observer) this.observer.disconnect();
+        }
+    });
+
+    // The rows after a flowing list's first page: as its last row comes into view the next page of the screen is fetched (its .qvt,
+    // with moquiRowBase so its rows number on), its rows (between the mflow:rows marks) are added, and the keys of its rows join
+    // the list's selection (formProps: the row-selection's m-checkbox-set).
+    component("m-flow-more", {
+        name: "mFlowMore",
+        props: { nextUrl: String, rowBase: Number, formId: String, formProps: Object },
+        data() { return { next: this.nextUrl || "", base: this.rowBase || 0, chunks: [], loading: false, failed: false }; },
+        template: '<template v-for="chunk in chunks" :key="chunk.key"><component :is="chunk.comp" :form-props="formProps"></component></template>' +
+            '<div ref="sentinel" class="m-flow-sentinel" aria-hidden="true"><q-spinner v-if="loading" size="20px" color="primary"></q-spinner>' +
+            '<q-btn v-else-if="failed" flat dense no-caps color="primary" icon="refresh" :label="t(\'Load more\')" @click="failed = false; load()"></q-btn></div>',
+        methods: {
+            t: flowT,
+            scroller() { return this.$refs.sentinel ? this.$refs.sentinel.closest(".m-flow-scroll") : null; },
+            near() {
+                const sentinel = this.$refs.sentinel;
+                const box = this.scroller();
+                if (!sentinel || !box) return false;
+                return sentinel.getBoundingClientRect().top - box.getBoundingClientRect().bottom < 400;
+            },
+            load() {
+                if (this.loading || this.failed || !this.next) return;
+                this.loading = true;
+                moqui.request(this.next, { accept: "text/html,application/javascript,*/*" }).then((result) => {
+                    const text = String(result.text || "");
+                    const start = text.indexOf("<!--mflow:rows-->");
+                    const end = text.indexOf("<!--/mflow:rows-->");
+                    const metaAt = end >= 0 ? text.indexOf("<!--mflow:meta ", end) : -1;
+                    if (start < 0 || end < start || metaAt < 0) throw new Error("the page has no rows of the list");
+                    const meta = JSON.parse(text.slice(metaAt + 15, text.indexOf("-->", metaAt)));
+                    const html = text.slice(start + 17, end).replace(/<script/g, "<m-script").replace(/<\/script>/g, "</m-script>");
+                    if (html.trim()) {
+                        this.chunks.push({ key: this.base, comp: markRaw({ name: "mFlowRows", props: { formProps: Object }, template: html }) });
+                        if (this.formProps && this.formProps.appendCheckboxes) this.formProps.appendCheckboxes(meta.ids || []);
+                    }
+                    this.next = meta.next || "";
+                    this.base = meta.base || this.base;
+                    this.loading = false;
+                    // still at the end (a tall window): the next page too
+                    this.$nextTick(() => { if (this.next && this.near()) this.load(); });
+                }).catch((err) => {
+                    this.loading = false;
+                    this.failed = true;
+                    console.warn("m-flow-more: the next rows did not load", err);
+                });
+            }
+        },
+        mounted() {
+            const box = this.scroller();
+            if (!this.next || !root.IntersectionObserver) return;
+            this.observer = new root.IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) this.load(); },
+                { root: box, rootMargin: "0px 0px 400px 0px" });
+            this.observer.observe(this.$refs.sentinel);
+        },
+        beforeUnmount() { if (this.observer) this.observer.disconnect(); }
+    });
+
+    // The table settings of a flowing list in a side panel: the displayed columns in their order, then the hidden
+    // ones, each a row with its checkbox (unticked moves it to the hidden ones, ticked back to the end of the displayed ones),
+    // moved by dragging or by its arrows; Apply saves them as the Columns dialog does (formSelectColumns), Reset goes back to the
+    // form's own.
+    component("m-flow-columns", {
+        name: "mFlowColumns",
+        props: { action: { type: String, required: true }, columnsInitial: { type: Array, required: true }, formLocation: String, findParameters: Object },
+        data() { return { open: false, rows: [], start: "", dragKey: null }; },
+        computed: {
+            changed() { return JSON.stringify(this.rows.map((row) => [row.key, row.shown])) !== this.start; },
+            shownRows() { return this.rows.filter((row) => row.shown); },
+            hiddenRows() { return this.rows.filter((row) => !row.shown); }
+        },
+        template:
+            '<q-btn flat round dense icon="sym_o_settings" class="m-flow-gear" :aria-label="t(\'Table settings\')" @click="show"><q-tooltip>{{t(\'Table settings\')}}</q-tooltip></q-btn>' +
+            '<q-dialog v-model="open" position="right" full-height class="m-flow-drawer"><q-card class="m-flow-drawer-card">' +
+                '<div class="m-flow-drawer-head"><span>{{t(\'Table settings\')}}</span><q-btn flat round dense icon="close" v-close-popup :aria-label="t(\'Close\')"></q-btn></div>' +
+                '<div class="m-flow-drawer-body"><div class="m-flow-drawer-sub">{{t(\'Displayed columns\')}}</div>' +
+                    '<div v-for="row in shownRows" :key="row.key" class="m-flow-colrow" :class="{\'m-flow-colrow-drag\': dragKey === row.key}" :draggable="!row.locked"' +
+                        ' @dragstart="dragKey = row.key" @dragover.prevent="dragOver(row)" @dragend="dragKey = null">' +
+                        '<q-icon name="drag_indicator" size="18px" class="m-flow-drag" :class="{\'invisible\': row.locked}"></q-icon><span class="m-flow-colrow-label">{{row.label}}</span>' +
+                        '<template v-if="!row.locked"><q-btn flat round dense size="sm" icon="keyboard_arrow_up" class="m-flow-colrow-move" :aria-label="t(\'Move up\')" @click="move(row, -1)"></q-btn>' +
+                        '<q-btn flat round dense size="sm" icon="keyboard_arrow_down" class="m-flow-colrow-move" :aria-label="t(\'Move down\')" @click="move(row, 1)"></q-btn></template>' +
+                        '<q-checkbox dense :model-value="row.shown" :disable="row.locked" :aria-label="row.label" @update:model-value="toggle(row, $event)"></q-checkbox>' +
+                    '</div>' +
+                    '<template v-if="hiddenRows.length"><div class="m-flow-drawer-sub m-flow-drawer-sub-next">{{t(\'Hidden columns\')}}</div>' +
+                    '<div v-for="row in hiddenRows" :key="row.key" class="m-flow-colrow m-flow-colrow-off">' +
+                        '<q-icon name="drag_indicator" size="18px" class="m-flow-drag invisible"></q-icon><span class="m-flow-colrow-label">{{row.label}}</span>' +
+                        '<q-checkbox dense :model-value="row.shown" :aria-label="row.label" @update:model-value="toggle(row, $event)"></q-checkbox>' +
+                    '</div></template>' +
+                    '<div class="m-flow-drawer-foot m-flow-drawer-foot-inline"><q-btn unelevated no-caps color="primary" :label="t(\'Apply\')" :disable="!changed" @click="apply"></q-btn><q-btn outline no-caps color="primary" :label="t(\'Cancel\')" v-close-popup></q-btn>' +
+                        '<q-space></q-space><q-btn outline no-caps color="negative" :label="t(\'Reset\')" @click="reset"></q-btn></div>' +
+                '</div>' +
+            '</q-card></q-dialog>' +
+            '<m-form ref="mForm" :action="action" class="hidden"></m-form>',
+        methods: {
+            t: flowT,
+            show() {
+                const hidden = (this.columnsInitial[0] && this.columnsInitial[0].children) || [];
+                const shown = this.columnsInitial.slice(1).filter((col) => col.children && col.children.length);
+                this.labels = {};
+                this.columnsInitial.forEach((col) => (col.children || []).forEach((field) => { this.labels[field.id] = field.label; }));
+                this.rows = shown.map((col, index) => ({ key: col.id, ids: col.children.map((field) => field.id), label: col.children.map((field) => field.label).join(" / "), shown: true, locked: index === 0 }))
+                    .concat(hidden.map((field) => ({ key: "f_" + field.id, ids: [field.id], label: field.label, shown: false, locked: false })));
+                this.start = JSON.stringify(this.rows.map((row) => [row.key, row.shown]));
+                this.open = true;
+            },
+            // ticked: to the end of the displayed columns; unticked: to the top of the hidden ones
+            toggle(row, shown) {
+                const rows = this.rows.filter((other) => other !== row);
+                const at = rows.filter((other) => other.shown).length;
+                row.shown = !!shown;
+                rows.splice(at, 0, row);
+                this.rows = rows;
+            },
+            move(row, by) {
+                const index = this.rows.indexOf(row), to = index + by;
+                if (to < 1 || to >= this.rows.length || !this.rows[to].shown) return;
+                this.rows.splice(index, 1);
+                this.rows.splice(to, 0, row);
+            },
+            dragOver(row) {
+                const from = this.rows.findIndex((other) => other.key === this.dragKey), to = this.rows.indexOf(row);
+                if (from < 0 || from === to || to === 0 || !row.shown) return;
+                const dragged = this.rows.splice(from, 1)[0];
+                this.rows.splice(to, 0, dragged);
+            },
+            send(values) {
+                const form = this.$refs.mForm;
+                Object.keys(form.fields).forEach((key) => { delete form.fields[key]; });
+                Object.assign(form.fields, this.findParameters || {}, { formLocation: this.formLocation }, values);
+                if (root.innerWidth <= 600 || root.Quasar.Platform.is.mobile) form.fields._uiType = "mobile";
+                this.open = false;
+                form.submitGo();
+            },
+            apply() {
+                const columns = [{ id: "hidden", label: "Do Not Display", children: [] }];
+                this.rows.forEach((row) => {
+                    const children = row.ids.map((id) => ({ id, label: this.labels[id] || id }));
+                    if (!row.shown) columns[0].children.push(...children);
+                    else columns.push({ id: "column_" + (columns.length - 1), label: "Column " + columns.length, children });
+                });
+                this.send({ SaveColumns: "SaveColumns", columnsTree: JSON.stringify(columns) });
+            },
+            reset() { this.send({ ResetColumns: "ResetColumns" }); }
         }
     });
 

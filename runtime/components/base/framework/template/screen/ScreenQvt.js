@@ -1549,6 +1549,7 @@
         };
 
         const nav = (n, cols, cfg) => {
+            if (cfg.flow) return flowNav(n, cols, cfg);
             const listName = at(n, "list");
             const formId = cfg.formId;
             const paginated = isPaginated(n);
@@ -1622,6 +1623,181 @@
                 }
                 w("</div>");
             }
+        };
+
+        // ---- the flowing list (a theme with the m-lists-flow body class) ----
+        // A list with header-dialog draws one toolbar row in place of the nav row and its dialogs: Favorites (the saved finds),
+        // Filter (each find field a chip with its own pop-up, and an Edit filter side panel), the screen's buttons (a container
+        // with the m-list-actions style before the list moves into the row), export, print and a search box (the first text-find).
+        // The table scrolls in a box that fills the window, with its head and first column held, and the next page of rows
+        // is fetched and added as the end of the rows comes into view (m-flow-more), so there are no page buttons.
+        // A qvt screen is drawn under /apps, whose theme type is not the shell's: the body classes are those of the user's theme of the
+        // /qapps shell (STT_INTERNAL_QUASAR), found as the shell finds it (the user's own, else their groups' by sequence with
+        // ALL_USERS last, else the type's enumCode, else DEFAULT_QUASAR), and kept a minute for the user.
+        const flowCache = { key: null, at: 0, on: false };
+        const flowTheme = () => {
+            try {
+                const userId = String(ec.user.userId || "");
+                if (flowCache.key === userId && Date.now() - flowCache.at < 60000) return flowCache.on;
+                const type = "STT_INTERNAL_QUASAR";
+                let theme = "";
+                if (userId) {
+                    const own = ec.entity.find("moqui.security.UserScreenTheme").condition("userId", userId).condition("screenThemeTypeEnumId", type).disableAuthz().one();
+                    if (own && own.screenThemeId) theme = String(own.screenThemeId);
+                }
+                if (!theme) {
+                    const groups = ["ALL_USERS"];
+                    const set = userId ? ec.user.getUserGroupIdSet() : null;
+                    if (set && typeof set.forEach === "function") set.forEach((group) => groups.push(String(group)));
+                    const rows = ec.entity.find("moqui.security.UserGroupScreenTheme").condition("screenThemeTypeEnumId", type).disableAuthz().list()
+                        .filter((row) => groups.indexOf(String(row.userGroupId)) >= 0)
+                        .sort((a, b) => (Number(a.sequenceNum || 0) - Number(b.sequenceNum || 0)) || (String(a.userGroupId) < String(b.userGroupId) ? 1 : -1));
+                    if (rows.length) theme = String(rows[0].screenThemeId);
+                }
+                if (!theme) {
+                    const kind = ec.entity.find("moqui.basic.Enumeration").condition("enumId", type).useCache(true).disableAuthz().one();
+                    theme = kind && kind.enumCode ? String(kind.enumCode) : "DEFAULT_QUASAR";
+                }
+                const values = sri.getThemeValues("STRT_BODY_CLASS", theme);
+                const list = values && typeof values.map === "function" ? values.map((value) => String(value)) : [String(values || "")];
+                Object.assign(flowCache, { key: userId, at: Date.now(), on: list.join(" ").split(/\s+/).indexOf("m-lists-flow") >= 0 });
+                return flowCache.on;
+            } catch (err) {
+                ec.logger.warn("The flowing list could not read the shell theme's body classes: " + err);
+                return false;
+            }
+        };
+        // the screen's .qvt address for a page of the rows, with the index of its first row
+        const flowPageUrl = (pageIndex, base) => {
+            const url = sri.getScreenUrlInstance().cloneUrlInstance().removeParameter("moquiSessionToken").removeParameter("lastStandalone")
+                .removeParameter("moquiFormName").addParameter("pageIndex", String(pageIndex)).addParameter("moquiRowBase", String(base));
+            const path = String(url.pathWithParams);
+            const q = path.indexOf("?");
+            return q < 0 ? path + ".qvt" : path.slice(0, q) + ".qvt" + path.slice(q);
+        };
+        const flowParams = () => sri.getScreenUrlInstance().cloneUrlInstance().removeParameter("pageIndex").removeParameter("moquiFormName")
+            .removeParameter("moquiSessionToken").removeParameter("lastStandalone").removeParameter("formListFindId").removeParameter("moquiRowBase").getParameterMap();
+        const flowNav = (n, cols, cfg) => {
+            const formId = cfg.formId;
+            const headerId = cfg.headerFormId;
+            const rowSel = cfg.rowSelection;
+            const headerFields = (cfg.headerFields || []).filter((f) => f.findField && f.dialogField);
+            const summaries = {};
+            (cfg.summaryFields || []).forEach((f) => { const value = f.summary ? f.summary() : ""; if (value) summaries[f.name] = value; });
+            const search = headerFields.find((f) => f.textFind);
+            const filters = headerFields.filter((f) => f !== search).map((f) => ({ name: f.name, title: f.title(), summary: summaries[f.name] || "" }));
+            let finds = null;
+            if (cfg.savedFinds) {
+                const list = sri.getUserFormListFinds(at(n, "name"));
+                const activeId = String(ctx("formListFindId") || "");
+                const defaultId = list.length ? String(sri.getUserDefaultFormListFindId() || "") : "";
+                finds = {
+                    base: sri.getScreenUrlInstance().path, saveUrl: sri.buildUrl("formSaveFind").path, formLocation: sri.getSavedFindFullLocation(at(n, "name")),
+                    params: flowParams(), active: activeId,
+                    items: []
+                };
+                list.forEach((find) => {
+                    const id = String(find.formListFind.formListFindId);
+                    const params = {};
+                    const saved = find.findParameters;
+                    if (saved) Object.keys(saved).forEach((key) => { params[key] = saved[key]; });
+                    finds.items.push({ id, label: String(find.description || id), isDefault: id === defaultId, mine: String(find.isByUserId) === "true", params });
+                });
+            }
+            const exportUrl = (mode, filename) => sri.getScreenUrlInstance().cloneUrlInstance().removeParameter("moquiRowBase").removeParameter("pageIndex").addParameter("renderMode", mode).addParameter("pageNoLimit", "true").addParameter("lastStandalone", "true").addParameter("saveFilename", filename).getUrlWithParams();
+            const exports = [];
+            if (at(n, "show-csv-button") === "true") exports.push({ label: L("CSV"), href: exportUrl("csv", at(n, "name") + ".csv"), download: true });
+            if (at(n, "show-xlsx-button") === "true" && ec.screen.isRenderModeValid("xlsx")) exports.push({ label: L("Excel (XLSX)"), href: exportUrl("xlsx", at(n, "name") + ".xlsx"), download: true });
+            if (at(n, "show-pdf-button") === "true") {
+                const print = sri.getScreenUrlInstance().cloneUrlInstance().removeParameter("renderMode").removeParameter("lastStandalone").removeParameter("moquiRowBase").removeParameter("pageIndex").addParameter("pageNoLimit", "true");
+                exports.push({ label: L("PDF"), href: "/fop" + print.pathWithParams, target: "_blank" });
+            }
+            w('<div class="m-flow-bar">');
+            if (rowSel) {
+                w('<div v-if="formProps.checkboxStates.includes(true)" class="m-flow-selbar">' +
+                    '<span class="m-flow-selcount">{{formProps.checkboxStates.filter(Boolean).length}} ' + t(L("selected")) + '</span>' +
+                    '<q-btn flat round dense size="sm" icon="close" class="m-flow-selclear" aria-label="' + e(L("Clear selection")) + '" @click="formProps.setCheckboxAllState(false)"></q-btn>' +
+                    '<q-btn v-if="!formProps.checkboxAllState" outline no-caps class="m-flow-selall" label="' + e(L("Select all")) + '" @click="formProps.setCheckboxAllState(true)"></q-btn>' +
+                    '<div class="m-flow-selactions">');
+                const wasSelected = st.selectedForm;
+                st.selectedForm = true;
+                rowSel.actions.forEach((action) => {
+                    if (action.dialog) {
+                        const d = action.dialog;
+                        const buttonText = x(at(d, "button-text"));
+                        w("<m-container-dialog" + A({
+                            color: "primary", width: at(d, "width") || null, title: x(at(d, "title")) || buttonText, "button-text": buttonText,
+                            "button-icon": at(d, "button-icon") || "sym_o_bolt",
+                            // a negative (danger) action is red text
+                            "button-class": /^(negative|danger)$/.test(xn(at(d, "button-type")) || "") ? "m-flow-selbtn m-flow-selbtn-negative" : "m-flow-selbtn"
+                        }) + ">");
+                    }
+                    action.render();
+                    if (action.dialog) w("</m-container-dialog>");
+                });
+                st.selectedForm = wasSelected;
+                w("</div></div>");
+            }
+            push();
+            st.owner = headerId;
+            st.fieldForm = headerId;
+            st.inForm = true;
+            w("<m-form-link" + A({
+                name: headerId, id: headerId, action: sri.getCurrentScreenUrl().path, "v-slot:default": "formProps", class: "m-flow-find",
+                ":fields-initial": initial(headerValues(n, cfg.valueDescs.h)), "v-show": rowSel ? "!formProps.checkboxStates.includes(true)" : null
+            }) + "><m-flow-toolbar" + A({
+                "form-id": formId, ":filters": js_(filters), "search-field": search ? search.name : null,
+                ":search-op": search ? js_(search.textFind) : null, "search-label": search ? L("Search") : null,
+                ":finds": finds ? js_(finds) : null, ":exports": js_(exports), ":reset-fields": js_(hiddenParams(n)),
+                ":active-find": finds && finds.active ? "true" : null
+            }) + ">");
+            sri.pushSingleFormMapContext("");
+            try {
+                headerFields.forEach((f) => {
+                    if (f === search) return;
+                    w('<template v-slot:f_' + f.name + '><div class="m-flow-field">');
+                    f.dialogField();
+                    w("</div></template>");
+                });
+            } finally {
+                sri.popContext();
+            }
+            w("</m-flow-toolbar></m-form-link>");
+            pop();
+            w("</div>\n");
+        };
+
+        // The table settings of a flowing list: its columns as the Columns dialog has them, for the m-flow-columns side panel.
+        const flowColumns = (n, cols, cfg) => {
+            if (!cfg.selectColumns) return "";
+            const inColumns = new Set(cols.flat().map((f) => f.name));
+            const notIn = cfg.allFields.filter((f) => !inColumns.has(f.name) && !(f.hide && f.hide()));
+            const columns = [{ id: "hidden", label: L("Do Not Display"), children: notIn.map((f) => ({ id: f.name, label: f.title() })) }];
+            cols.forEach((col, index) => columns.push({ id: "column_" + index, label: L("Column") + " " + (index + 1), children: col.map((f) => ({ id: f.name, label: f.title() })) }));
+            return "<m-flow-columns" + A({
+                action: sri.buildUrl("formSelectColumns").path, ":find-parameters": js_(flowParams()), ":columns-initial": js_(columns), "form-location": at(n, "name")
+            }) + "></m-flow-columns>";
+        };
+
+        // The head of a flowing list's column: each title a link that sorts by it, and again the other way when it is the sort.
+        const flowHeaderCell = (column, cfg, columnIndex) => {
+            w('<div role="columnheader" class="th text-left' + (columnIndex === 0 ? " m-flow-first" : "") + '">');
+            column.forEach((f, index) => {
+                const title = f.submit ? "" : f.title();
+                if (!title) return;
+                if (index) w('<span class="m-flow-th-sep"> / </span>');
+                if (!f.orderBy) { w('<span class="' + cls("form-title", f.headerStyle || null) + '">' + t(title) + "</span>"); return; }
+                const insensitive = f.orderBy === "case-insensitive" ? "^" : "";
+                const current = String(ctx("orderByField") || "").split(",").map(parseOrder).find((part) => part && part.name === f.name);
+                const asc = !!current && !current.descending;
+                const desc = !!current && current.descending;
+                const next = asc ? "-" + insensitive + f.name : insensitive + f.name;
+                const href = sri.getScreenUrlInstance().cloneUrlInstance().removeParameter("pageIndex").removeParameter("moquiRowBase").addParameter("orderByField", next).pathWithParams;
+                const label = (asc ? L("Sort {field} descending") : L("Sort {field} ascending")).replace("{field}", () => title);
+                w("<m-link" + A({ href, class: cls("m-flow-sort", asc || desc ? "active" : null), title: label, "aria-label": label, "aria-sort": asc ? "ascending" : desc ? "descending" : null }) +
+                    ">" + t(title) + '<q-icon class="m-flow-sort-icon" name="' + (desc ? "arrow_downward" : "arrow_upward") + '" aria-hidden="true"></q-icon></m-link>');
+            });
+            w("</div>");
         };
 
         // Saved finds have their own dialog, as in Java, separate from the search parameters.
@@ -1764,7 +1940,8 @@
         };
 
         // The head of one column: for each field the title with its order-by links, and the find widgets of its header-field.
-        const headerCell = (column, cfg) => {
+        const headerCell = (column, cfg, index) => {
+            if (cfg.flow) return flowHeaderCell(column, cfg, index);
             w('<div role="columnheader" class="th text-left">');
             column.forEach((f) => {
                 const align = f.align && f.align !== "left" ? f.align : null;
@@ -1832,6 +2009,10 @@
             const multi = !skipForm && at(n, "multi") === "true";
             cfg.savedFinds = at(n, "saved-finds") === "true" && !sri.buildUrl("formSaveFind").getDisableLink();
             cfg.selectColumns = at(n, "select-columns") === "true" && !sri.buildUrl("formSelectColumns").getDisableLink();
+            // a flowing list (flowTheme): an advanced list of rows in their own forms, not split (its board, calendar and tree have the first page)
+            cfg.flow = cfg.headerDialog && !multi && !skipForm && !skipStart && !skipEnd && flowTheme();
+            // the index of the first row: a page that a flowing list adds after its rows numbers its rows on from the ones before
+            const rowBase = cfg.flow ? Math.max(0, parseInt(String(ctx("moquiRowBase") || "0"), 10) || 0) : 0;
             const shown = cols.map((col) => col.filter((f) => !f.hide || !f.hide())).filter((col) => col.length > 0);
             // The sub-list fields of an aggregated form-list have rows of their own under each main row.
             const visible = shown.map((col) => col.filter((f) => !f.sub)).filter((col) => col.length > 0);
@@ -1903,7 +2084,7 @@
                 } else if (rowSel) {
                     w("<m-checkbox-set" + A(Object.assign({ ":checkbox-count": String(info.count), "v-slot:default": "formProps" }, checkboxAttrs)) + ">");
                 }
-                w('<div class="q-my-sm q-table__container q-table__card q-table--horizontal-separator q-table--dense q-table--flat" :class="{\'q-table--dark\':$q.dark.isActive, \'q-table__card--dark\':$q.dark.isActive, \'q-dark\':$q.dark.isActive}">');
+                w('<div class="' + (cfg.flow ? "m-flow-list " + (rowSel ? "m-flow-has-check " : "") : "") + 'q-my-sm q-table__container q-table__card q-table--horizontal-separator q-table--dense q-table--flat" :class="{\'q-table--dark\':$q.dark.isActive, \'q-table__card--dark\':$q.dark.isActive, \'q-dark\':$q.dark.isActive}">');
                 if (!skipHeader) nav(n, shown, cfg);
                 // the list's count and page, by which a record opened from a row shows where it is in the whole list ("3 of 212", F5)
                 // (none for a list that is not paginated: its count and page are not in the context)
@@ -1913,11 +2094,14 @@
                     return Number.isFinite(value) && value >= 0 ? String(value) : null;
                 };
                 // a grid (role="grid", rows and cells by their roles): a focused row is aria-selected, the one the row keys act on
+                if (cfg.flow) w("<m-flow-scroll" + A({ "form-id": formId }) + "><template v-slot:corner>" + flowColumns(n, shown, cfg) + "</template>");
                 w(' <div role="grid" class="' + cls("table q-table", xn(at(n, "style")) || null) + '" id="' + e(formId) + '_table"' +
                     A({ "data-count": pageOf("Count"), "data-page-index": pageOf("PageIndex"), "data-page-size": pageOf("PageSize") }) + ">");
                 if (!skipHeader) {
                     w('<div role="rowgroup" class="thead"><div role="row" class="tr">');
-                    if (rowSel) {
+                    if (rowSel && cfg.flow) {
+                        w('<div role="columnheader" class="th m-flow-check"><q-checkbox dense size="sm" v-model="formProps.checkboxAllState" @update:model-value="formProps.setCheckboxAllState" aria-label="' + e(L("Select All")) + '"></q-checkbox></div>');
+                    } else if (rowSel) {
                         w('<div role="columnheader" class="th"><span class="q-my-auto"><q-checkbox dense size="sm" v-model="formProps.checkboxAllState" @update:model-value="formProps.setCheckboxAllState"><q-tooltip>{{formProps.checkboxAllState ? ' + sq(L("Unselect All")) + " : " + sq(L("Select All")) +
                             '}}</q-tooltip></q-checkbox><q-btn flat round dense size="sm" icon="more_vert" :color="formProps.checkboxStates && formProps.checkboxStates.includes(true) ? \'primary\' : \'grey-7\'" aria-label="' + e(L("Row Actions")) + '"><q-tooltip>' + t(L("Row Actions")) + '</q-tooltip><q-menu anchor="top left" self="bottom left">');
                         selectedRowCard(cfg);
@@ -1938,7 +2122,7 @@
                     } else {
                         push();
                         st.inForm = false;
-                        visible.forEach((col) => headerCell(col, cfg));
+                        visible.forEach((col, index) => headerCell(col, cfg, index));
                         pop();
                     }
                     w("</div>");
@@ -1989,27 +2173,33 @@
             specialRow("second", "second", at(n, "map-second-row"), at(n, "transition-second-row"), cfg.hasSecond);
 
             // the rows' roving tabindex (moqui.listKeys): the list's first row is where Tab lands, the others are focused by the row keys
-            let roving = false;
+            // (the rows of a page a flowing list adds are all reached by the row keys)
+            let roving = rowBase > 0;
+            if (cfg.flow) w("<!--mflow:rows-->");
             for (let i = 0; i < info.count; i++) {
                 sri.startFormListRow(info, i);
                 if (cfg.bufferRows) rowBuf = "";
+                // the row's number in the whole list as it is drawn: its index, after the rows of the pages before in a flowing list
+                const ri = rowBase + i;
                 try {
-                    st.entry = String(i);
+                    st.entry = String(ri);
                     const total = ctx("_moquiRowType") === "total";
                     // in a list with a peek-url the row's index, by which the peek pane finds its key
-                    w('<div role="row" class="tr' + (total ? " text-weight-bold m-total-row" : "") + '"' + (views && at(n, "peek-url") ? ' data-row="' + i + '"' : "") +
-                        (total ? "" : ' tabindex="' + (roving ? "-1" : "0") + '" aria-selected="' + (roving ? "false" : "true") + '"') + ">");
+                    w('<div role="row" class="tr' + (total ? " text-weight-bold m-total-row" : "") + '"' + (views && at(n, "peek-url") && !rowBase ? ' data-row="' + i + '"' : "") +
+                        (total ? "" : ' tabindex="' + (roving ? "-1" : "0") + '" aria-selected="' + (roving ? "false" : "true") + '"') +
+                        // a flowing list tints a picked row
+                        (cfg.flow && rowSel && ids[i] ? ' :class="{\'m-flow-picked\': formProps.checkboxStates[' + ri + ']}"' : "") + ">");
                     if (!total) roving = true;
                     if (rowSel) {
-                        w('<div role="gridcell" class="td">' + (ids[i] ? '<q-checkbox dense size="sm" :model-value="formProps.checkboxStates[' + i + ']" @update:model-value="(value, event) => { formProps.clickCheckbox(event || {}, ' + i + '); formProps.checkboxStates[' + i + '] = value; }"></q-checkbox>' : "") + "</div>");
+                        w('<div role="gridcell" class="td' + (cfg.flow ? " m-flow-check" : "") + '">' + (ids[i] ? '<q-checkbox dense size="sm" :model-value="formProps.checkboxStates[' + ri + ']" @update:model-value="(value, event) => { formProps.clickCheckbox(event || {}, ' + ri + '); formProps.checkboxStates[' + ri + '] = value; }"></q-checkbox>' : "") + "</div>");
                     }
                     if (!(multi || skipForm)) {
                         st.owner = formId + "_" + i;
                         st.inForm = true;
                         st.rowTexts = new Map();
                         // as A writes name, id, action, v-slot:default and :fields-initial
-                        w("<m-form" + a1("name", formId + "_" + i) + a1("id", formId + "_" + i) + a1("action", listUrl.path) +
-                            (i === 0 && focusRow === "r" ? a1("focus-field", focusName) : "") +
+                        w("<m-form" + a1("name", formId + "_" + ri) + a1("id", formId + "_" + ri) + a1("action", listUrl.path) +
+                            (ri === 0 && focusRow === "r" ? a1("focus-field", focusName) : "") +
                             ' v-slot:default="formProps" :fields-initial="' + jsAttr(rowValues(n, cfg.valueDescs.r, listUrl, listParams())) + '">');
                     } else if (multi) {
                         st.owner = formId;
@@ -2018,7 +2208,7 @@
                     const mode = multi ? 1 : 0;
                     for (let c = 0; c < visible.length; c++) {
                         const col = visible[c];
-                        w('<div role="gridcell" class="td">');
+                        w(c === 0 && cfg.flow ? '<div role="gridcell" class="td m-flow-first">' : '<div role="gridcell" class="td">');
                         for (let k = 0; k < col.length; k++) col[k].cell(mode);
                         w("</div>");
                     }
@@ -2033,7 +2223,7 @@
                         for (let j = 0; j < subRows; j++) {
                             sri.startFormListSubRow(info, i, j);
                             try {
-                                st.entry = i + "_" + j;
+                                st.entry = ri + "_" + j;
                                 w('<div class="row no-wrap q-col-gutter-sm">');
                                 subCols.forEach((col) => {
                                     w('<div class="col">');
@@ -2044,7 +2234,7 @@
                             } finally {
                                 sri.endFormListSubRow();
                             }
-                            st.entry = String(i);
+                            st.entry = String(ri);
                         }
                         w("</div></div></div>\n");
                         st.inForm = was;
@@ -2056,6 +2246,16 @@
                 }
             }
             st.entry = "";
+            if (cfg.flow) {
+                // the page's rows end here; the address of the next page, the keys of these rows and the next first row's index
+                // follow for a page that m-flow-more fetches, and the first page draws m-flow-more itself
+                const listName = at(n, "list");
+                const pageIndex = Number(ctx(listName + "PageIndex") || 0);
+                const maxIndex = Number(ctx(listName + "PageMaxIndex") || 0);
+                const nextUrl = at(n, "paginate") !== "false" && ctx(listName + "Count") !== "" && pageIndex < maxIndex ? flowPageUrl(pageIndex + 1, rowBase + info.count) : "";
+                w("<!--/mflow:rows--><!--mflow:meta " + JSON.stringify({ next: nextUrl, ids, base: rowBase + info.count }).replace(/-/g, "\\u002d").replace(/>/g, "\\u003e") + "-->");
+                if (!rowBase) w("<m-flow-more" + A({ "next-url": nextUrl, ":row-base": String(rowBase + info.count), "form-id": formId, ":form-props": rowSel ? "formProps" : null }) + "></m-flow-more>");
+            }
             st.owner = skipStart ? "" : formId;
             st.inForm = multi;
             sri.safeCloseList(info);
@@ -2071,7 +2271,11 @@
                 }
                 // the body and the table close, then the bottom nav row sits in the table container as a full-width row like the top one
                 w("</div></div>");
-                if (!skipHeader) bottomNav(n, formId);
+                if (cfg.flow) {
+                    if (!info.count) w('<div class="m-flow-empty"><q-icon name="sym_o_search_off" size="40px"></q-icon><div>' + t(L(ec.context.sharedMap._entityListNoSearchParms ? "Find Options required to view results" : "No results found")) + "</div></div>");
+                    w("</m-flow-scroll>");
+                }
+                else if (!skipHeader) bottomNav(n, formId);
                 w("</div>\n");
                 if (multi) w("</m-form>\n");
                 else if (rowSel && !skipStart) w("</m-checkbox-set>\n");
@@ -2964,7 +3168,8 @@
                         const header = child(field, "header-field");
                         const orderBy = attr(header, "show-order-by");
                         return `{"name": ${lit(attr(field, "name"))}, "title": () => ${titleCode(header)},
-                            "orderBy": ${lit(orderBy === "false" ? "" : orderBy)}, "dialogAction": ${!!child(header, "submit")}, "findField": ${S.headerFindField(field)}, "dialogField": ${dialogFieldCode(field) || "null"}}`;
+                            "orderBy": ${lit(orderBy === "false" ? "" : orderBy)}, "dialogAction": ${!!child(header, "submit")}, "findField": ${S.headerFindField(field)}, "dialogField": ${dialogFieldCode(field) || "null"},
+                            "textFind": ${child(header, "text-find") ? `{"op": ${lit(attr(child(header, "text-find"), "default-operator") || "contains")}, "ic": ${attr(child(header, "text-find"), "ignore-case") !== "false"}}` : "null"}}`;
                     }).join(",\n")}
                 ],
                 "allFields": [

@@ -1127,6 +1127,45 @@ again), so a peeked row is a link; the peeked row is the list's selected row. A 
 to draw a compact form in the pane, but no URL the server builds carries `peek` (`NEVER_CARRIED` in `screen/url.rs`): a form's
 answer in the pane and a link out of it open the full screen.
 
+## Flowing lists
+
+A theme whose `STRT_BODY_CLASS` resources include `m-lists-flow` (the plete theme does) draws each advanced list, a server-merged
+`form-list` with `header-dialog="true"` that is not `multi`, `skip-form` or split by `skip-start`/`skip-end`, as a flowing
+list (ScreenQvt.js `flowNav`, WebrootVue.qvt.js `m-flow-*`); other themes and lists keep the nav row and its dialogs.
+
+- **One toolbar row** (`m-flow-toolbar`, inside the list's find form, an `m-form-link`): on the left Favorites, the filters that are on as
+  chips, Edit and Filter; on the right the screen's own buttons, export, print and the search box. The screen's buttons are a
+  `container` with the `m-list-actions` style before the list: the toolbar moves that element into its row as it mounts (in another
+  theme it stays where it is).
+- **Filter**: the menu of the find fields (each `header-field` with a find widget; the first `text-find` is the search box and not in
+  the menu). Picking one adds its chip and opens its pop-up with the field's own widget (the `f_<field name>` slot, the widget Find
+  Options would draw); Apply submits the find form, Cancel or a click away puts the values back. A chip's x clears the field's keys (its
+  name and every `name_...` option) and submits. **Edit** opens a side panel with every filter that is on, Add filter, Add to favorites
+  (a name, then formSaveFind with the values as edited), Apply, Cancel and Clear all. The search box submits 600 ms after the last
+  letter (Enter at once) with the `text-find`'s `default-operator` and `ignore-case`; the screen is drawn again and the new box takes
+  the cursor and any letters typed meanwhile.
+- **Favorites** are the saved finds (`saved-finds="true"`): the menu applies one (`formListFindId`), and each one's menu renames it,
+  saves a copy, makes it the default or not, and deletes it (after `moqui.confirmAction`), all through the screen's formSaveFind
+  transition; Show all goes to `formListFindId=_clear`. The button names the favorite that is on, and Favorites is hidden while
+  filters of no favorite are on. Changing a favorite's filters leaves it (the address has no `formListFindId`); the toolbar remembers
+  which favorite they came from for the page, so the button shows its name with a mark, and its menu and the Edit panel offer to save
+  the filters as they are in the form back to it. Favorites stay out of the theme's menu (`m-drawer-find` items, plete's CSS).
+- A dynamic-options transition of a filter looks up its current value's label with the value as `term` (`getFieldTransitionValue`):
+  the chip shows that label, so a server-search transition should put the option whose value is the term first.
+- **Rows chosen** (`row-selection`): the count, a clear button, Select all and the row actions (each `dialog` a text button) replace
+  the toolbar; the head's checkbox selects the rows drawn.
+- **The table** scrolls in its own box (`m-flow-scroll`) that fills the window to 12 px above its bottom, with its head held at the
+  top and the box column and first column held at the left (a row's color, its zebra, hover, current and picked tint, is the
+  `--m-flow-row` property, which the held cells take, as their parent is the row's form with `display: contents`); each title with `show-order-by` is a link that sorts by it, and the other
+  way when it is the sort. Its corner holds the table settings (`select-columns="true"`, `m-flow-columns`): a side panel with the
+  columns in order, each with a checkbox, moved by dragging or arrows, saved through formSelectColumns as the Columns dialog saves them.
+- **Infinite scroll**: there are no page buttons. The first page draws `m-flow-more` after its rows; as the end of the rows comes within
+  400 px of the box's bottom it fetches the screen's `.qvt` with `pageIndex` and `moquiRowBase` (the number of rows before), takes the
+  rows between the `<!--mflow:rows-->` marks, compiles them as a component and adds them, and reads `<!--mflow:meta {...}-->` for the
+  next address and the keys of the new rows, which join the selection (`appendCheckboxes` of the m-checkbox-set). With `moquiRowBase`
+  the rows number on (the checkbox index, the row form's id and its fields' ids), so ids stay unique. A list's board, calendar and tree
+  views have the first page's rows.
+
 ## Scan input
 
 The `scan-input` form field (`mr-xml-form.xsd`; IronStone style-guide §8.1, Warehouse WH-SCAN) is a field for a keyboard-wedge

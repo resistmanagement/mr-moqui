@@ -6276,7 +6276,7 @@
                       ]), 1032, ["options", "model-value", "onUpdate:modelValue", "name", "id", "disable"]))
             }
         } },
-        "m-checkbox-set": { hash: "94e2c135", make: function (Vue) {
+        "m-checkbox-set": { hash: "5db6d2d0", make: function (Vue) {
             const { renderSlot: _renderSlot, openBlock: _openBlock, createElementBlock: _createElementBlock } = Vue
 
             return function render(_ctx, _cache) {
@@ -6286,7 +6286,8 @@
                   setCheckboxAllState: _ctx.setCheckboxAllState,
                   checkboxStates: _ctx.checkboxStates,
                   clickCheckbox: _ctx.clickCheckbox,
-                  addCheckboxParameters: _ctx.addCheckboxParameters
+                  addCheckboxParameters: _ctx.addCheckboxParameters,
+                  appendCheckboxes: _ctx.appendCheckboxes
                 })
               ]))
             }
@@ -8195,6 +8196,994 @@
                   }, null, 8, ["url", "panel"])
                 ], 8, ["to", "disabled"]))
               }), 128))
+            }
+        } },
+        "m-flow-columns": { hash: "fdcde5c5", make: function (Vue) {
+            const { toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, resolveComponent: _resolveComponent, withCtx: _withCtx, createVNode: _createVNode, createElementVNode: _createElementVNode, resolveDirective: _resolveDirective, withDirectives: _withDirectives, renderList: _renderList, Fragment: _Fragment, openBlock: _openBlock, createElementBlock: _createElementBlock, normalizeClass: _normalizeClass, createCommentVNode: _createCommentVNode, withModifiers: _withModifiers } = Vue
+
+            return function render(_ctx, _cache) {
+              const _component_q_tooltip = _resolveComponent("q-tooltip")
+              const _component_q_btn = _resolveComponent("q-btn")
+              const _component_q_icon = _resolveComponent("q-icon")
+              const _component_q_checkbox = _resolveComponent("q-checkbox")
+              const _component_q_space = _resolveComponent("q-space")
+              const _component_q_card = _resolveComponent("q-card")
+              const _component_q_dialog = _resolveComponent("q-dialog")
+              const _component_m_form = _resolveComponent("m-form")
+              const _directive_close_popup = _resolveDirective("close-popup")
+
+              return (_openBlock(), _createElementBlock(_Fragment, null, [
+                _createVNode(_component_q_btn, {
+                  flat: "",
+                  round: "",
+                  dense: "",
+                  icon: "sym_o_settings",
+                  class: "m-flow-gear",
+                  "aria-label": _ctx.t('Table settings'),
+                  onClick: _ctx.show
+                }, {
+                  default: _withCtx(() => [
+                    _createVNode(_component_q_tooltip, null, {
+                      default: _withCtx(() => [
+                        _createTextVNode(_toDisplayString(_ctx.t('Table settings')), 1)
+                      ]),
+                      _: 1
+                    })
+                  ]),
+                  _: 1
+                }, 8, ["aria-label", "onClick"]),
+                _createVNode(_component_q_dialog, {
+                  modelValue: _ctx.open,
+                  "onUpdate:modelValue": $event => ((_ctx.open) = $event),
+                  position: "right",
+                  "full-height": "",
+                  class: "m-flow-drawer"
+                }, {
+                  default: _withCtx(() => [
+                    _createVNode(_component_q_card, { class: "m-flow-drawer-card" }, {
+                      default: _withCtx(() => [
+                        _createElementVNode("div", { class: "m-flow-drawer-head" }, [
+                          _createElementVNode("span", null, _toDisplayString(_ctx.t('Table settings')), 1),
+                          _withDirectives(_createVNode(_component_q_btn, {
+                            flat: "",
+                            round: "",
+                            dense: "",
+                            icon: "close",
+                            "aria-label": _ctx.t('Close')
+                          }, null, 8, ["aria-label"]), [
+                            [_directive_close_popup]
+                          ])
+                        ]),
+                        _createElementVNode("div", { class: "m-flow-drawer-body" }, [
+                          _createElementVNode("div", { class: "m-flow-drawer-sub" }, _toDisplayString(_ctx.t('Displayed columns')), 1),
+                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.shownRows, (row) => {
+                            return (_openBlock(), _createElementBlock("div", {
+                              key: row.key,
+                              class: _normalizeClass(["m-flow-colrow", {'m-flow-colrow-drag': _ctx.dragKey === row.key}]),
+                              draggable: !row.locked,
+                              onDragstart: $event => (_ctx.dragKey = row.key),
+                              onDragover: _withModifiers($event => (_ctx.dragOver(row)), ["prevent"]),
+                              onDragend: $event => (_ctx.dragKey = null)
+                            }, [
+                              _createVNode(_component_q_icon, {
+                                name: "drag_indicator",
+                                size: "18px",
+                                class: _normalizeClass(["m-flow-drag", {'invisible': row.locked}])
+                              }, null, 8, ["class"]),
+                              _createElementVNode("span", { class: "m-flow-colrow-label" }, _toDisplayString(row.label), 1),
+                              (!row.locked)
+                                ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
+                                    _createVNode(_component_q_btn, {
+                                      flat: "",
+                                      round: "",
+                                      dense: "",
+                                      size: "sm",
+                                      icon: "keyboard_arrow_up",
+                                      class: "m-flow-colrow-move",
+                                      "aria-label": _ctx.t('Move up'),
+                                      onClick: $event => (_ctx.move(row, -1))
+                                    }, null, 8, ["aria-label", "onClick"]),
+                                    _createVNode(_component_q_btn, {
+                                      flat: "",
+                                      round: "",
+                                      dense: "",
+                                      size: "sm",
+                                      icon: "keyboard_arrow_down",
+                                      class: "m-flow-colrow-move",
+                                      "aria-label": _ctx.t('Move down'),
+                                      onClick: $event => (_ctx.move(row, 1))
+                                    }, null, 8, ["aria-label", "onClick"])
+                                  ], 64))
+                                : _createCommentVNode("", true),
+                              _createVNode(_component_q_checkbox, {
+                                dense: "",
+                                "model-value": row.shown,
+                                disable: row.locked,
+                                "aria-label": row.label,
+                                "onUpdate:modelValue": $event => (_ctx.toggle(row, $event))
+                              }, null, 8, ["model-value", "disable", "aria-label", "onUpdate:modelValue"])
+                            ], 42, ["draggable", "onDragstart", "onDragover", "onDragend"]))
+                          }), 128)),
+                          (_ctx.hiddenRows.length)
+                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
+                                _createElementVNode("div", { class: "m-flow-drawer-sub m-flow-drawer-sub-next" }, _toDisplayString(_ctx.t('Hidden columns')), 1),
+                                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.hiddenRows, (row) => {
+                                  return (_openBlock(), _createElementBlock("div", {
+                                    key: row.key,
+                                    class: "m-flow-colrow m-flow-colrow-off"
+                                  }, [
+                                    _createVNode(_component_q_icon, {
+                                      name: "drag_indicator",
+                                      size: "18px",
+                                      class: "m-flow-drag invisible"
+                                    }),
+                                    _createElementVNode("span", { class: "m-flow-colrow-label" }, _toDisplayString(row.label), 1),
+                                    _createVNode(_component_q_checkbox, {
+                                      dense: "",
+                                      "model-value": row.shown,
+                                      "aria-label": row.label,
+                                      "onUpdate:modelValue": $event => (_ctx.toggle(row, $event))
+                                    }, null, 8, ["model-value", "aria-label", "onUpdate:modelValue"])
+                                  ]))
+                                }), 128))
+                              ], 64))
+                            : _createCommentVNode("", true),
+                          _createElementVNode("div", { class: "m-flow-drawer-foot m-flow-drawer-foot-inline" }, [
+                            _createVNode(_component_q_btn, {
+                              unelevated: "",
+                              "no-caps": "",
+                              color: "primary",
+                              label: _ctx.t('Apply'),
+                              disable: !_ctx.changed,
+                              onClick: _ctx.apply
+                            }, null, 8, ["label", "disable", "onClick"]),
+                            _withDirectives(_createVNode(_component_q_btn, {
+                              outline: "",
+                              "no-caps": "",
+                              color: "primary",
+                              label: _ctx.t('Cancel')
+                            }, null, 8, ["label"]), [
+                              [_directive_close_popup]
+                            ]),
+                            _createVNode(_component_q_space),
+                            _createVNode(_component_q_btn, {
+                              outline: "",
+                              "no-caps": "",
+                              color: "negative",
+                              label: _ctx.t('Reset'),
+                              onClick: _ctx.reset
+                            }, null, 8, ["label", "onClick"])
+                          ])
+                        ])
+                      ]),
+                      _: 1
+                    })
+                  ]),
+                  _: 1
+                }, 8, ["modelValue", "onUpdate:modelValue"]),
+                _createVNode(_component_m_form, {
+                  ref: "mForm",
+                  action: _ctx.action,
+                  class: "hidden"
+                }, null, 8, ["action"])
+              ], 64))
+            }
+        } },
+        "m-flow-more": { hash: "c109d365", make: function (Vue) {
+            const { renderList: _renderList, Fragment: _Fragment, openBlock: _openBlock, createElementBlock: _createElementBlock, resolveDynamicComponent: _resolveDynamicComponent, createBlock: _createBlock, resolveComponent: _resolveComponent, createCommentVNode: _createCommentVNode, createElementVNode: _createElementVNode } = Vue
+
+            return function render(_ctx, _cache) {
+              const _component_q_spinner = _resolveComponent("q-spinner")
+              const _component_q_btn = _resolveComponent("q-btn")
+
+              return (_openBlock(), _createElementBlock(_Fragment, null, [
+                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.chunks, (chunk) => {
+                  return (_openBlock(), _createBlock(_resolveDynamicComponent(chunk.comp), {
+                    key: chunk.key,
+                    "form-props": _ctx.formProps
+                  }, null, 8, ["form-props"]))
+                }), 128)),
+                _createElementVNode("div", {
+                  ref: "sentinel",
+                  class: "m-flow-sentinel",
+                  "aria-hidden": "true"
+                }, [
+                  (_ctx.loading)
+                    ? (_openBlock(), _createBlock(_component_q_spinner, {
+                        key: 0,
+                        size: "20px",
+                        color: "primary"
+                      }))
+                    : (_ctx.failed)
+                      ? (_openBlock(), _createBlock(_component_q_btn, {
+                          key: 1,
+                          flat: "",
+                          dense: "",
+                          "no-caps": "",
+                          color: "primary",
+                          icon: "refresh",
+                          label: _ctx.t('Load more'),
+                          onClick: $event => {_ctx.failed = false; _ctx.load()}
+                        }, null, 8, ["label", "onClick"]))
+                      : _createCommentVNode("", true)
+                ], 512)
+              ], 64))
+            }
+        } },
+        "m-flow-scroll": { hash: "7587041", make: function (Vue) {
+            const { renderSlot: _renderSlot, normalizeClass: _normalizeClass, normalizeStyle: _normalizeStyle, createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock } = Vue
+
+            return function render(_ctx, _cache) {
+              return (_openBlock(), _createElementBlock("div", { class: "m-flow-wrap" }, [
+                _createElementVNode("div", {
+                  ref: "scroller",
+                  class: _normalizeClass(["m-flow-scroll", {'m-flow-scrolled-x': _ctx.scrolledX}]),
+                  style: _normalizeStyle(_ctx.maxHeight ? { maxHeight: _ctx.maxHeight + 'px' } : null),
+                  onScrollPassive: _ctx.onScroll
+                }, [
+                  _renderSlot(_ctx.$slots, "default")
+                ], 46, ["onScrollPassive"]),
+                _createElementVNode("div", { class: "m-flow-corner" }, [
+                  _renderSlot(_ctx.$slots, "corner")
+                ])
+              ]))
+            }
+        } },
+        "m-flow-toolbar": { hash: "a40e5427", make: function (Vue) {
+            const { toDisplayString: _toDisplayString, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, resolveComponent: _resolveComponent, withKeys: _withKeys, createVNode: _createVNode, createTextVNode: _createTextVNode, withModifiers: _withModifiers, resolveDirective: _resolveDirective, withDirectives: _withDirectives, withCtx: _withCtx, createBlock: _createBlock, normalizeClass: _normalizeClass, createElementVNode: _createElementVNode, renderSlot: _renderSlot } = Vue
+
+            return function render(_ctx, _cache) {
+              const _component_q_input = _resolveComponent("q-input")
+              const _component_q_btn = _resolveComponent("q-btn")
+              const _component_q_icon = _resolveComponent("q-icon")
+              const _component_q_item_section = _resolveComponent("q-item-section")
+              const _component_q_item = _resolveComponent("q-item")
+              const _component_q_list = _resolveComponent("q-list")
+              const _component_q_menu = _resolveComponent("q-menu")
+              const _component_q_tooltip = _resolveComponent("q-tooltip")
+              const _component_q_space = _resolveComponent("q-space")
+              const _component_q_card = _resolveComponent("q-card")
+              const _component_q_dialog = _resolveComponent("q-dialog")
+              const _component_m_form = _resolveComponent("m-form")
+              const _directive_close_popup = _resolveDirective("close-popup")
+
+              return (_openBlock(), _createElementBlock("div", { class: "m-flow-toolbar" }, [
+                _createElementVNode("div", { class: "m-flow-left" }, [
+                  (_ctx.finds && (!_ctx.chips.length || _ctx.favItem))
+                    ? (_openBlock(), _createBlock(_component_q_btn, {
+                        key: 0,
+                        flat: "",
+                        "no-caps": "",
+                        class: _normalizeClass(["m-flow-tbtn", {'m-flow-on': !!_ctx.favItem}]),
+                        icon: "sym_o_star",
+                        label: _ctx.activeItem ? _ctx.activeItem.label : _ctx.editedItem ? _ctx.editedItem.label + ' *' : _ctx.t('Favorites'),
+                        "icon-right": "expand_more"
+                      }, {
+                        default: _withCtx(() => [
+                          _createVNode(_component_q_menu, {
+                            class: "m-flow-menu m-flow-favmenu",
+                            anchor: "bottom left",
+                            self: "top left",
+                            offset: [0, 6],
+                            onHide: $event => (_ctx.renameId = null)
+                          }, {
+                            default: _withCtx(() => [
+                              _createElementVNode("div", { class: "m-flow-menu-body" }, [
+                                (!_ctx.finds.items.length)
+                                  ? (_openBlock(), _createElementBlock("div", {
+                                      key: 0,
+                                      class: "m-flow-menu-empty"
+                                    }, _toDisplayString(_ctx.t('No favorites yet. Filter the list, then choose Edit and Add to favorites.')), 1))
+                                  : _createCommentVNode("", true),
+                                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.finds.items, (item) => {
+                                  return (_openBlock(), _createElementBlock("div", {
+                                    key: item.id,
+                                    class: _normalizeClass(["m-flow-fav", {'m-flow-fav-on': item.id === _ctx.finds.active}])
+                                  }, [
+                                    (_ctx.renameId === item.id)
+                                      ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
+                                          _createVNode(_component_q_input, {
+                                            dense: "",
+                                            outlined: "",
+                                            autofocus: "",
+                                            modelValue: _ctx.renameText,
+                                            "onUpdate:modelValue": $event => ((_ctx.renameText) = $event),
+                                            class: "col",
+                                            onFocus: $event => ($event.target.select()),
+                                            onKeyup: [
+                                              _withKeys($event => (_ctx.renameFind(item)), ["enter"]),
+                                              _withKeys($event => (_ctx.renameId = null), ["esc"])
+                                            ]
+                                          }, null, 8, ["modelValue", "onUpdate:modelValue", "onFocus", "onKeyup"]),
+                                          _createVNode(_component_q_btn, {
+                                            flat: "",
+                                            dense: "",
+                                            "no-caps": "",
+                                            color: "primary",
+                                            label: _ctx.t('Save'),
+                                            onClick: $event => (_ctx.renameFind(item))
+                                          }, null, 8, ["label", "onClick"])
+                                        ], 64))
+                                      : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
+                                          _withDirectives((_openBlock(), _createElementBlock("a", {
+                                            class: "m-flow-fav-name",
+                                            href: "#",
+                                            onClick: _withModifiers($event => (_ctx.applyFind(item)), ["prevent"])
+                                          }, [
+                                            _createTextVNode(_toDisplayString(item.label), 1),
+                                            (_ctx.editedItem && item.id === _ctx.editedItem.id)
+                                              ? (_openBlock(), _createElementBlock("span", {
+                                                  key: 0,
+                                                  class: "m-flow-fav-edited"
+                                                }, " · " + _toDisplayString(_ctx.t('changed')), 1))
+                                              : _createCommentVNode("", true)
+                                          ], 8, ["onClick"])), [
+                                            [_directive_close_popup]
+                                          ]),
+                                          (item.isDefault)
+                                            ? (_openBlock(), _createElementBlock("span", {
+                                                key: 0,
+                                                class: "m-flow-fav-tag"
+                                              }, _toDisplayString(_ctx.t('Default')), 1))
+                                            : _createCommentVNode("", true),
+                                          (!item.mine)
+                                            ? (_openBlock(), _createElementBlock("span", {
+                                                key: 1,
+                                                class: "m-flow-fav-tag"
+                                              }, _toDisplayString(_ctx.t('Shared')), 1))
+                                            : _createCommentVNode("", true),
+                                          _createVNode(_component_q_btn, {
+                                            flat: "",
+                                            round: "",
+                                            dense: "",
+                                            size: "sm",
+                                            icon: "more_vert",
+                                            class: "m-flow-kebab",
+                                            "aria-label": _ctx.t('Favorite actions'),
+                                            onClick: _withModifiers(() => {}, ["stop"])
+                                          }, {
+                                            default: _withCtx(() => [
+                                              _createVNode(_component_q_menu, {
+                                                class: "m-flow-menu",
+                                                anchor: "bottom right",
+                                                self: "top right"
+                                              }, {
+                                                default: _withCtx(() => [
+                                                  _createVNode(_component_q_list, {
+                                                    dense: "",
+                                                    class: "m-flow-actions-list"
+                                                  }, {
+                                                    default: _withCtx(() => [
+                                                      (item.mine)
+                                                        ? (_openBlock(), _createBlock(_component_q_item, {
+                                                            key: 0,
+                                                            clickable: "",
+                                                            onClick: $event => (_ctx.startRename(item))
+                                                          }, {
+                                                            default: _withCtx(() => [
+                                                              _createVNode(_component_q_item_section, { avatar: "" }, {
+                                                                default: _withCtx(() => [
+                                                                  _createVNode(_component_q_icon, { name: "sym_o_edit" })
+                                                                ]),
+                                                                _: 1
+                                                              }),
+                                                              _createVNode(_component_q_item_section, null, {
+                                                                default: _withCtx(() => [
+                                                                  _createTextVNode(_toDisplayString(_ctx.t('Rename')), 1)
+                                                                ]),
+                                                                _: 1
+                                                              })
+                                                            ]),
+                                                            _: 1
+                                                          }, 8, ["onClick"]))
+                                                        : _createCommentVNode("", true),
+                                                      (_ctx.editedItem && item.id === _ctx.editedItem.id)
+                                                        ? _withDirectives((_openBlock(), _createBlock(_component_q_item, {
+                                                            key: 1,
+                                                            clickable: "",
+                                                            onClick: $event => (_ctx.updateFind(item))
+                                                          }, {
+                                                            default: _withCtx(() => [
+                                                              _createVNode(_component_q_item_section, { avatar: "" }, {
+                                                                default: _withCtx(() => [
+                                                                  _createVNode(_component_q_icon, { name: "sym_o_save" })
+                                                                ]),
+                                                                _: 1
+                                                              }),
+                                                              _createVNode(_component_q_item_section, null, {
+                                                                default: _withCtx(() => [
+                                                                  _createTextVNode(_toDisplayString(_ctx.t('Save current filter')), 1)
+                                                                ]),
+                                                                _: 1
+                                                              })
+                                                            ]),
+                                                            _: 1
+                                                          }, 8, ["onClick"])), [
+                                                            [_directive_close_popup]
+                                                          ])
+                                                        : _createCommentVNode("", true),
+                                                      _withDirectives((_openBlock(), _createBlock(_component_q_item, {
+                                                        clickable: "",
+                                                        onClick: $event => (_ctx.copyFind(item))
+                                                      }, {
+                                                        default: _withCtx(() => [
+                                                          _createVNode(_component_q_item_section, { avatar: "" }, {
+                                                            default: _withCtx(() => [
+                                                              _createVNode(_component_q_icon, { name: "sym_o_content_copy" })
+                                                            ]),
+                                                            _: 1
+                                                          }),
+                                                          _createVNode(_component_q_item_section, null, {
+                                                            default: _withCtx(() => [
+                                                              _createTextVNode(_toDisplayString(_ctx.t('Save a copy')), 1)
+                                                            ]),
+                                                            _: 1
+                                                          })
+                                                        ]),
+                                                        _: 1
+                                                      }, 8, ["onClick"])), [
+                                                        [_directive_close_popup]
+                                                      ]),
+                                                      _withDirectives((_openBlock(), _createBlock(_component_q_item, {
+                                                        clickable: "",
+                                                        onClick: $event => (_ctx.defaultFind(item))
+                                                      }, {
+                                                        default: _withCtx(() => [
+                                                          _createVNode(_component_q_item_section, { avatar: "" }, {
+                                                            default: _withCtx(() => [
+                                                              _createVNode(_component_q_icon, { name: "sym_o_keep" })
+                                                            ]),
+                                                            _: 1
+                                                          }),
+                                                          _createVNode(_component_q_item_section, null, {
+                                                            default: _withCtx(() => [
+                                                              _createTextVNode(_toDisplayString(item.isDefault ? _ctx.t('Remove as default') : _ctx.t('Make default')), 1)
+                                                            ]),
+                                                            _: 2
+                                                          }, 1024)
+                                                        ]),
+                                                        _: 2
+                                                      }, 1032, ["onClick"])), [
+                                                        [_directive_close_popup]
+                                                      ]),
+                                                      (item.mine)
+                                                        ? _withDirectives((_openBlock(), _createBlock(_component_q_item, {
+                                                            key: 2,
+                                                            clickable: "",
+                                                            class: "m-flow-danger",
+                                                            onClick: $event => (_ctx.deleteFind(item))
+                                                          }, {
+                                                            default: _withCtx(() => [
+                                                              _createVNode(_component_q_item_section, { avatar: "" }, {
+                                                                default: _withCtx(() => [
+                                                                  _createVNode(_component_q_icon, { name: "sym_o_delete" })
+                                                                ]),
+                                                                _: 1
+                                                              }),
+                                                              _createVNode(_component_q_item_section, null, {
+                                                                default: _withCtx(() => [
+                                                                  _createTextVNode(_toDisplayString(_ctx.t('Delete')), 1)
+                                                                ]),
+                                                                _: 1
+                                                              })
+                                                            ]),
+                                                            _: 1
+                                                          }, 8, ["onClick"])), [
+                                                            [_directive_close_popup]
+                                                          ])
+                                                        : _createCommentVNode("", true)
+                                                    ]),
+                                                    _: 2
+                                                  }, 1024)
+                                                ]),
+                                                _: 2
+                                              }, 1024)
+                                            ]),
+                                            _: 2
+                                          }, 1032, ["aria-label", "onClick"])
+                                        ], 64))
+                                  ], 2))
+                                }), 128)),
+                                (_ctx.activeItem)
+                                  ? (_openBlock(), _createElementBlock("div", {
+                                      key: 1,
+                                      class: "m-flow-menu-foot"
+                                    }, [
+                                      _withDirectives((_openBlock(), _createElementBlock("a", {
+                                        href: "#",
+                                        onClick: _withModifiers(_ctx.clearFind, ["prevent"])
+                                      }, [
+                                        _createTextVNode(_toDisplayString(_ctx.t('Show all, no favorite')), 1)
+                                      ], 8, ["onClick"])), [
+                                        [_directive_close_popup]
+                                      ])
+                                    ]))
+                                  : _createCommentVNode("", true)
+                              ])
+                            ]),
+                            _: 1
+                          }, 8, ["onHide"])
+                        ]),
+                        _: 1
+                      }, 8, ["class", "label"]))
+                    : _createCommentVNode("", true),
+                  (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.chips, (f) => {
+                    return (_openBlock(), _createElementBlock("div", {
+                      key: f.name,
+                      class: _normalizeClass(["m-flow-chip", {'m-flow-chip-open': _ctx.open === f.name, 'm-flow-chip-new': !f.summary}])
+                    }, [
+                      _createElementVNode("button", {
+                        type: "button",
+                        class: "m-flow-chip-label",
+                        onClick: $event => (_ctx.openChip(f))
+                      }, [
+                        _createElementVNode("span", { class: "m-flow-chip-title" }, _toDisplayString(f.title) + ":", 1),
+                        _createTextVNode(" " + _toDisplayString(f.summary || _ctx.t('any')), 1)
+                      ], 8, ["onClick"]),
+                      _createElementVNode("button", {
+                        type: "button",
+                        class: "m-flow-chip-x",
+                        "aria-label": _ctx.t('Remove filter'),
+                        onClick: $event => (_ctx.removeFilter(f))
+                      }, [
+                        _createVNode(_component_q_icon, {
+                          name: "close",
+                          size: "16px"
+                        })
+                      ], 8, ["aria-label", "onClick"]),
+                      _createVNode(_component_q_menu, {
+                        "model-value": _ctx.open === f.name,
+                        "onUpdate:modelValue": (shown) => { if (!shown) _ctx.closeChip(f); },
+                        "no-parent-event": "",
+                        class: "m-flow-menu m-flow-pop",
+                        anchor: "bottom left",
+                        self: "top left",
+                        offset: [0, 6]
+                      }, {
+                        default: _withCtx(() => [
+                          _createElementVNode("div", {
+                            class: "m-flow-pop-body",
+                            onKeyup: _withKeys(_ctx.enterApply, ["enter"])
+                          }, [
+                            _renderSlot(_ctx.$slots, 'f_' + f.name),
+                            _createElementVNode("div", { class: "m-flow-pop-actions" }, [
+                              _createVNode(_component_q_btn, {
+                                unelevated: "",
+                                "no-caps": "",
+                                color: "primary",
+                                label: _ctx.t('Apply'),
+                                onClick: _ctx.apply
+                              }, null, 8, ["label", "onClick"]),
+                              _createVNode(_component_q_btn, {
+                                outline: "",
+                                "no-caps": "",
+                                color: "primary",
+                                label: _ctx.t('Cancel'),
+                                onClick: $event => (_ctx.closeChip(f))
+                              }, null, 8, ["label", "onClick"])
+                            ])
+                          ], 40, ["onKeyup"])
+                        ]),
+                        _: 2
+                      }, 1032, ["model-value", "onUpdate:modelValue"])
+                    ], 2))
+                  }), 128)),
+                  (_ctx.active.length)
+                    ? (_openBlock(), _createBlock(_component_q_btn, {
+                        key: 1,
+                        flat: "",
+                        "no-caps": "",
+                        class: "m-flow-tbtn",
+                        icon: "sym_o_edit",
+                        label: _ctx.t('Edit'),
+                        onClick: _ctx.openDrawer
+                      }, null, 8, ["label", "onClick"]))
+                    : _createCommentVNode("", true),
+                  (_ctx.filters.length)
+                    ? (_openBlock(), _createBlock(_component_q_btn, {
+                        key: 2,
+                        flat: "",
+                        "no-caps": "",
+                        class: "m-flow-tbtn",
+                        icon: "sym_o_filter_list",
+                        label: _ctx.t('Filter'),
+                        "icon-right": "expand_more"
+                      }, {
+                        default: _withCtx(() => [
+                          _createVNode(_component_q_menu, {
+                            class: "m-flow-menu m-flow-filtermenu",
+                            anchor: "bottom left",
+                            self: "top left",
+                            offset: [0, 6],
+                            onShow: $event => (_ctx.filterQuery = ''),
+                            onHide: _ctx.openQueued
+                          }, {
+                            default: _withCtx(() => [
+                              _createElementVNode("div", { class: "m-flow-menu-body" }, [
+                                _createVNode(_component_q_input, {
+                                  dense: "",
+                                  outlined: "",
+                                  autofocus: "",
+                                  modelValue: _ctx.filterQuery,
+                                  "onUpdate:modelValue": $event => ((_ctx.filterQuery) = $event),
+                                  placeholder: _ctx.t('Search'),
+                                  class: "m-flow-menu-search"
+                                }, {
+                                  prepend: _withCtx(() => [
+                                    _createVNode(_component_q_icon, {
+                                      name: "search",
+                                      size: "18px"
+                                    })
+                                  ]),
+                                  _: 1
+                                }, 8, ["modelValue", "onUpdate:modelValue", "placeholder"]),
+                                _createVNode(_component_q_list, {
+                                  dense: "",
+                                  class: "m-flow-filterlist"
+                                }, {
+                                  default: _withCtx(() => [
+                                    (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.menuFilters, (f) => {
+                                      return _withDirectives((_openBlock(), _createBlock(_component_q_item, {
+                                        key: f.name,
+                                        clickable: "",
+                                        onClick: $event => (_ctx.addFilter(f))
+                                      }, {
+                                        default: _withCtx(() => [
+                                          _createVNode(_component_q_item_section, null, {
+                                            default: _withCtx(() => [
+                                              _createTextVNode(_toDisplayString(f.title), 1)
+                                            ]),
+                                            _: 2
+                                          }, 1024),
+                                          (f.summary)
+                                            ? (_openBlock(), _createBlock(_component_q_item_section, {
+                                                key: 0,
+                                                side: ""
+                                              }, {
+                                                default: _withCtx(() => [
+                                                  _createVNode(_component_q_icon, {
+                                                    name: "check",
+                                                    size: "16px",
+                                                    color: "primary"
+                                                  })
+                                                ]),
+                                                _: 1
+                                              }))
+                                            : _createCommentVNode("", true)
+                                        ]),
+                                        _: 2
+                                      }, 1032, ["onClick"])), [
+                                        [_directive_close_popup]
+                                      ])
+                                    }), 128)),
+                                    (!_ctx.menuFilters.length)
+                                      ? (_openBlock(), _createBlock(_component_q_item, { key: 0 }, {
+                                          default: _withCtx(() => [
+                                            _createVNode(_component_q_item_section, { class: "m-flow-muted" }, {
+                                              default: _withCtx(() => [
+                                                _createTextVNode(_toDisplayString(_ctx.t('No matching fields')), 1)
+                                              ]),
+                                              _: 1
+                                            })
+                                          ]),
+                                          _: 1
+                                        }))
+                                      : _createCommentVNode("", true)
+                                  ]),
+                                  _: 1
+                                })
+                              ])
+                            ]),
+                            _: 1
+                          }, 8, ["onShow", "onHide"])
+                        ]),
+                        _: 1
+                      }, 8, ["label"]))
+                    : _createCommentVNode("", true)
+                ]),
+                _createElementVNode("div", { class: "m-flow-right" }, [
+                  _createElementVNode("div", {
+                    ref: "views",
+                    class: "m-flow-views"
+                  }, null, 512),
+                  _createElementVNode("div", {
+                    ref: "actions",
+                    class: "m-flow-screen-actions"
+                  }, null, 512),
+                  (_ctx.exports.length)
+                    ? (_openBlock(), _createBlock(_component_q_btn, {
+                        key: 0,
+                        flat: "",
+                        round: "",
+                        class: "m-flow-ibtn",
+                        icon: "sym_o_upload_file",
+                        "aria-label": _ctx.t('Export')
+                      }, {
+                        default: _withCtx(() => [
+                          _createVNode(_component_q_tooltip, null, {
+                            default: _withCtx(() => [
+                              _createTextVNode(_toDisplayString(_ctx.t('Export')), 1)
+                            ]),
+                            _: 1
+                          }),
+                          _createVNode(_component_q_menu, {
+                            class: "m-flow-menu",
+                            anchor: "bottom right",
+                            self: "top right"
+                          }, {
+                            default: _withCtx(() => [
+                              _createVNode(_component_q_list, {
+                                dense: "",
+                                class: "m-flow-actions-list"
+                              }, {
+                                default: _withCtx(() => [
+                                  (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.exports, (item) => {
+                                    return _withDirectives((_openBlock(), _createBlock(_component_q_item, {
+                                      key: item.label,
+                                      clickable: "",
+                                      tag: "a",
+                                      href: item.href,
+                                      download: item.download ? '' : null,
+                                      target: item.target || null
+                                    }, {
+                                      default: _withCtx(() => [
+                                        _createVNode(_component_q_item_section, null, {
+                                          default: _withCtx(() => [
+                                            _createTextVNode(_toDisplayString(item.label), 1)
+                                          ]),
+                                          _: 2
+                                        }, 1024)
+                                      ]),
+                                      _: 2
+                                    }, 1032, ["href", "download", "target"])), [
+                                      [_directive_close_popup]
+                                    ])
+                                  }), 128))
+                                ]),
+                                _: 1
+                              })
+                            ]),
+                            _: 1
+                          })
+                        ]),
+                        _: 1
+                      }, 8, ["aria-label"]))
+                    : _createCommentVNode("", true),
+                  _createVNode(_component_q_btn, {
+                    flat: "",
+                    round: "",
+                    class: "m-flow-ibtn",
+                    icon: "sym_o_print",
+                    "aria-label": _ctx.t('Print'),
+                    onClick: _ctx.print
+                  }, {
+                    default: _withCtx(() => [
+                      _createVNode(_component_q_tooltip, null, {
+                        default: _withCtx(() => [
+                          _createTextVNode(_toDisplayString(_ctx.t('Print')), 1)
+                        ]),
+                        _: 1
+                      })
+                    ]),
+                    _: 1
+                  }, 8, ["aria-label", "onClick"]),
+                  (_ctx.searchField)
+                    ? (_openBlock(), _createBlock(_component_q_input, {
+                        key: 1,
+                        ref: "search",
+                        dense: "",
+                        outlined: "",
+                        class: "m-flow-search",
+                        modelValue: _ctx.search,
+                        "onUpdate:modelValue": [$event => ((_ctx.search) = $event), _ctx.searchSoon],
+                        placeholder: _ctx.searchLabel || _ctx.t('Search'),
+                        autocomplete: "off",
+                        onKeydown: _withKeys(_withModifiers(_ctx.searchNow, ["prevent"]), ["enter"])
+                      }, {
+                        prepend: _withCtx(() => [
+                          _createVNode(_component_q_icon, {
+                            name: "search",
+                            size: "20px"
+                          })
+                        ]),
+                        append: _withCtx(() => [
+                          (_ctx.search)
+                            ? (_openBlock(), _createBlock(_component_q_icon, {
+                                key: 0,
+                                name: "close",
+                                size: "18px",
+                                class: "cursor-pointer",
+                                "aria-label": _ctx.t('Clear search'),
+                                onClick: $event => {_ctx.search = ''; _ctx.searchNow()}
+                              }, null, 8, ["aria-label", "onClick"]))
+                            : _createCommentVNode("", true)
+                        ]),
+                        _: 1
+                      }, 8, ["modelValue", "onUpdate:modelValue", "placeholder", "onKeydown"]))
+                    : _createCommentVNode("", true)
+                ]),
+                _createVNode(_component_q_dialog, {
+                  modelValue: _ctx.drawer,
+                  "onUpdate:modelValue": $event => ((_ctx.drawer) = $event),
+                  position: "right",
+                  "full-height": "",
+                  class: "m-flow-drawer",
+                  onHide: _ctx.drawerHidden
+                }, {
+                  default: _withCtx(() => [
+                    _createVNode(_component_q_card, { class: "m-flow-drawer-card" }, {
+                      default: _withCtx(() => [
+                        _createElementVNode("div", { class: "m-flow-drawer-head" }, [
+                          _createElementVNode("span", null, _toDisplayString(_ctx.t('Edit filter')), 1),
+                          _withDirectives(_createVNode(_component_q_btn, {
+                            flat: "",
+                            round: "",
+                            dense: "",
+                            icon: "close",
+                            "aria-label": _ctx.t('Close')
+                          }, null, 8, ["aria-label"]), [
+                            [_directive_close_popup]
+                          ])
+                        ]),
+                        _createElementVNode("div", {
+                          class: "m-flow-drawer-body",
+                          onKeyup: _withKeys(_ctx.enterApply, ["enter"])
+                        }, [
+                          (!_ctx.drawerRows.length)
+                            ? (_openBlock(), _createElementBlock("div", {
+                                key: 0,
+                                class: "m-flow-menu-empty"
+                              }, _toDisplayString(_ctx.t('No filters yet. Add one below.')), 1))
+                            : _createCommentVNode("", true),
+                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.drawerRows, (f) => {
+                            return (_openBlock(), _createElementBlock("div", {
+                              key: f.name,
+                              class: "m-flow-drawer-row"
+                            }, [
+                              _createElementVNode("div", { class: "m-flow-drawer-row-head" }, [
+                                _createElementVNode("span", null, _toDisplayString(f.title), 1),
+                                _createVNode(_component_q_btn, {
+                                  flat: "",
+                                  round: "",
+                                  dense: "",
+                                  size: "sm",
+                                  icon: "sym_o_delete",
+                                  "aria-label": _ctx.t('Remove filter'),
+                                  onClick: $event => (_ctx.dropRow(f))
+                                }, null, 8, ["aria-label", "onClick"])
+                              ]),
+                              _renderSlot(_ctx.$slots, 'f_' + f.name)
+                            ]))
+                          }), 128)),
+                          (_ctx.addable.length)
+                            ? (_openBlock(), _createBlock(_component_q_btn, {
+                                key: 1,
+                                flat: "",
+                                "no-caps": "",
+                                color: "primary",
+                                icon: "add",
+                                label: _ctx.t('Add filter'),
+                                class: "m-flow-addfilter"
+                              }, {
+                                default: _withCtx(() => [
+                                  _createVNode(_component_q_menu, { class: "m-flow-menu" }, {
+                                    default: _withCtx(() => [
+                                      _createVNode(_component_q_list, {
+                                        dense: "",
+                                        class: "m-flow-filterlist"
+                                      }, {
+                                        default: _withCtx(() => [
+                                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.addable, (f) => {
+                                            return _withDirectives((_openBlock(), _createBlock(_component_q_item, {
+                                              key: f.name,
+                                              clickable: "",
+                                              onClick: $event => (_ctx.drawerRows.push(f))
+                                            }, {
+                                              default: _withCtx(() => [
+                                                _createVNode(_component_q_item_section, null, {
+                                                  default: _withCtx(() => [
+                                                    _createTextVNode(_toDisplayString(f.title), 1)
+                                                  ]),
+                                                  _: 2
+                                                }, 1024)
+                                              ]),
+                                              _: 2
+                                            }, 1032, ["onClick"])), [
+                                              [_directive_close_popup]
+                                            ])
+                                          }), 128))
+                                        ]),
+                                        _: 1
+                                      })
+                                    ]),
+                                    _: 1
+                                  })
+                                ]),
+                                _: 1
+                              }, 8, ["label"]))
+                            : _createCommentVNode("", true),
+                          (_ctx.finds)
+                            ? (_openBlock(), _createElementBlock("div", {
+                                key: 2,
+                                class: "m-flow-favsave"
+                              }, [
+                                _createVNode(_component_q_input, {
+                                  dense: "",
+                                  outlined: "",
+                                  modelValue: _ctx.favName,
+                                  "onUpdate:modelValue": $event => ((_ctx.favName) = $event),
+                                  placeholder: _ctx.t('Favorite name'),
+                                  class: "col",
+                                  onKeyup: _withKeys(_withModifiers(_ctx.saveFavorite, ["stop"]), ["enter"])
+                                }, null, 8, ["modelValue", "onUpdate:modelValue", "placeholder", "onKeyup"]),
+                                _createVNode(_component_q_btn, {
+                                  flat: "",
+                                  "no-caps": "",
+                                  color: "primary",
+                                  icon: "sym_o_star",
+                                  label: _ctx.t('Add to favorites'),
+                                  disable: !_ctx.favName.trim(),
+                                  onClick: _ctx.saveFavorite
+                                }, null, 8, ["label", "disable", "onClick"])
+                              ]))
+                            : _createCommentVNode("", true),
+                          (_ctx.favItem && _ctx.favItem.mine)
+                            ? (_openBlock(), _createElementBlock("div", {
+                                key: 3,
+                                class: "m-flow-favupdate"
+                              }, [
+                                _createVNode(_component_q_btn, {
+                                  flat: "",
+                                  "no-caps": "",
+                                  color: "primary",
+                                  icon: "sym_o_save",
+                                  label: _ctx.t('Save to') + ' “' + _ctx.favItem.label + '”',
+                                  onClick: $event => (_ctx.updateFind(_ctx.favItem))
+                                }, null, 8, ["label", "onClick"])
+                              ]))
+                            : _createCommentVNode("", true)
+                        ], 40, ["onKeyup"]),
+                        _createElementVNode("div", { class: "m-flow-drawer-foot" }, [
+                          _createVNode(_component_q_btn, {
+                            unelevated: "",
+                            "no-caps": "",
+                            color: "primary",
+                            label: _ctx.t('Apply'),
+                            onClick: _ctx.apply
+                          }, null, 8, ["label", "onClick"]),
+                          _withDirectives(_createVNode(_component_q_btn, {
+                            outline: "",
+                            "no-caps": "",
+                            color: "primary",
+                            label: _ctx.t('Cancel')
+                          }, null, 8, ["label"]), [
+                            [_directive_close_popup]
+                          ]),
+                          _createVNode(_component_q_space),
+                          _createVNode(_component_q_btn, {
+                            outline: "",
+                            "no-caps": "",
+                            color: "negative",
+                            label: _ctx.t('Clear all'),
+                            onClick: _ctx.clearAll
+                          }, null, 8, ["label", "onClick"])
+                        ])
+                      ]),
+                      _: 3
+                    })
+                  ]),
+                  _: 3
+                }, 8, ["modelValue", "onUpdate:modelValue", "onHide"]),
+                (_ctx.finds)
+                  ? (_openBlock(), _createBlock(_component_m_form, {
+                      key: 0,
+                      ref: "post",
+                      action: _ctx.finds.saveUrl,
+                      class: "hidden",
+                      onSubmitted: _ctx.posted
+                    }, null, 8, ["action", "onSubmitted"]))
+                  : _createCommentVNode("", true)
+              ]))
             }
         } },
         "m-form": { hash: "8ee42ca5", make: function (Vue) {
