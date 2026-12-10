@@ -1114,6 +1114,8 @@ pub struct ScreenDef {
     pub default_menu_index: Option<i64>,
     pub menu_image: Option<String>,
     pub menu_image_type: String,
+    /// `menu-count`: the shell count keys (comma separated) its row in the menu drawer shows as a badge; empty for none.
+    pub menu_count: String,
     pub screen_theme_type: String,
     /// `density`: `handheld`, or None for the user's density preference. The screens below inherit it in the shell.
     pub density: Option<String>,
@@ -1651,6 +1653,7 @@ impl ScreenDef {
                 .attribute("menu-image-type")
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| "url-screen".to_string()),
+            menu_count: node.attribute("menu-count").map(|text| text.trim().to_string()).unwrap_or_default(),
             screen_theme_type: node
                 .attribute("screen-theme-type-enum-id")
                 .filter(|text| !text.is_empty())

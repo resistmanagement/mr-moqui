@@ -54,6 +54,11 @@ along with this software (see the LICENSE.md file). If not, see
             The group this screen is in, in its parent's menu, when the subscreens-item that mounts it has no menu-group
             (see there). Localized.
         </xs:documentation></xs:annotation></xs:attribute>
+        <xs:attribute name="menu-count" type="xs:string"><xs:annotation><xs:documentation>
+            The shell count this screen's row in the qvt menu drawer shows as a badge: a key of the counts the theme's
+            STRT_SHELL_COUNTS_SERVICE answers (chat, notifications, email or an app's own), or several keys separated by
+            commas, which are summed. No badge while the count is zero.
+        </xs:documentation></xs:annotation></xs:attribute>
         <xs:attribute name="default-menu-include" type="xs:string" default="true">
             <xs:annotation><xs:documentation>
                 Set this to false to not automatically appear in the parent's subscreens menu based on the directory

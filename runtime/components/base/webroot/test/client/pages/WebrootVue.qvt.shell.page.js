@@ -917,7 +917,7 @@ test("the shell components compile and the header has each element of the design
     assert.match(shell, /<\/template>\n {8}<q-btn flat round dense id="m-account"/);
     assert.match(shell, /id="m-app-screens" class="m-app-screens text-weight-medium" :class="handheld \? '' : 'gt-xs'"/);
     // the notify-history menu only without a Notifications tab
-    assert.match(shell, /<q-btn v-if="!shellValues.trayNotifications" flat round dense icon="notifications" :aria-label="labels.notifyHistory">/);
+    assert.match(shell, /<q-btn v-if="!shellValues.trayNotifications" id="m-notify-history" flat round dense icon="notifications" :aria-label="labels.notifyHistory">/);
     // the icon-only buttons are named for a screen reader, not by their icon ligature; the launcher opens the AppList
     assert.match(shell, /icon="menu" :aria-label="labels.menu"/);
     assert.match(shell, /id="m-launcher" class="q-mx-xs" :aria-label="labels.allApplications" @click="setUrl\(linkBasePath \+ '\/AppList'\)"/);
@@ -1206,6 +1206,16 @@ test("the open app's top-level screens are one level below the app, inside the a
     assert.equal(rows[3].to, "");
 });
 
+test("a screen's menu-count reaches its row as the count keys of its badge; a saved find has none", () => {
+    const app = hubApp("");
+    app.subscreens[1].count = "tasks";
+    app.count = "chat,notifications";
+    const rows = moqui.drawerRows([appsRoot("Hub"), app]);
+    assert.equal(rows[0].count, "chat,notifications");
+    assert.equal(rows[2].count, "tasks");
+    assert.equal(rows[1].count, "");
+});
+
 test("a deeper path is a level more for each screen, the last one current, a screen with no subscreens shows its child", () => {
     const tasks = { name: "Tasks", title: "Tasks", path: "/apps/Hub/Tasks", pathWithParams: "/apps/Hub/Tasks",
         subscreens: [{ name: "Open", title: "Open", path: "/apps/Hub/Tasks/Open", active: true }, { name: "Done", title: "Done", path: "/apps/Hub/Tasks/Done" }] };
@@ -1250,6 +1260,19 @@ test("a screen whose active child is its own list (same title) shows the list in
     assert.deepEqual(brief(rows), [["app", 0, "Hub", true, false, true], ["screen", 1, "Work items", true, false, true],
         ["find", 2, "Mine", false, true, true], ["find", 2, "Late", false, false, true], ["screen", 1, "Backlog", false, false, true],
         ["app", 0, "Orders", false, false, false]]);
+});
+
+test("the same-title list in its parent's place keeps the parent's badge when it names none, else its own", () => {
+    const make = (listCount) => {
+        const app = { name: "Hub", title: "Hub", path: "/apps/Hub", pathWithParams: "/apps/Hub",
+            subscreens: [{ name: "Chat", title: "Team chat", path: "/apps/Hub/Chat", pathWithParams: "/apps/Hub/Chat", active: true }] };
+        const screen = { name: "Chat", title: "Team chat", path: "/apps/Hub/Chat", pathWithParams: "/apps/Hub/Chat", count: "chat",
+            subscreens: [{ name: "Room", title: "Team chat", path: "/apps/Hub/Chat/Room", pathWithParams: "/apps/Hub/Chat/Room", active: true }] };
+        const room = { name: "Room", title: "Team chat", path: "/apps/Hub/Chat/Room", pathWithParams: "/apps/Hub/Chat/Room", count: listCount };
+        return moqui.drawerRows([appsRoot("Hub"), app, screen, room]).find((row) => row.title === "Team chat");
+    };
+    assert.equal(make(undefined).count, "chat");
+    assert.equal(make("rooms").count, "rooms");
 });
 
 test("the same-title list gives way wherever it is among its siblings, they come up with it, and an app keeps its row", () => {

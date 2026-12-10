@@ -171,6 +171,7 @@ pub(super) fn subscreen_entry(
     entry.insert("pathWithParams".into(), text(&path_with_params(&url)));
     entry.insert("image".into(), image);
     entry.insert("imageType".into(), image_type);
+    insert_count(&mut entry, &target);
     // the caption its run of menu items is drawn under (menu-group), when it has one
     if !item.menu_group.is_empty() {
         entry.insert("group".into(), text(&l10n::localize(&item.menu_group)?));
@@ -378,6 +379,7 @@ pub fn menu_data(state: &RenderState, path_names: &[String]) -> Result<Option<Va
         entry.insert("renderModes".into(), render_modes(&cur_screen.render_modes));
         entry.insert("image".into(), image);
         entry.insert("imageType".into(), image_type);
+        insert_count(&mut entry, &cur_screen);
         // the path item's group, as its entry among the parent's subscreens has it: the drawer keeps it in its run
         if !ssi.menu_group.is_empty() {
             entry.insert("group".into(), text(&l10n::localize(&ssi.menu_group)?));
@@ -436,6 +438,7 @@ pub fn menu_data(state: &RenderState, path_names: &[String]) -> Result<Option<Va
     entry.insert("pathWithParams".into(), text(&current_path));
     entry.insert("image".into(), image);
     entry.insert("imageType".into(), image_type);
+    insert_count(&mut entry, &info.target_screen);
     if let Some(item) = last_ssi.filter(|item| !item.menu_group.is_empty()) {
         entry.insert("group".into(), text(&l10n::localize(&item.menu_group)?));
     }
@@ -516,6 +519,13 @@ fn needs_conditions(state: &RenderState, info: &ScreenUrlInfo, levels: usize) ->
 fn insert_density(entry: &mut Item, screen: &super::definition::ScreenDef) {
     if let Some(density) = &screen.density {
         entry.insert("density".into(), text(density));
+    }
+}
+
+/// The screen's `menu-count`, the shell count keys its drawer row shows as a badge, when it has one.
+fn insert_count(entry: &mut Item, screen: &super::definition::ScreenDef) {
+    if !screen.menu_count.is_empty() {
+        entry.insert("count".into(), text(&screen.menu_count));
     }
 }
 

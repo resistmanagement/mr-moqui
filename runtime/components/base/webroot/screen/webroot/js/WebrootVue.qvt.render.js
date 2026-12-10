@@ -11052,7 +11052,7 @@
               ], 10, ["id", "onClick"]))
             }
         } },
-        "m-menu-drawer": { hash: "202c9050", make: function (Vue) {
+        "m-menu-drawer": { hash: "a923954", make: function (Vue) {
             const { renderList: _renderList, Fragment: _Fragment, openBlock: _openBlock, createElementBlock: _createElementBlock, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, resolveComponent: _resolveComponent, normalizeClass: _normalizeClass, normalizeStyle: _normalizeStyle, withCtx: _withCtx, createBlock: _createBlock, createCommentVNode: _createCommentVNode, createElementVNode: _createElementVNode, withModifiers: _withModifiers, withKeys: _withKeys, createVNode: _createVNode } = Vue
 
             return function render(_ctx, _cache) {
@@ -11137,9 +11137,28 @@
                                 _: 2
                               }, 1024))
                             : _createCommentVNode("", true),
+                          (!_ctx.mini && _ctx.rowCount(row))
+                            ? (_openBlock(), _createBlock(_component_q_item_section, {
+                                key: 2,
+                                side: "",
+                                class: "m-drawer-count-side"
+                              }, {
+                                default: _withCtx(() => [
+                                  _createElementVNode("span", { class: "m-drawer-count" }, _toDisplayString(_ctx.rowCountText(row)), 1)
+                                ]),
+                                _: 2
+                              }, 1024))
+                            : _createCommentVNode("", true),
+                          (_ctx.mini && _ctx.rowCount(row))
+                            ? (_openBlock(), _createElementBlock("span", {
+                                key: 3,
+                                class: "m-drawer-count-dot",
+                                "aria-label": _ctx.rowCountText(row)
+                              }, null, 8, ["aria-label"]))
+                            : _createCommentVNode("", true),
                           (_ctx.mini)
                             ? (_openBlock(), _createBlock(_component_q_tooltip, {
-                                key: 2,
+                                key: 4,
                                 anchor: "center right",
                                 self: "center left"
                               }, {
@@ -11428,7 +11447,7 @@
                 : _createCommentVNode("", true)
             }
         } },
-        "m-qapps-root": { hash: "5ac643a1", make: function (Vue) {
+        "m-qapps-root": { hash: "b86c0767", make: function (Vue) {
             const { resolveComponent: _resolveComponent, openBlock: _openBlock, createBlock: _createBlock, createCommentVNode: _createCommentVNode, createElementBlock: _createElementBlock, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, withCtx: _withCtx, createVNode: _createVNode, renderList: _renderList, Fragment: _Fragment, withModifiers: _withModifiers, withKeys: _withKeys, resolveDirective: _resolveDirective, withDirectives: _withDirectives, normalizeClass: _normalizeClass, createElementVNode: _createElementVNode, resolveDynamicComponent: _resolveDynamicComponent, vShow: _vShow } = Vue
 
             return function render(_ctx, _cache) {
@@ -12063,6 +12082,7 @@
                                   (!_ctx.shellValues.trayNotifications)
                                     ? (_openBlock(), _createBlock(_component_q_btn, {
                                         key: 2,
+                                        id: "m-notify-history",
                                         flat: "",
                                         round: "",
                                         dense: "",

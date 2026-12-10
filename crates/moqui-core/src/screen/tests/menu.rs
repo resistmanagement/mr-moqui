@@ -803,6 +803,45 @@ fn menu_data_takes_the_image_of_a_default_subscreen_at_an_apps_root() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `menu-count` reaches the menu data as `count`, the shell count keys of the item's badge: on the path entries and on the
+/// subscreen entries alike, and an item without one has none.
+#[test]
+fn menu_count_reaches_the_menu_data_on_path_and_subscreen_entries() {
+    let dir = std::env::temp_dir().join(format!("moqui-menu-count-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Root/App")).unwrap();
+    let base = dir.to_string_lossy().into_owned();
+    let write = |path: &str, text: &str| std::fs::write(dir.join(path), text.replace("{dir}", &base)).unwrap();
+    write("Root.xml", ROOT);
+    write(
+        "Root/App.xml",
+        r#"<screen require-authentication="false" menu-count="chat,notifications">
+            <subscreens default-item="Home">
+                <subscreens-item name="Home" menu-title="Home" location="{dir}/Root/App/Home.xml"/>
+                <subscreens-item name="Plain" menu-title="Plain" location="{dir}/Root/App/Plain.xml"/>
+            </subscreens>
+            <widgets><subscreens-active/></widgets>
+        </screen>"#,
+    );
+    write("Root/App/Home.xml", r#"<screen require-authentication="false" menu-count=" tasks "><widgets/></screen>"#);
+    write("Root/App/Plain.xml", r#"<screen require-authentication="false"><widgets/></screen>"#);
+    let root = dir.join("Root.xml").to_string_lossy().into_owned();
+    let world = World::open("");
+    world.user("plain", None);
+
+    let (status, menu) = get_menu(&world, &root, Some("plain"), "/menuData/App/Home");
+    assert_eq!(status, 200, "{menu}");
+    assert_eq!(menu[0]["count"], "chat,notifications", "{menu}");
+    assert_eq!(menu[1]["name"], "Home");
+    assert_eq!(menu[1]["count"], "tasks", "{menu}");
+    let subscreens = menu[0]["subscreens"].as_array().expect("the app's subscreens");
+    let home = subscreens.iter().find(|item| item["name"] == "Home").expect("Home");
+    let plain = subscreens.iter().find(|item| item["name"] == "Plain").expect("Plain");
+    assert_eq!(home["count"], "tasks", "{menu}");
+    assert!(plain.get("count").is_none(), "{menu}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `menu-include` as an expression, run per request: the item shows when it is true, is left out when it is false,
 /// and still shows when it is the item on the request's path. One that throws is left out and logged. The menu data
 /// and the html menu (`sri.getMenuItems`) follow it the same way; `false` stays a literal.

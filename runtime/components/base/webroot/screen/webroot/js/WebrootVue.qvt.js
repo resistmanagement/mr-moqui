@@ -2570,7 +2570,8 @@
             },
             getCheckboxValueArray() {
                 if (!this.checkboxValues) return [];
-                const values = this.checkboxValuesMore.length ? this.checkboxValues.concat(this.checkboxValuesMore) : this.checkboxValues;
+                const more = this.checkboxValuesMore || [];
+                const values = more.length ? this.checkboxValues.concat(more) : this.checkboxValues;
                 const out = [];
                 this.checkboxStates.forEach((state, i) => { if (state && values[i]) out.push(values[i]); });
                 return out;
@@ -7051,8 +7052,10 @@
     // with no subscreens and a screen after it has that one as its child; the last screen's saved finds are its children. A screen
     // on the path whose active subscreen has its title (its own list) gives way to it, its subtree a level up. Each row:
     // {key, kind (app, screen or find), level, title, image, imageType, to (none for a disabled link), onPath, current (the
-    // screen shown, or its active saved find), inApp (a row of the open app, its own row too), group, and caption on the first
-    // row of a run of siblings in one group}. Pure, for the node tests.
+    // screen shown, or its active saved find), inApp (a row of the open app, its own row too), group, count (the screen's
+    // menu-count: the shell count keys of its badge, or its parent's when it takes the parent's place) and caption on the
+    // first row of a run of siblings in one group}. Pure,
+    // for the node tests.
     moqui.drawerRows = (navMenuList) => {
         const list = Array.isArray(navMenuList) ? navMenuList.filter(Boolean) : [];
         const rows = [];
@@ -7067,7 +7070,8 @@
             kind: kind || (index === appIndex ? "app" : "screen"), level: Math.max(0, index - appIndex),
             title: entry.title || entry.name || "", image: entry.image || "", imageType: entry.imageType || "",
             to: entry.disableLink ? "" : (entry.pathWithParams || entry.path || ""), onPath: !!onPath, current: !!current,
-            inApp: !!onPath && index >= appIndex, group: kind === "find" ? "" : (entry.group || "")
+            inApp: !!onPath && index >= appIndex, group: kind === "find" ? "" : (entry.group || ""),
+            count: kind === "find" ? "" : (entry.count || "")
         });
         const walk = (index) => {
             const entry = list[index];
@@ -7097,6 +7101,8 @@
             while (end < rows.length && rows[end].level > parent.level) end++;
             const child = rows.slice(i + 1, end).find((row) => row.onPath && row.level === parent.level + 1);
             if (!child || child.title !== parent.title) continue;
+            // the list in its parent's place keeps the parent's badge when it names none of its own
+            if (!child.count && parent.count) child.count = parent.count;
             rows.splice(i, 1);
             for (let j = i; j < end - 1; j++) rows[j].level--;
             i--;
@@ -7172,6 +7178,9 @@
                         '<span v-else class="m-drawer-letter">{{row.title.charAt(0)}}</span>' +
                     '</q-item-section>' +
                     '<q-item-section v-if="!mini"><div class="ellipsis">{{row.title}}</div></q-item-section>' +
+                    // the screen's menu-count: the sum of its shell counts, a pill at the right; in the rail a dot on the icon
+                    '<q-item-section v-if="!mini && rowCount(row)" side class="m-drawer-count-side"><span class="m-drawer-count">{{rowCountText(row)}}</span></q-item-section>' +
+                    '<span v-if="mini && rowCount(row)" class="m-drawer-count-dot" :aria-label="rowCountText(row)"></span>' +
                     '<q-tooltip v-if="mini" anchor="center right" self="center left">{{row.title}}</q-tooltip>' +
                 '</q-item>' +
                 '</template>' +
@@ -7212,6 +7221,12 @@
                 return ["m-drawer-" + row.kind, "m-drawer-level-" + Math.min(row.level, 2), { "m-drawer-on-path": row.onPath, "m-drawer-current": row.current,
                     "m-drawer-in-app": row.inApp, "m-drawer-nested": row.level > 0 }];
             },
+            // the row's badge: the sum of the shell counts its menu-count names (the header's counts, $root.countOf)
+            rowCount(row) {
+                if (!row.count || !this.$root.countOf) return 0;
+                return String(row.count).split(",").map((key) => key.trim()).filter(Boolean).reduce((sum, key) => sum + this.$root.countOf(key), 0);
+            },
+            rowCountText(row) { const count = this.rowCount(row); return count > 99 ? "99+" : String(count); },
             // an app's icon is larger than a screen's; in the rail a nested one is smaller a level
             iconSize(row) {
                 if (row.kind === "app") return "sm";
@@ -11849,7 +11864,7 @@
         "        <template v-for=\"navPlugin in navPlugins\"><component :is=\"navPlugin\"></component></template>\n" +
         "\n" +
         // the notifications of this page, when no Notifications tab is in the tray (a deployment without BOSS)
-        "        <q-btn v-if=\"!shellValues.trayNotifications\" flat round dense icon=\"notifications\" :aria-label=\"labels.notifyHistory\">\n" +
+        "        <q-btn v-if=\"!shellValues.trayNotifications\" id=\"m-notify-history\" flat round dense icon=\"notifications\" :aria-label=\"labels.notifyHistory\">\n" +
         "            <q-tooltip>{{labels.notifyHistory}}</q-tooltip>\n" +
         "            <q-menu><q-list dense separator style=\"min-width:320px;max-width:440px;\">\n" +
         "                <q-item v-if=\"!notifyHistoryList.length\"><q-item-section class=\"m-muted\">{{labels.notifyHistory}}</q-item-section></q-item>\n" +

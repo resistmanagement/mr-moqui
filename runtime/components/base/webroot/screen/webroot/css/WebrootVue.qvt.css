@@ -216,6 +216,14 @@ body:not(.body--dark) .q-field--outlined .q-field__control { background:var(--m-
 .m-drawer-mini > .q-item.m-drawer-level-2 { min-height:30px; }
 .m-drawer-mini > .q-item.m-drawer-level-1 .m-drawer-letter { width:18px; height:18px; border-radius:5px; font-size:10px; }
 .m-drawer-mini > .q-item.m-drawer-level-2 .m-drawer-letter { width:15px; height:15px; border-radius:4px; font-size:9px; }
+/* a screen's menu-count: a pill at the right of its row (a theme sets --m-drawer-count-bg), in the rail a dot on its icon */
+.m-drawer .m-drawer-count-side { padding-left:8px; min-width:0; }
+.m-drawer .m-drawer-count { display:inline-block; min-width:16px; height:16px; padding:0 4px; border-radius:8px; box-sizing:border-box;
+    background:var(--m-drawer-count-bg, var(--q-negative)); color:var(--m-drawer-count-fg, #fff); font-size:12px; font-weight:600;
+    line-height:16px; text-align:center; font-variant-numeric:tabular-nums; }
+.m-drawer-mini > .q-item { position:relative; }
+.m-drawer-mini .m-drawer-count-dot { position:absolute; top:6px; right:10px; width:8px; height:8px; border-radius:50%;
+    background:var(--m-drawer-count-bg, var(--q-negative)); }
 /* the drawer's right border, dragged for its width and to the rail (the shell's leftResizeStart): on the drawer, outside its
    scroll area, a line in the primary color while hovered, focused or dragged */
 .m-drawer-resize { position:absolute; top:0; bottom:0; right:-4px; width:8px; z-index:1; cursor:col-resize; touch-action:none; outline:none; }
