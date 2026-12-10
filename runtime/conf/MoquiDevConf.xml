@@ -22,6 +22,9 @@
             <mount path="/supplier" screen="Supplier"/>
             <mount path="/support" screen="Support"/>
         </public-site>
+        <!-- Local addition: on a dev instance a server-static screen template is checked with the server on every load
+            (its ETag answers 304 when it is the same), so a screen changed on disk shows at once instead of a day later -->
+        <response-header type="screen-server-static" name="Cache-Control" value="no-cache, private"/>
     </webapp></webapp-list>
     <tools empty-db-load="all"/>
     <!-- the first administrator's form on an empty database (off by default, MoquiDefaultConf.xml) -->

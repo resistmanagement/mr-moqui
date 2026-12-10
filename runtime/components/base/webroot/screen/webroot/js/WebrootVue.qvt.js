@@ -1381,6 +1381,27 @@
         return text || (err && err.status ? "Error " + err.status + (err.statusText ? ": " + err.statusText : "") : "Could not load the screen");
     };
 
+    // A package refused because the screen is no longer a server-static template: the browser kept a template the server has
+    // since stopped sending (the screen changed within the template's max-age). The template is fetched again past the HTTP
+    // cache, plain and with the screen's parameters, and the page loads anew, once a minute per screen; a second refusal shows
+    // the error.
+    qvt.staleTemplate = (err) => !!err && err.status === 404 && /not a server-static template/.test(qvt.packageFailure(err));
+    qvt.refreshStaleTemplate = (key, search) => {
+        const store = root.sessionStorage;
+        const mark = "moqui.qvtStaleRefresh:" + key;
+        const last = store ? Number(store.getItem(mark) || 0) : 0;
+        if (!root.fetch || Date.now() - last < 60000) return false;
+        if (store) store.setItem(mark, String(Date.now()));
+        const base = key + "." + moqui.urlExtensions.qvt;
+        const urls = search ? [base, base + (search.charAt(0) === "?" ? search : "?" + search)] : [base];
+        const again = (url) => root.fetch(url, { cache: "reload", credentials: "same-origin",
+            headers: { Accept: "text/html,application/javascript,*/*", "X-Moqui-Client-Modes": moqui.clientModesHeader || "" } }).catch(() => null);
+        delete moqui.qvtStatic[key];
+        delete moqui.qvtStaticTags[key];
+        Promise.all(urls.map(again)).then(() => root.location.reload());
+        return true;
+    };
+
     // The component of one use of a static template. Its data is fetched when it is made, so a cached template never shows another request's values.
     qvt.staticComponent = (key, factory, use) => {
         const parameters = use && use.search ? moqui.searchToObj(use.search) : {};
@@ -1397,6 +1418,7 @@
             methods: {
                 loadPackage() {
                     moqui.request(key + "/actions", { params: parameters }).then((result) => { this.pkg = result.json && moqui.isPlainObject(result.json) ? result.json : {}; }, (err) => {
+                        if (qvt.staleTemplate(err) && qvt.refreshStaleTemplate(key, use && use.search)) return;
                         // a refused package (the screen's guard: its errors, plans/MR-Upgrade-Framework.md, Always-actions errors) shows
                         // the errors in place, as the merged render writes them, not a spinner that never ends
                         this.failure = qvt.packageFailure(err);
