@@ -508,8 +508,9 @@ pub fn request(ctx: &mut TurnContext<'_>, request: &ApprovalRequest) -> Requeste
     };
     // Local patch (2026-12-04, the instance owner's decision): a tool policy row set to "policy" runs the write
     // without asking on every surface (the Assist drawer too), not only on a background agent's run. Rows left at
-    // "ask" still ask.
-    let policy = ctx.approvals.mode == ApprovalMode::Policy && (is_background(ctx) || policy_any_surface());
+    // "ask" still ask. Upstream's MCP policy path is kept.
+    let policy = (ctx.approvals.mode == ApprovalMode::Policy && (is_background(ctx) || policy_any_surface()))
+        || ctx.approvals.mcp_policy.is_some();
     let what = if request.summary.is_empty() {
         request.target_name.clone()
     } else {
@@ -568,9 +569,10 @@ pub fn request(ctx: &mut TurnContext<'_>, request: &ApprovalRequest) -> Requeste
             },
         )
     });
-    let policy_name = policy.then(|| match rule.sequence {
-        Some(sequence) => format!("AgentToolPolicy {}#{sequence}", ctx.agent.agent_id),
-        None => format!("AgentToolPolicy {}", ctx.agent.agent_id),
+    let policy_name = policy.then(|| match (&ctx.approvals.mcp_policy, rule.sequence) {
+        (Some(exposure), _) => exposure.clone(),
+        (None, Some(sequence)) => format!("AgentToolPolicy {}#{sequence}", ctx.agent.agent_id),
+        (None, None) => format!("AgentToolPolicy {}", ctx.agent.agent_id),
     });
     let holder = ctx.events.holder().clone();
     let tool_call_id = ctx.call.tool_call_id.clone();

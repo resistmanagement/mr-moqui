@@ -256,8 +256,9 @@ complete_task() {
         build)
             case $prev in
                 --embed) filter_prefix "$cur" framework production all ;;
+                --ml-helper) filter_prefix "$cur" cuda vulkan cuda,vulkan ;;
                 *) filter_prefix "$cur" --lite --debug --release --enterprise --embed --embed-opensearch --embed-chromium \
-                    --no-gpl-helper --gpl-helper ;;
+                    --no-gpl-helper --gpl-helper --no-ml-helper --ml-helper ;;
             esac
             ;;
         run | run-production)
@@ -350,7 +351,7 @@ complete_task() {
         opensearch-download) filter_prefix "$cur" -f --force --cache-only "$OPENSEARCH_VERSION" ;;
         chromium-download) filter_prefix "$cur" --latest --cache-only ;;
         desktop) filter_prefix "$cur" dev build --release ;;
-        android) filter_prefix "$cur" emulator init dev build --release --phone --window ;;
+        android) filter_prefix "$cur" emulator init dev build --release --phone --no-speech --window ;;
         test-all | test-apps | test-framework) filter_prefix "$cur" --lite --debug --release --enterprise --nobuild ;;
         test-clients) filter_prefix "$cur" client tauri mobile desktop --nobuild ;;
         accept) filter_prefix "$cur" $(spec_components test/acceptance "${COMPONENT_SETS[@]}") --spec --junit \

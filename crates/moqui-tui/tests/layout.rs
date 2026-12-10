@@ -51,7 +51,10 @@ inline openDetail
     );
     let narrow = outline(&model(GALLERY_LIST_JSON), 72);
     assert!(narrow.starts_with("class=xs canvas=72\n"), "{narrow}");
-    assert!(narrow.contains("field Type above label=0"), "{narrow}");
+    // A form of 40 columns or more keeps label and value on one line on a narrow terminal too (MR-Upgrade 5.6).
+    assert!(narrow.contains("field Type beside label=11"), "{narrow}");
+    let narrower = outline(&model(GALLERY_LIST_JSON), 39);
+    assert!(narrower.contains("field Type above label=0"), "{narrower}");
     assert!(narrow.contains("list EnumList scroll=true"), "{narrow}");
     for width in [120, 153, 180, 240] {
         let wide = outline(&model(GALLERY_LIST_JSON), width);
@@ -313,4 +316,58 @@ fn a_fields_link_keeps_the_fields_label() {
         outline(&form, 100),
         "class=sm canvas=100\nform F\n  link Equipment or facility beside label=18 -> F.target\n  field Reported by beside label=18 value=3\n  buttons F.other\n"
     );
+}
+
+/// Round 2 terminal fixes: a box's toolbar wider than the box wraps inside it (Pack Shipment's at 132 columns, in a
+/// half-width box), each line of it a toolbar line.
+#[test]
+fn a_box_toolbar_wraps_inside_a_narrow_box() {
+    let links: Vec<String> = (0..6)
+        .map(|n| format!(r#"{{"t":"link","id":"act{n}","text":"Action {n}","kind":"button","url":"/a{n}"}}"#))
+        .collect();
+    let boxes = format!(
+        r#"{{"t":"box","id":"A","title":"Pack","c":[{{"t":"region","id":"A.toolbar","name":"toolbar","c":[{}]}},
+            {{"t":"text","id":"a","text":"body"}}]}},
+           {{"t":"box","id":"B","title":"Other","c":[{{"t":"text","id":"b","text":"other"}}]}}"#,
+        links.join(",")
+    );
+    let half = outline(&screen(&boxes), 132);
+    // two boxes of 65: each button is `[ Action n ]`, 12 columns, 14 with the gap, so four to a line of 61
+    assert!(
+        half.contains("toolbar act0 act1 act2 act3\n    toolbar act4 act5"),
+        "{half}"
+    );
+    let whole = outline(&screen(&boxes), 240);
+    assert!(whole.contains("toolbar act0 act1 act2 act3 act4 act5\n"), "{whole}");
+}
+
+/// Round 2 terminal fixes: a field row of a title, label widgets and untitled inputs (Marble's phone row) is one line
+/// where it fits, the title in the label column; where it does not, it wraps with each label widget beside its input.
+#[test]
+fn a_field_row_of_labels_and_untitled_inputs_is_one_line() {
+    let phone = screen(
+        r#"{"t":"form","id":"F","name":"F","c":[
+            {"t":"field","id":"F.name","name":"name","title":"To Name","w":{"kind":"textLine","value":""}},
+            {"t":"row","id":"F.l0","c":[{"t":"text","id":"F.l0.title","text":"Phone:"},
+            {"t":"field","id":"F.cl","name":"countryCode","title":"","w":{"kind":"label","text":"+"}},
+            {"t":"field","id":"F.cc","name":"countryCode","title":"","w":{"kind":"textLine","value":"1","size":4}},
+            {"t":"field","id":"F.al","name":"areaCode","title":"","w":{"kind":"label","text":"-"}},
+            {"t":"field","id":"F.ac","name":"areaCode","title":"","w":{"kind":"textLine","value":"","size":4}},
+            {"t":"field","id":"F.nl","name":"contactNumber","title":"","w":{"kind":"label","text":"-"}},
+            {"t":"field","id":"F.cn","name":"contactNumber","title":"","w":{"kind":"textLine","value":"","size":12}},
+            {"t":"field","id":"F.id","name":"contactMechId","title":"","w":{"kind":"hidden","value":"9"}}]}]}"#,
+    );
+    let wide = outline(&phone, 100);
+    assert!(
+        wide.contains(
+            "parts label:Phone@0 field:F.cl@11 field:F.cc@13 field:F.al@20 field:F.ac@22 field:F.nl@29 field:F.cn@31"
+        ),
+        "{wide}"
+    );
+    let narrow = outline(&phone, 40);
+    assert!(
+        narrow.contains("parts label:Phone@0 field:F.cl@11 field:F.cc@13 field:F.al@20 field:F.ac@22\n"),
+        "{narrow}"
+    );
+    assert!(narrow.contains("parts field:F.nl@11 field:F.cn@13\n"), "{narrow}");
 }

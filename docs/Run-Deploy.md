@@ -121,16 +121,19 @@ A binary built with the production runtime in it ([Built-in runtime files](#buil
 deployment: no archive to unpack, and an upgrade is a new binary. On the build machine:
 
 ```sh
-./moq archive --binary --embed-opensearch   # moqui-YYYYMMDD.gz and moqui-YYYYMMDD.sha256
+./moq archive --binary --embed-opensearch   # moqui-YYYYMMDD.gz, moqui-YYYYMMDD.sha256, moqui-YYYYMMDD-ml-helper.gz
 ```
 
 `--binary` builds with `--embed production` (every base and add-on component in `runtime/components`, less tests and
-plans); `--embed-opensearch` and `--embed-chromium` add those programs when the server has none of its own. On the
+plans); `--embed-opensearch` and `--embed-chromium` add those programs when the server has none of its own. The
+built-in engine's helper (local models) is a program of its own, gzipped beside the binary for a package with the
+engine; it goes beside `moqui`. On the
 server, as in [Run one production server](#run-one-production-server) with the binary in place of the archive:
 
 ```sh
 sudo install -d -o moqui -g moqui /opt/moqui /etc/moqui
 gunzip -c moqui-20261114.gz | sudo install -o root -g root -m 755 /dev/stdin /opt/moqui/moqui
+gunzip -c moqui-20261114-ml-helper.gz | sudo install -o root -g root -m 755 /dev/stdin /opt/moqui/moqui-ml-helper
 sudo install -o moqui -g moqui -m 644 moqui-20261114.sha256 /opt/moqui/embedded.sha256
 sudo tee /etc/moqui/environment > /dev/null <<'EOF'
 MOQUI_RUNTIME=/opt/moqui
@@ -223,7 +226,8 @@ what is not built ([Edge-Node2 §3](../plans/archive/Edge-Node2.md#3-topologies)
 - **Package**: Maximal for embedded Postgres, or Enterprise for an external database. Debug, and the default `--release`
   build of Maximal, carry the dev tools (the file watcher, Dev AIDE): they open only on a dev instance, and the server
   warns at start when it finds them on a production one. A production image leaves them out: `./moq build --enterprise`,
-  or Maximal without them (`cargo build --profile release --no-default-features -F maximal -p moqui`)
+  or Maximal without them (`cargo build --profile release --no-default-features -F maximal -p moqui`, with `cargo
+  build --release -p moqui-ml-helper` for the built-in engine's helper beside it)
   ([Packaging](Build-Test.md#packages), SEC-OUT-14). `podman/build.sh` builds the default `--release`, with the dev
   tools: for a production image build Maximal without them first, as above, and then run `podman/build.sh --nobuild`,
   which packs `target/release/moqui` as it is (SEC-OUT-90).
@@ -758,7 +762,7 @@ The settings most deployments set or should know. Their defaults are in `MoquiDe
 
 | Setting | Default | What it does |
 |---|---|---|
-| `instance@purpose` | `production` (`dev` in the dev conf) | `production`, `dev` or `test`. Only `dev` loads the dev components (Dev AIDE, the example component); the Desktop app's tray item Developer tools sets it for its node |
+| `instance@purpose` | `production` (`dev` in the dev conf) | `production`, `dev` or `test`. Only `dev` loads the dev components (Dev AIDE, the example component); the Desktop app's tray item Developer tools sets it for its node. A start on a database made with another purpose finds their seed data missing (the first record of each one's first seed file): a `dev` start loads their seed, seed-initial and install data then; any other start only names them, for System › Components › Load Data |
 | `instance@default-locale`, `instance@default-time-zone`, `entity-facade@database-time-zone` | `en_US`, `UTC`, `UTC` | |
 | `webapp-list/webapp[webroot]@http-host` | empty: the request's host | The host in generated URLs |
 | `webapp-list/webapp[webroot]@http-bind` | empty: every address | The address the HTTP and HTTPS listeners bind; `127.0.0.1` keeps them on the machine |
@@ -801,16 +805,20 @@ The settings most deployments set or should know. Their defaults are in `MoquiDe
 | `chat@server-name`, `chat@to-device-retention-days` | `localhost`, `30` | The server name in the Matrix user IDs of browsers' crypto devices (set it before the first device: a change makes every device new), and how long a to-device message waits for a device that does not take it ([Chat keys](interfaces/Chat-Keys.md)) |
 | `chat@store-key-secret` | generated | The platform secret each crypto device's browser-store key is derived under (HMAC of user, device and revision), so no table holds the keys. A new value makes every browser's store unreadable: each makes a new device and reads older messages from the key backup ([Chat keys](interfaces/Chat-Keys.md)) |
 | `media-server@cascade-enabled` | `false` | Cascading media nodes ([WebRTC](interfaces/WebRTC.md#cascading-media-nodes)): a leg's media goes to the media node of its own socket, which relays to the call's node over both nodes' `media-server@port`; set it on every node |
-| `calls/captions@enabled`, `calls/captions@provider`, `calls/captions@store` | `false`, `llm`, `false` | Live captions in calls ([WebRTC, Captions](interfaces/WebRTC.md#captions)): off unless `true`; the provider is the model bound to the `transcribe` feature (`local`, speech-local, is not built yet); `true` keeps each caption as a `CallTranscript` |
+| `calls/captions@enabled`, `calls/captions@store` | `false`, `false` | Live captions in calls ([WebRTC, Captions](interfaces/WebRTC.md#captions)): off unless `true`; the provider is the model bound to the `transcribe-live` feature, else to `transcribe` (an endpoint model or one on the built-in engine's `local` endpoint); `true` keeps each caption as a `CallTranscript` |
 | `calls/captions@chunk-seconds`, `calls/captions@queue`, `calls/captions@workers`, `calls/captions@timeout-seconds`, `calls/captions@language` | `5`, `6`, `2`, `20`, empty | The longest chunk of speech sent, the chunks that wait (past this the oldest is dropped), how many of a call's go at once (all calls on a node together use at most half the service pool), how long one may take, and the language (empty lets the model tell) |
 | `media-server/turn-server@enabled`, `media-server/turn-server@port`, `media-server/turn-server@tls-port`, `media-server/turn-server@tls443-host`, `media-server/turn-server@public-host`, `media-server/turn-server@auth-secret`, `media-server/turn-server@external-urls`, ... | `false`, `3478`, empty (5349 by convention), empty; the secret generated | The embedded TURN server, on while its switch is true and call media runs (an empty port leaves that transport closed), or coturn instead ([TURN](interfaces/TURN.md)); applies while the server runs |
 | `calls/recording@enabled`, `calls/recording@ack-required`, `calls/recording@policy-revision` | `false`, `false`, `1` | Call recording by a call's host, with a notice to every leg, and whether each leg must acknowledge it ([Call recording](interfaces/Call-Recording.md)) |
 | `calls/recording@retention-days` | `90` | Recordings are deleted this long after they start; `0` keeps them |
+| `calls/transcript@ack-required`, `calls/transcript@prompt-audio`, `calls/transcript@prompt-text` | `false`, empty, empty | A transcript the hosts keep of a call ([Call recording, Transcripts](interfaces/Call-Recording.md#transcripts)): whether each leg must acknowledge its notice (nothing is kept until every current leg has; a phone presses 1), and what a phone hears after the transcript tone |
+| `calls/assist@prompt-audio`, `calls/assist@prompt-text` | empty, "Assist is listening: the hosts, and the members they choose, can ask it by name" | What a phone leg hears after the Assist tones when Assist starts listening in its call, or when it joins while Assist listens ([Call recording, The notice and consent](interfaces/Call-Recording.md#the-notice-and-consent)); empty both: the tones alone |
+| `calls/transcript@max-file-mb`, `calls/transcript@workers`, `calls/transcript@file-job-days` | `256`, `1`, `7` | The most of a file or recording segment speech to text reads into memory at once (a larger WAV or Ogg Opus goes through the media helper, cut to fit, else is refused); the recordings transcribed at once, and as many files; and how long a file's transcript, made and not saved, is kept for its requester |
 | `llm-facade/constitution@compact-below-tokens` | `49152` | A model whose context window is under this gets the Constitution's rule titles in its prompt and reads a rule with the `rule` tool ([Constitution](ai/Constitution.md#agent-runs)); `0` always writes the whole text |
 | `llm-facade/retention@conversation-days`, `llm-facade/retention@run-days` | `365`, `90` | Agent conversations are deleted this long after their last message, and runs with no conversation this long after they ended, with what they wrote (`clean#AgentData`, daily; [Assist](ai/Assist.md#post-archive)); `0` keeps them |
 | `calls/recording@queue-frames`, `calls/recording@segment-mb`, `calls/recording@segment-minutes`, `calls/recording@max-mb` | `4096`, `64`, `30`, `2048` | The recorder's queue, when a file is cut into the next segment, and where a recording stops |
 | `calls/recording@prompt-audio`, `calls/captions@prompt-audio` | empty | WAV files a phone leg hears after the recording and captions tones ([SIP, Notices](interfaces/SIP.md#notices)) |
-| `calls/agent@url`, `calls/agent@token`, `calls/agent@token-file` | empty | The agent bridge of voice agents in calls ([Call-Agent](interfaces/Call-Agent.md)): the speech worker's `ws://` URL, and its bearer token (a secret) or a file with it |
+| `calls/agent@url`, `calls/agent@token`, `calls/agent@token-file` | empty | The agent bridge of voice agents in calls ([Call-Agent](interfaces/Call-Agent.md)): `local:` for the built-in speech worker (options as a query, `local:?hear=barge`), or an external worker's `ws://` URL and its bearer token (a secret) or a file with it |
+| `calls/agent@local-legs` | `1` | The most voice agent legs on the built-in speech worker (`local:`) one node runs at once; a further one is refused `busy` ([Call-Agent](interfaces/Call-Agent.md#the-built-in-worker)) |
 | `calls/agent@services` | empty | A comma list of the services an agent user's `moqui.call.agentService` preference may name; empty asks no agent to join a call ([Call-Agent](interfaces/Call-Agent.md)) |
 | `calls/presenter@enabled` | `false` | Whether a call's host may add Assist as a presenter ([Assist, Presenter](ai/Assist.md#presenter-in-a-call)) |
 | `calls/presenter@worker-urls`, `calls/presenter@token`, `calls/presenter@token-file` | empty | The browser workers this node dials (`ws://` URLs, comma separated) and their bearer token (a secret) or a file with it; empty starts a child worker on this machine, for development |
@@ -878,11 +886,25 @@ The settings most deployments set or should know. Their defaults are in `MoquiDe
 | `mail-delivery@mx-override`, `mail-delivery@dns-offline` | empty | Testing and staging only: `domain=host:port` pairs (`*` for any) used in place of the MX, and `true` for no DNS query |
 | `logging@level`, `logging@dir` | `info`, `runtime://log` | The console level, and the directory of `moqui.log` and `moqui-error.log` |
 | `logging@request-log` | `false` | `true` logs one line per HTTP request (`moqui_host::request_log`): method, redacted path, status, time, user, client address and route, no query and no headers; for tracing a client's failing calls |
+| `resource-facade@trash-days` | `30` | How long a `dbresource://` file or folder a user deleted waits in its trash (the root's or a drive's) before `purge_ResourceTrash_daily` deletes it for good (0 keeps it until emptied) ([Revision-Management](data/Revision-Management.md#trash)) |
+| `resource-facade@script-heap-cap-mib` | `64` | Each thread's script runtime's heap cap in MiB (1 to 65536), read once; a script past it fails with `out of memory`. `moqui.script.heap_peak` ([Monitoring](tools/Monitoring.md)) gives each ServiceJob run's peak |
 | `resource-facade@script-recheck` | `false` | `true` has a production server check its script files' modified times as a development one does, so a deploy of script files only needs no restart |
 | `search-facade@backend` | `postgres` | `postgres` or `opensearch` ([search](#search)) |
 | `example_disabled` (a property its `component.xml` reads) | `false` | `true` leaves out the example component and its gallery on a dev instance |
 | `demo_disabled` (a property its `component.xml` reads) | `true` | `false` loads the demo lock-down on a dev instance; a demo server names the component in its conf instead |
 | `llm-facade/endpoint[default]@url`, `llm-facade/endpoint[default]@api-key`, `llm-facade/model[default]@name` | `https://api.openai.com`, empty, empty | The default model endpoint for Assist and the LLM services (the dev conf points it at `http://127.0.0.1:1234`) |
+| `llm-facade/endpoint[local]` | protocol `local`, no URL | The built-in engine ([Built-in models](ai/Built-In-Models.md#the-engine-in-the-facade)): a model on it (its `name` a catalog model's id, such as `qwen3-embedding-0.6b`) is answered in the server's process and bound to features as any other; none is by default. A name of `fake` or `fake:…` is the fake engine of the tests; any other answers `notBuiltIn` without the `ml` build feature (Lite), and `notDownloaded` until its files are in `ml@models-location` |
+| `ml@enabled`, `ml@engine`, `ml@device`, `ml@isolation` | `true`, `candle`, `auto`, `in-process` | The built-in engine ([Built-in models](ai/Built-In-Models.md#the-engine-and-its-settings)), read at boot: `false` answers `notBuiltIn` for every local model; the tensor engine is `candle` or `burn` (a build with the `burn` feature); the device is `cpu`, `metal`, `cuda`, `vulkan` or `auto` (the best the build has: on candle CUDA in a cuda build, else Metal, which every macOS build has, else the CPU; on burn CUDA, then Vulkan, then Metal, then Flex); `worker` isolation is later |
+| `ml@models-location`, `ml@model-roots` | `models`, empty | The model store (relative to the runtime: `runtime/models/<id>/`, as `hf download --local-dir` lays it out) and a comma list of other directories a model may be added from by hand. Writable by the server's account alone, as `runtime/db` is, and on no volume another machine or user writes: the weights decide the models' answers, and on the Burn engine's GPUs its `.kernels` holds compiled code the GPU runs ([Built-in models, The store](ai/Built-In-Models.md#the-store)); several servers do not share one |
+| `ml@download` | `ask` | How catalog models arrive: `ask` (an administrator runs `moqui models fetch <id>`), `auto` (fetched in the background at first use; calls answer `notDownloaded` until done) or `never` (air-gapped: copy the files in) |
+| `ml@threads`, `ml@max-concurrent`, `ml@max-memory-mb`, `ml@idle-unload-minutes` | `0`, `4`, `0`, `30` | Compute threads (0: candle's own count, `RAYON_NUM_THREADS` else the physical or performance cores, when that leaves at least two logical cores free, else half the logical cores; a number set here works best at candle's count or a divisor of it; candle's element-wise operations run on threads of its own, sized by `CANDLE_NUM_THREADS` else `RAYON_NUM_THREADS` else the physical cores, so to leave cores free set both in the server's environment), session threads, what loaded models may hold in all (0: no cap beyond the free memory, against which every load is checked) and how long a model with no caller stays loaded |
+| `media@enabled`, `media@helper-command` | `true`, `mr-gpl-helper` | Media processing ([Media-Helper](interfaces/Media-Helper.md#the-servers-side)): video and audio probed, thumbnailed and transcoded by `mr-gpl-helper media`, a separate GPL-3.0 program that links FFmpeg ([optional services](#optional-services)). Read at each job. The program is found as `chat/mesh@helper-command`'s is: beside the server's own executable, else on the `PATH`; any other value is used as it is (a program alone). With `enabled` on and no helper answering, the readiness check `media.helper` names it under Needs attention; without the `media` build feature (Lite), without a helper, or with `enabled` false, `org.moqui.media.MediaServices` answers `notAvailable` |
+| `media@workers`, `media@threads`, `media@queue` | `2`, `0`, `32` | The helpers (each a long-running process, one job at a time), the threads a job may use (0: FFmpeg's own count), and the jobs that may wait for a helper (past it a job is refused `busy`) |
+| `media@job-timeout-seconds`, `media@memory-limit-mb`, `media@max-input-mb` | `1800`, `4096`, `4096` | A job's time limit (also its longest wait in the queue; a job with no progress for a minute is stuck), a helper's memory limit (set on itself where the system enforces one, Linux; elsewhere the server reads its resident memory and ends it past the limit), and the most a source may be (every source is copied into `runtime/tmp/media/<job>` first, the one directory the helper may reach). Past a limit, or on a crash, the helper is ended, its job failed, and it starts again |
+| `media@hwaccel`, `media@web-format` | `none`, `webm` | The hardware video the helper may use (`none`, `auto`, or a comma list of `vaapi`, `cuda`, `videotoolbox`), and what `web-video` and `web-audio` are made as: `webm` (VP9 and Opus, MP3 for audio; royalty-free, what the shipped helper makes) or `mp4` (H.264 and AAC, M4A), taken only from a helper built with them |
+| `media@variant-location`, `media@variant-days` | `runtime://tmp/media-variant`, `30` | Where variants and thumbnails are kept (by a hash of the source's location and version and of what was made, so a new version gets a new one) and for how long from when each was made (`expire_MediaVariants_daily`) |
+| `media@variants-at-upload`, `media@stream-sessions` | `false`, `4` | A drive file's `web-video` or `web-audio` variant made at upload, when a browser may not play it, rather than at its first play (asynchronously; plans/Media.md M3), and the streaming sessions at once (M10) |
+| `media/preset[name]` | none | An admin's own preset (plans/Media.md §2.2): `name`, `container`, `video-codec`, `audio-codec`, `options` (`name=value` pairs apart by spaces) and `filter`, FFmpeg's own options set in the conf only, never from a request; a request names it by its name. It is sent in each helper's hello, held to the codecs the helper was built with and to the job's directories |
 | `llm-facade@default-model`, `llm-facade/endpoint[anthropic]@api-key` | `default`, empty | The model of every feature whose `bind` names none (Assist, titles, summaries, classify, AI fields in the default conf), and in the dev conf the Claude API key of its `claude-haiku` model (Claude Haiku 5.5); `moqui_conf__llm_facade__default_model=claude-haiku` with `moqui_conf__llm_facade__endpoint__ANTHROPIC__api_key` in `runtime/.env` puts the dev instance's features on Claude. The startup report's LLM line names the model Assist is on |
 
 The database settings are in [Database and search](#database-and-search), and the cluster settings in
@@ -1543,6 +1565,9 @@ with the binary in it.
   in another, such as `conf/edge/MoquiEdgeConf.xml`); `README.txt`; and all of `runtime/` except `log/`, `tmp/`, `save/` and `install/`.
 - **`--no-data`** leaves out the database, the OpenSearch data, `.env` and `cert/`, for a fresh instance or an upgrade.
   Without it the embedded database goes in as files, so stop the server first.
+- **The seal** (`db/seal.json`) goes in only with the embedded database whose keys it keeps, whatever its method: with
+  no database in the archive (an external one, none made yet, or `--no-data`) it is left out, and the archive's first
+  start makes its own ([sealed start](#sealed-start)): `moqui operator init`, or `moqui load` or `moqui` at a terminal.
 - **Platform**: the binary runs on the OS and CPU it was built for, so build on the server's platform.
 - **By hand**: copy the binary into a runtime directory with a `MoquiConf.xml` in it, or set
   `MOQUI_CONF=conf/MoquiProductionConf.xml`. From a checkout, `./moq run-production` does the same.
@@ -1586,6 +1611,26 @@ server, runs only `status`. Reach it at the console, or through the host's own s
 `moqui operator` reaches `/run/moqui-operator/moqui.sock` (always, when run as root), or `runtime/db/operator.sock` for
 another user when that one is not there, or `--socket PATH`; it reads no conf for it.
 
+**With no server running**, `moqui operator` works on the files of the runtime in the working directory itself: the
+commands that need only `seal.json` (`status`, `init`, `init --from`, `rekey`, `rotate-root`, `export-seal`) run in its
+own process, under the seal file's lock, with the conf merged as a boot merges it; it says so ("No server answers on
+...: working on .../db/seal.json itself"). The others (`unseal`, `seal`, `init --take-shares`, `secret`, `rotate`,
+the listeners) act on a running server and say that they need one. When a server answers, the command goes to it,
+which holds the seal; `--files` asks for the files and is refused then, as it is when a server answers on a socket the
+client does not send to by itself (`seal@socket`, or for root `runtime/db/operator.sock`). A write on the files is
+refused to a user other than the owner of `runtime/db`, so root never leaves a `seal.json` the server cannot read.
+
+**At a terminal**, a `moqui` whose standard input and error are a terminal asks there for what the seal needs instead
+of stopping: `moqui load` and the other commands that boot a runtime ask for the passphrase or the recovery shares,
+offer to make the production seal of a runtime with the `dev` seal (or, for a server, with none) and show its recovery
+shares once; a server waiting sealed asks on its terminal while its socket still takes an operator's `unseal`. A
+service, a detached `moqui serve` and a run with no terminal ask nothing.
+
+**Why it stopped.** A boot that stops at the seal, or a server that waits there, logs the reason with every file it
+read by its full path (`seal.json` and what it holds, never a key; the operator's seal marker; the lock; each conf file
+merged), the instance's purpose and the file or environment name that set it, how this boot opens a seal, and the
+commands that go on from there.
+
 ```sh
 moqui operator status                    # sealed, unsealing or unsealed; the method; the recovery shares
 moqui operator init --method tpm         # make the root key, seal.json and the recovery shares (printed once)
@@ -1593,6 +1638,7 @@ moqui operator unseal                    # a passphrase or one share, echo off; 
 moqui operator unseal --recovery         # one recovery share, which opens any method's seal
 moqui operator seal                      # drop every key from memory now and close the listeners
 moqui operator rekey --method shamir     # wrap the root key under another method, with the recovery shares
+moqui operator rekey --method passphrase # off the dev seal: a new root key and the recovery shares (no server needed)
 moqui operator rotate-root               # a new root key, every wrap rewritten in one rename, with the recovery shares
 moqui operator export-seal FILE          # the recovery bundle: seal.json and the database identity, mode 0600
 moqui operator init --from FILE          # restore a bundle on a clean runtime, then unseal --recovery
@@ -1621,7 +1667,7 @@ over its link (`surface-report`).
 | `shamir` | No: `seal@threshold` of `seal@shares` operators each enter a share | Separation of duties |
 | `kms` | Yes: a cloud KMS key wraps the root key, and unwraps it at each start (below) | A cloud host; the default for an edge node in the cloud |
 | `transit` | Yes: an OpenBao or Vault Transit key wraps it (below) | Where an OpenBao or Vault runs already; a managed instance, whose manager keeps its transit key |
-| `dev` | Yes: the key is in `seal.json` itself, so its recovery bundle carries the root key in the clear | Development and tests only; refused when `instance@purpose` is `production` |
+| `dev` | Yes: the key is in `seal.json` itself, so its recovery bundle carries the root key in the clear | Development and tests only; a production server waits with it for `rekey` off it (below), and other commands refuse it |
 
 **`kms` and `transit`.** No cloud SDK: each is a few HTTPS calls (S11). `seal.json` keeps only the wrapped root key;
 where it is sent and whose credential goes with it are `seal` attributes read from the conf files only (an environment
@@ -1659,6 +1705,18 @@ settings are read from the conf files only: an environment name or `runtime/.env
 error logged. The `tpm` program is never taken
 from `seal.json`, so a restored bundle cannot name a program to run.
 
+**The file's MAC.** Outside the wrapped values, `seal.json` is plain text: its method and the method's settings (a
+passphrase's Argon2 cost among them), its generation, zone, `v2_only` list and keyring generations. Each write the
+server makes sets `mac`, an HMAC-SHA256 of the rest of the file under a key derived from the root key, and each unseal
+checks it once the root key is unwrapped: a file edited by anything but the server is refused ("changed outside the
+keeper"), by the method and by the recovery shares alike; put back the file the server wrote, or restore the recovery
+bundle. A seal written before the MAC gets one at its first unseal: the `dev` seal at its next start; any other seal
+only when its recovery shares open it (`moqui operator unseal --recovery`), since its own method is refused while it
+has none. A recovery bundle carries the MAC. The MAC does not cover a whole `seal.json` put back from before (its own
+MAC is valid, so an older file undoes a `rekey` or lowers the keyring generations), nor a whole file replaced by one
+made under a root key its writer knows; keep `db/` writable by the server's user alone ([Remaining-Work, the
+seal](../plans/Remaining-Work.md#sessions-notifications-and-security)).
+
 **Zones** (`seal@zone`, plans/archive/Sealed-Secrets.md §1, S6): `inner` for BOSS (the system of record), `outer` for PASS or
 an edge node, `all-in-one` (the default) for both in one process. The zone is recorded in `seal.json` at init and fixed
 there, as the method is: a conf that names another later is ignored and logged, and a node moves to another zone only
@@ -1673,16 +1731,33 @@ automatic method (`tpm`, `kms`, `transit`): then it makes its seal and starts, a
 until `moqui operator init --take-shares` reads them once (they are lost if the server stops or is sealed first).
 `moqui load` and other commands that boot a runtime open its seal with no operator: an automatic method, or on a
 production runtime with no seal yet a root key in memory only, never a seal of their own; a `passphrase` or `shamir`
-seal is opened only on the server's socket. A server on a host with no Unix socket (Windows) does not start in
-production without its `seal.json`.
+seal they open only at a terminal, which asks for its passphrase or recovery shares (with no terminal, they stop and
+say why). `moqui operator init` with no server running makes the seal on the files. A server on a host with no Unix
+socket (Windows) does not start in production without its `seal.json`.
 
 **Recovery shares** (3 of 5 by default, `seal@threshold` of `seal@shares`) are made at init for every method but
 `dev`, printed once and never stored on the server: give each to a different holder. They unseal when the TPM or the
-passphrase is lost, and they authorize `rekey` and `rotate-root`. `rekey` keeps the root key and the recovery shares;
+passphrase is lost, and they authorize `rekey` and `rotate-root`; a `passphrase` seal's current passphrase authorizes
+`rekey` too (`moqui operator rekey --method M` asks for it; `--recovery` asks for the shares instead), a wrong one counted
+as at `unseal`. `rekey` keeps the root key and the recovery shares;
 `rotate-root` makes a new root key, writes the new wraps beside the old ones and switches `seal.json` in one rename (a
 crash before it leaves the old root in use), and keeps the recovery shares. Run `rotate-root` first after a process
 compromise. A cluster member unseals on its own with its own `seal.json`; a new member is unsealed the first time
 with a copy of the bundle and the recovery shares, then rekeyed to its own method.
+
+**Off the `dev` seal.** A runtime first started as a dev or test instance has the `dev` seal, whose file holds its root
+key, and no recovery shares. Started as production, the server does not open it: it waits sealed, saying "a dev seal on
+a production instance", and `moqui operator rekey --method passphrase` (or another method, or `init --method M`, which
+over the dev seal is the same rekey) makes its production seal, with nothing to enter but the new method's input: a new
+root key, the bootstrap secrets, the `SecretValue` data key and the keyring's key moved onto it, and the recovery shares
+made and printed once. It needs no server: with none running it works on the files. The data keys themselves predate
+it, as whoever read the dev seal's file could have unwrapped them: `moqui operator rotate field` makes new ones. `moqui
+load` and the other commands refuse such a runtime until then, unless run at a terminal, where they offer to make it.
+An archive of a development runtime (`./moq archive`) carries its `dev` seal only with its embedded database; on a
+production host its first `moqui load` or `moqui` at a terminal then asks for the production seal's passphrase. On a cluster, rekey one member off the dev seal,
+then restore the others from its recovery bundle. The desktop app does this itself when its Developer tools go off, and
+gives a seal its recovery shares opened a new passphrase (its
+[README](../crates/moqui-desktop/README.md#node-modes-and-lifecycle)).
 
 **`rotate-root` on a cluster.** Every member's `seal.json` holds the same root key, each wrapped under its own method,
 so `rotate-root` is refused on a member while the cluster has other live members (it names them), and also when it
@@ -1821,11 +1896,17 @@ none of the database's `SecretValue` rows refuses to read them, with an alert. `
 SecretValue data key, so the bundle exported right after it carries them; export it again once the first member serves,
 for the embedded cluster's password. Copying `.env` between members carries no secret now.
 
-A boot with no seal (`moqui tui`, the desktop app or a tool on a production runtime before `moqui operator init`) holds
-its root key in memory only and keeps nothing: the crypt pass is unset unless the conf files or the environment give
+A boot with no seal (`moqui tui` or a tool on a production runtime before `moqui operator init`) holds its root key in
+memory only and keeps nothing: the crypt pass is unset unless the conf files or the environment give
 one, so the first encrypted field written or read fails with an error naming `moqui operator init`; a session or
 signing key it makes lives in that process only, logged as an error; and `secret put` is refused. `moqui load` refuses
 such a runtime outright, unless the environment gives the crypt pass. Run the server and make the seal first.
+
+The desktop app's node is not opened by an operator: the app runs it as the person's own user, which the operator socket
+gives `status` only. The app opens its seal instead (`moqui_host::parent_seal`): a production node's first start makes a
+passphrase seal with a passphrase the app generates and keeps in the OS wallet, and shows the recovery shares once;
+later starts answer from the wallet, and the person is asked only when it cannot. See the desktop app's
+[README](../crates/moqui-desktop/README.md#node-modes-and-lifecycle).
 
 **Backup and restore.** A database backup is useless without the matching `seal.json`. Write the recovery bundle at
 init and after each `rekey`, `rotate-root` and bootstrap-secret change, and keep it with the offline backups, apart
@@ -1888,8 +1969,10 @@ A deploy marker for the dashboards can be posted from the upgrade script ([Monit
 | PDF | Chromium: `./moq chromium-download` into `runtime/chromium`, or `screen-facade/pdf@chromium-path`. The server starts without it, and PDF is unavailable |
 | OpenSearch | [Search](#search) |
 | Outbound mail | SMTP through a `moqui.basic.email.EmailServer` record; every package has it |
+| Local models on a GPU | The built-in engine's CPU helper, `moqui-ml-helper`, comes beside `moqui` in every package with the engine (archives, `--binary`'s `-ml-helper.gz`, the images, the desktop app). A GPU helper is optional and installed beside it: `moqui-ml-helper-cuda` (NVIDIA, candle's CUDA) or `moqui-ml-helper-vulkan` (AMD and Intel, Burn's Vulkan, with `ml@engine` `burn`), built with `./moq build --ml-helper cuda` or `vulkan` where the GPU and its toolkit are ([Build-Test, The ML helpers](Build-Test.md#the-ml-helpers)); what each needs installed to run is in [Built-in models, The helper process](ai/Built-In-Models.md#the-helper-process). `ml@helper` `auto` takes one whose GPU works, else the CPU helper |
 | Inbound mail | IMAP polling, or the SMTP listener behind a gateway ([Mail-Inbound](interfaces/Mail-Inbound.md)); Maximal and Enterprise |
-| A radio running Meshtastic | `mr-gpl-helper`, a separate program under the GPL-3.0 that the server starts as a process (nothing of it is linked or bundled): on the machine whose node holds the radio. A server built with `./moq build` has it beside `moqui` already ([Build-Test, The GPL helper](Build-Test.md#the-gpl-helper)); a server from a package or an archive, which never carries it, gets it with `cargo install --git https://github.com/moqui/mr-gpl-helper` (onto the `PATH`), or by copying an `mr-gpl-helper` binary beside `moqui`. The server looks beside its own executable first, then on the `PATH`; `chat/mesh@helper-command` names another path. Without it the radio's row says it needs mr-gpl-helper installed, and the other radios go on ([Chat-Mesh](interfaces/Chat-Mesh.md#a-radio-running-meshtastic)). Meshtastic® is a registered trademark of Meshtastic LLC. Meshtastic software components are released under various licenses, see GitHub for details. No warranty is provided - use at your own risk |
+| A radio running Meshtastic | `mr-gpl-helper`, a separate program under the GPL-3.0 that the server starts as a process (nothing of it is linked; a package carries it only when built with the opt-in `--with-gpl-helper`, with its source offer): on the machine whose node holds the radio. A server built with `./moq build` has it beside `moqui` already ([Build-Test, The GPL helper](Build-Test.md#the-gpl-helper)); a server from a package or an archive, which carries it only when built with `--with-gpl-helper`, gets it with `cargo install --git https://github.com/moqui/mr-gpl-helper` (onto the `PATH`), or by copying an `mr-gpl-helper` binary beside `moqui`. The server looks beside its own executable first, then on the `PATH`; `chat/mesh@helper-command` names another path. Without it the radio's row says it needs mr-gpl-helper installed, and the other radios go on ([Chat-Mesh](interfaces/Chat-Mesh.md#a-radio-running-meshtastic)). Meshtastic® is a registered trademark of Meshtastic LLC. Meshtastic software components are released under various licenses, see GitHub for details. No warranty is provided - use at your own risk |
+| Media processing (video and audio previews, posters, playback variants) | `mr-gpl-helper media`, the same separate GPL-3.0 program with its `media` subcommand, which links FFmpeg (LGPL-3.0 as shipped; nothing of it is linked into moqui): in Maximal and Enterprise (the `media` build feature; not Lite). `./moq build` builds its FFmpeg and the helper with media beside `moqui` ([Build-Test, The GPL helper](Build-Test.md#the-gpl-helper)); an archive or the desktop app carries it only when built with `--with-gpl-helper`, else install it as for the mesh, built with `--features media` against `scripts/build-ffmpeg.sh`'s FFmpeg. Found by `media@helper-command` as the mesh's is. Without it the media services answer `notAvailable` and everything else works; with `media@enabled` on, the readiness check under Needs attention says so, and System › Monitor › Media shows what the helper said (its versions, codecs and hardware, jobs and failures) ([Media-Helper](interfaces/Media-Helper.md#the-servers-side)) |
 | SSH | On by default, on every address at `ssh-server@port` (2222) with `ssh-server@access` `open` ([TUI](ui/TUI.md), [Sync](interfaces/Sync.md), [Git-Hosting](interfaces/Git-Hosting.md)); `moqui_conf__ssh_server__enabled=false` turns it off, `moqui_conf__ssh_server__host=127.0.0.1` keeps it on the machine |
 | Plain HTTP | Off by default: `moqui_conf__webapp_list__webapp__WEBROOT__http_listen_enabled=true` (on `http-listen-port`, 8080) behind a proxy or load balancer that speaks plain HTTP to the server, with `webapp-list/webapp[webroot]@trusted-proxies` naming it ([behind a proxy](#behind-a-proxy-or-load-balancer)) |
 | The dedicated gRPC port | Off by default: the OTLP receiver and the PASS authority answer gRPC over HTTP/2 on the HTTPS port; `moqui_conf__webapp_list__webapp__WEBROOT__grpc_listen_enabled=true` opens 4317 too |

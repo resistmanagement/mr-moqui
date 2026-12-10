@@ -20,8 +20,10 @@ maximal = ["moqui-host/maximal"]
 inbound-smtp = ["moqui-host/inbound-smtp"]
 # Calls (crates/moqui-rtc), in Enterprise, Maximal and Debug.
 rtc = ["moqui-host/rtc"]
-# Local speech to text (not built yet; off in every package).
-speech-local = ["moqui-host/speech-local"]
+# The built-in machine learning engine, in Enterprise, Maximal and Debug: run in the helper process moqui-ml-helper
+# (crates/moqui-ml-helper, plans/ML-Helper.md H1), so this binary links no candle or Burn; the GPU builds are the
+# helper's (its cuda and burn-vulkan features, docs/Build-Test.md).
+ml = ["moqui-host/ml"]
 # The Assist presenter (plans/archive/Assist-Presenter.md), in Enterprise and Maximal.
 presenter = ["moqui-host/presenter"]
 # Phone calls (crates/moqui-sip), in Enterprise, Maximal and Debug.

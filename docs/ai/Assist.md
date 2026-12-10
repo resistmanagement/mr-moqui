@@ -154,6 +154,33 @@ read-only: a deny is never turned off.
 - **What the agent is told.** The drawer prompt says the user can turn things off and that what is off is off; the
   `discover` tool marks a result `off` and names the item; refusals name it.
 
+## The assistant's name
+
+A user may give Assist a name of their own ("Pip"): the user preference `ASSIST_NAME` (a `UserPreferenceKey`
+enumeration, so the UserAccount screens offer it). The demo user `john.doe` calls his Pip. The code is
+`crates/moqui-llm/src/name.rs`.
+
+- **What a name is** (`name::clean`): one to three words, at most 32 characters, of letters (any script, with their
+  marks), apostrophes, hyphens and periods, starting with a letter, and not only a word said before a name ("hey",
+  "ok"). Spaces are collapsed. A stored value that is not a name (set by hand) is logged and not used.
+- **Where it applies.** The system agent `assist` on the user's own surfaces: the drawer and the terminal show it
+  (bootstrap's `agents[].name` for `assist`), and the prompt of their drawer and terminal runs calls the agent by it
+  (`${agentName}` in `prompt/core.md`, `name::assistant_name`). Other agents keep the names their admins gave them,
+  and their prompts say "Assist" as before. Chat keeps "Assist": there the agent is one chat user (`_AGENT_ASSIST_`)
+  that every member of a room sees, and the node room's commands are answered by Node. The Markdown export names the
+  agent's turns by it.
+- **When.** The drawer and the terminal show a new name at once. The model is told it from the next conversation: a
+  conversation's prompt prefix is frozen when it starts.
+- **Setting it.** Settings › General in the drawer (a text field) and in the terminal (the Name row, Enter), over
+  `POST settings` with `kind` `name` ([below](#get-settings-post-settings)); empty goes back to "Assist".
+- **The wake word.** The name is what voice listens for: in a call ([Assist in calls](#assist-in-calls),
+  plans/archive/Machine-Learning.md §2.8) and in local continuous listening (§2.10). `name::addressed(heard, name)` answers the request after the name when
+  heard text begins with it (after up to two words like "hey"), and `Some("")` for the name alone. It takes speech to
+  text's ways with a name: any case and punctuation, accents, the words joined by any space, hyphen or period, a
+  doubled last letter ("Pipp"), and one letter off in a word of five or more letters. A word that only begins with the
+  name ("Pipeline", "Pip's") and the name later in a sentence do not wake. Once a user has a name only it wakes their
+  assistant ("Assist, …" does not); with none, "Assist" does (`name::wake_name`).
+
 ## The calls
 
 ### `GET bootstrap`
@@ -188,7 +215,8 @@ What the drawer needs before anything else.
   `dialects` are the canvas dialects the drawer offers it (built on this server, with the drawer's `ui.write:<name>`
   capability, and named by the agent's `canvasDialects`, empty being `openui` only): `openui`, and `vue-sfc` for an
   agent that names it. `features.canvas` says whether any agent has one; `features.canvasExternal` is the user's
-  preference `ASSIST_CANVAS_EXTERNAL` (a Vue SFC canvas may open other sites and show their images).
+  preference `ASSIST_CANVAS_EXTERNAL` (a Vue SFC canvas may open other sites and show their images). The `name` of
+  `assist` is the user's own name for it when they have one ([The assistant's name](#the-assistants-name)).
 - `features.screenFollow` is false on a server without the screen sessions (no follow events will come);
   `features.preview` says whether approvals can be previewed (the sim overlay); `admin` and `audit` are the user's
   `AgentAdmin` and `AgentAudit`, for the admin `/` commands.
@@ -353,7 +381,8 @@ The history's own calls (plans/archive/LLM-A2A-Assist2.md AS24), on the user's o
   `{"conversationId", "recordEntityName", "recordId"}`.
 - **`exportConversation`**: `conversationId`. The transcript as Markdown: the title, each message's text (the
   user's turns and the agent's answers; no reasoning, tool calls or tool results), and each run's approvals after its
-  last message (the target, the decision, who and when, the feedback; never the arguments).
+  last message (the target, the decision, who and when, the feedback; never the arguments). The agent's turns are
+  headed by its name as the user knows it ([The assistant's name](#the-assistants-name)).
   `{"conversationId", "fileName", "markdown"}`.
 
 Archived or not, a conversation is deleted with its runs, messages and files 365 days after its last message
@@ -478,8 +507,11 @@ Suggested prompts for the page: `path` (the page path), `entityName`, `recordId`
 drawer's header shows on every app page for an agent the user has (the dev-aide's "Customize this screen" opens Dev
 Assist on the page). The prompts are the admin's `AgentSuggestedPrompt` rows
 for the agent or any agent whose `screenPathPattern` (a regular expression over the whole `/apps/…` path) and
-`entityName` fit, then the registered providers' (`source` is the provider's name). With `send` the chip sends at once,
-else it fills the composer. Components register a provider in Rust:
+`entityName` fit, then the apps' `assist-prompt` shell providers for the page, then the registered providers' (`source`
+is the provider's name), then the procedure skills whose `screens` hold the page (`source` `skill`, the text `@name `),
+the most specific first: by the longest of its screens that holds the page, then by name, so a skill of the page's own
+screens comes before a recipe of every app page (`/apps`) at the cut. With `send` the chip sends at once, else it fills
+the composer. Components register a provider in Rust:
 
 ```rust
 #[derive(Default)]
@@ -512,7 +544,8 @@ user may not use on that surface is 404.
 
 ```json
 {"agentId": "assist", "surface": "drawer", "surfaces": ["drawer", "tui"],
- "general": {"memory": {"preference": true}, "canvasExternal": false, "surfaces": ["drawer", "tui"]},
+ "general": {"memory": {"preference": true}, "canvasExternal": false, "name": {"value": "Pip", "default": "Assist"},
+             "surfaces": ["drawer", "tui"]},
  "off": {"tools": 1, "permissions": 0, "authorizations": 2},
  "tools": [{"name": "run_tool", "kind": "builtin|service|remote|other", "classification": "READ", "description": "…",
             "on": true}],
@@ -528,7 +561,9 @@ An item turned off that the user no longer holds stays listed with `on: false` a
 on. `POST`: `kind` (`tool`, `permission` or `authz`), `id` or `ids` (a list or its JSON text, at most 500), `on`, and
 `agentId`/`surface` as for `GET`; it answers the lists again. Turning off something the user does not hold, `AgentUse`
 or a deny-only group is 400; turning on deletes the caller's own row. The General tab's memory gate and "Other sites"
-use the `memory` call and the `ASSIST_CANVAS_EXTERNAL` preference.
+use the `memory` call and the `ASSIST_CANVAS_EXTERNAL` preference. `general.name` is the user's name for Assist (`value`,
+null when none) and the name without one (`default`); `POST` with `kind` `name` and `value` sets it (400 `invalid`
+with the reason when it is not a name, [The assistant's name](#the-assistants-name)), and an empty `value` clears it.
 
 ### `GET mentions`
 
@@ -595,7 +630,8 @@ the caller's own rows only; anything of another user's is 404.
   `nosniff`).
 - **`POST transcribe`**: a multipart form with `audio` (an `audio/*` type, at most `limits.maxAudioBytes`) and
   `language` (optional, `en`). The model bound to the `transcribe` feature on an OpenAI-compatible endpoint answers
-  (`<endpoint url>/v1/audio/transcriptions`, the model's name, `response_format=json`): `{"text"}`, which the drawer
+  (`<endpoint url>/v1/audio/transcriptions`, the model's name, `response_format=json`), or one on the built-in engine's
+  `local` endpoint (WAV or Ogg Opus audio): `{"text"}`, which the drawer
   puts in the composer to edit and never sends by itself. It is a model call as any other: the user's `api` quota is
   checked first (429 `quota`), it counts one hit of the AT_LLM tarpit (`assist:transcribe`, the seed's
   `AssistModelCalls` group: 60 a minute; 429 `tarpit`), the endpoint's address passes the private-network check, and
@@ -987,10 +1023,10 @@ follows there. They are acceptance tests of the framework, run by `./moq accept-
   kept for …". A completed run's done line has Save as skill
   (`features.saveSkill`), which opens the skill editor on the draft.
 - **Settings** (`m-assist-settings`, "Settings…" in the header menu): a large dialog, full screen on a phone, with the
-  tabs General (Follow, Remember, Other sites), Tools, Permissions and Authorizations. Each list has a filter, its counts
+  tabs General (the assistant's name, Follow, Remember, Other sites), Tools, Permissions and Authorizations. Each list has a filter, its counts
   and Turn all on / Turn all off for the rows shown; a row's toggle saves at once (an error puts it back), a locked row
   shows why, a deny row is read only, and an authorization opens to its artifacts. The note above the tabs says where
-  the settings apply. The terminal's F10 menu has the same lists (Settings: filter, Space to toggle).
+  the settings apply. The terminal's F10 menu has the same lists (Settings: filter, Space to toggle, Enter on the Name row).
 - **Panes**: Memory (the memories with add, edit and forget, "Assist may remember what I ask" with "only for this
   conversation", and the user's lessons with their status and Delete for a proposed one) and My skills (open and edit,
   retire, share for review), from the header menu, which also toggles the permanent memory gate.
@@ -1020,7 +1056,7 @@ follows there. They are acceptance tests of the framework, run by `./moq accept-
   on a rich-text field `[data-assist-text-actions]`, `[data-assist-text-action=rewrite|shorten|translate|grammar]`,
   `[data-assist-text-proposal][data-state]`, `[data-assist-text-apply=replace|insert|discard]`; Settings
   `#m-assist-settings-item`, `#m-assist-settings` (`-close`, `-note`, `-error`, `-tabs`,
-  `-tab-general|tools|permissions|authorizations`, `-general`, `-memory`, `-canvas-external`, `-surfaces`, `-filter`,
+  `-tab-general|tools|permissions|authorizations`, `-general`, `-name`, `-memory`, `-canvas-external`, `-surfaces`, `-filter`,
   `-count`, `-all-on`, `-all-off`, `-list`), rows `[data-assist-setting=<id>][data-on][data-locked][data-deny]`, action
   `settings-members` and `[data-assist-setting-members]`. These run in
   `test/client/WebrootAssist.spec.js` (`moqui test-client webroot --offline`).
@@ -1031,7 +1067,10 @@ work on its text.
 **Labels.** The drawer's labels (`moqui.assist.labels`) are English in the script and localized once when Assist starts,
 through the page's l10n catalog (`moqui.l10n.localize`, [Qvt-Client](../ui/Qvt-Client.md)), as the chat card's are; the
 English stays in `moqui.assist.labelsEn`. mr-l10n carries their es and zh rows (`EsWebrootDelta.xml`,
-`ZhWebrootDelta.xml`); a label's `{placeholders}` are kept in its translation.
+`ZhWebrootDelta.xml`); a label's `{placeholders}` are kept in its translation. A label where the agent acts ("Ask
+{name}", "{name} filled") has `{name}`, filled with the agent's name as the user knows it (`moqui.assist.agentName()`:
+the picked agent's from the bootstrap, for `assist` the user's own name); a label of the feature ("Assist settings",
+the button) keeps "Assist".
 
 ## The canvas
 
@@ -1343,7 +1382,9 @@ On a dev instance with the dev-aide component loaded ([Dev-AIDE](../tools/Dev-AI
 AIDE permission (`DEV_AIDE_VIEW`, `DEV_AIDE_EXTEND`, `DEV_AIDE`) gets the `dev.aide` capability in a run of an agent
 whose tool policy pins a dev tool (the seeded `dev` agent, Dev Assist), and the drawer the `screen-xml` dialect
 (`ui.write:screen-xml`, `Dialect::dev_only`). The dev tools are the dev-aide crate's: `artifact`, `source` and `check`
-(READ, also listed over MCP), `propose_edit` (WRITE), `try_service` (the sim; a real run is an approval), `vcs` (lazy)
+(READ, also listed over MCP; `artifact`'s `refs` takes a `refType`, one reference type or a prefix such as `hemp-`,
+and its `trace` action follows an artifact's HEMP links to the designs and activities it was built for or to the code
+built for a design, from an exact id only), `propose_edit` (WRITE), `try_service` (the sim; a real run is an approval), `vcs` (lazy)
 and `hosting` (lazy; a connected group server's merge requests, threads, checks, job logs and issues, the server's text
 as untrusted data; a merge request, comment or reply is an EXTERNAL approval; never an approve, merge, re-run, resolve
 or signature; [Dev-AIDE](../tools/Dev-AIDE.md#group-servers)) and `terminal` (lazy, also over MCP; the user's command lines and
@@ -1658,6 +1699,87 @@ the requests of the call's hosts. Turned on by `calls/presenter@enabled` ([Run-D
 - **After the first release** ([Future-Plans](../../plans/Future-Plans.md#assist-presenter)): a host's takeover, external
   sites with submit cards, screenshots and image input, voice, unattended runs, the desktop app's browser, tab audio,
   placement on the call's media node, sharp capture and a warm pool.
+
+### Assist in calls
+
+A voice in a call that answers the people directing it (plans/archive/Machine-Learning.md §2.8, D39; it takes over
+Assist-Presenter's voice, AP7). The code: `crates/moqui-llm/src/call_assist.rs` (`hear#CallAssist`, the directors, the
+run and its voice), `CallCaptions.js` (turning it on, the directors' switch), and on the media node
+`crates/moqui-host/src/rtc/captions.rs` (what each leg said) and `rtc/agent.rs` (the agent leg's captions). Tests:
+`call_assist_tests.rs` (the "Yes?" turn and its window across nodes too), `rtc/captions_tests.rs`, `rtc/agent_tests.rs`,
+`framework/test/CallCaptions.spec.js` (a phone's Assist prompt too), and the
+acceptance test `rtc::agent::tests::acceptance_assist_in_a_call` (the real speech models).
+
+- **Turning it on.** A host presses the Assist button in the call (`start#CallAssist`): the captions come on (their
+  provider hears what people say), Assist's chat user joins the call's room as an agent member and the call as a voice
+  agent leg ([Call-Agent, Assist in calls](../interfaces/Call-Agent.md#assist-in-calls)), and every leg is told that
+  Assist is listening, even when captions were on already: a browser in the captions' notice from the media node, a
+  phone by Assist's own prompt (three rising tones, then `calls/assist@prompt-audio`, else `calls/assist@prompt-text`
+  spoken by the prompts from text; by default "Assist is listening: the hosts, and the members they choose, can ask it by name"), after
+  the captions' prompt when the captions came on with it. A phone that answers while Assist listens hears both. The
+  default text is the browser notice's own words, localized in the server's default locale (a phone has no locale).
+  Each time Assist comes on the legs are told again, even within one run of the captions: each notice is logged as a
+  `CallCaptionsNotice` with `assist` Y, the start it told of (`assistStartedDate`) and the prompts a phone heard (`phonePrompts`;
+  [Call recording, The notice and consent](../interfaces/Call-Recording.md#the-notice-and-consent)). Refused for a member (`notAllowed`), in an end-to-end encrypted call
+  (`encrypted`), with no chat room Assist can join (`noRoom`: none, or a direct room, whose members are fixed), no voice (`calls/agent@url`, `noVoice`) or no Assist agent (`noAssist`).
+  A host turns it off (`stop#CallAssist`; a member is refused); turning the captions off turns it off too, and so does
+  its leg leaving the call however it does (its worker gone, busy or over quota, a host removing it, the call's end:
+  `note#AssistLeft`), which everyone's view is told. Turning it off takes Assist's chat user out of the room again
+  when turning it on added it (`CallCaptions.assistAddedMember`). Turned on again with its leg gone, it joins again.
+- **Directors.** With a live presenter in the call, the presenter's: the hosts and the directors a host named. Without
+  one, the hosts, and each member a host switches on in the people list (the voice icon, `set#CallAssistDirector`,
+  `CallParticipant.assistDirector`). A guest never directs, nor anyone not signed in, nor an agent: Assist's own
+  participant is never a director (`directs` leaves out an agent's chat user and a participant with an agent leg, and
+  `set#CallAssistDirector` refuses it).
+- **Hearing.** The captions cut each speaker's audio, so a request is attributed to its leg. A leg's captions are
+  joined until one ends at a pause (a chunk cut at five seconds mid-sentence goes on), and `hear#CallAssist` takes what
+  it said: a request when its person directs and it begins with the name of their own assistant ([The assistant's
+  name](#the-assistants-name): their name, else "Assist"; with several directors each one's assistant answers to its own
+  name). The name alone is answered "Yes?" (in its turn, see Speaking), and that leg's next words within ten seconds
+  are the request. Anything else
+  is ignored, and so is a leg not in the call now (not answered) or an agent's leg. What a leg said ends at its pause
+  even when the chunk before it was cut at five seconds and nothing followed (the captions carry that end with no text),
+  and by time a little after the pause when an end is lost; a chunk the provider failed on lets what the leg said go.
+  The media node hands what legs said to `hear#CallAssist` one at a time, in order, so the name alone is remembered
+  before the words after it are heard.
+- **One node hears a call.** The "Yes?" turns and the speaking order (below) are in the memory of the node that runs
+  `hear#CallAssist`, so a call's hearing stays on one node. On a media node that is a member of the cluster it runs
+  there. An edge node's link delegates it to a member of the local cluster, picked by the call; that member changes
+  only when the members do. The member that hears the call is kept on its captions (`CallCaptions.assistNodeId`): the
+  first hearing takes it, and another member given what a leg said sends it there (the cluster's `call-assist` topic)
+  and answers `forwarded`. The first member hears it next in the order it came. When that member is not live, the one
+  given the words takes the call over. Two that take it at once leave the last one written, and the other sends on
+  from its next hearing. Assist going off clears it. A send that fails is heard where it arrived (logged). This was
+  chosen over moving the order into the agent leg's worker: the worker would then have to know each run's turns, and
+  would need a timeout for a node that died mid-answer.
+- **The window** after the name alone is a `CallAssistNamed` row (the call, the leg, when its window ends), so a member
+  that takes the call over still has it. Its end is written and read by the database's clock (`cluster::db_now`), so a
+  node whose clock is off reads it as the node that wrote it. The next words take the row (only the hearing whose
+  delete removed it has the request). One past its time counts for nothing and goes with the call's next name alone.
+  Assist going off takes the call's rows, a leg leaving its own, and the hourly `expire#Recordings` any left an hour
+  past their end. A window that cannot be read or deleted is logged and counts as none.
+- **The run** is the director's own Assist, as a chat mention is: the agent `assist` as the director, on the chat
+  surface, in their conversation in the call's room. So it has their permissions, their quota and the Constitution,
+  needs `AgentUse` (else a line in the chat says so). Its context says it is answering aloud in a call, in a few plain
+  sentences. A write that needs an approval, or a question, is a card in the call's chat on the director's screen
+  ([Chat agent members](#chat-agent-members)), never asked by voice; Assist says only that it put it on their screen.
+- **Who hears the answer** (the policy). Everyone in the call: guests, phone parties and people who joined by a link
+  too. The director chose to ask in front of them, as if they read the answer out themselves, and the captions' notice
+  has told every leg that Assist listens; there is no refusal for a call with people beyond the room's members. The
+  chat post is a different audience: in a room with members from outside the organization (as chat's refusal there)
+  the answer is said but not posted, and the run's conversation is the director's own, not tied to the room, so its
+  answer, approvals and questions are in their Assist drawer.
+- **Speaking.** The run's text is said on the agent leg a sentence or two at a time as the model writes it, Markdown's
+  marks taken off; the answer is also posted in the call's chat. One run speaks on the leg at a time: a second
+  director's answer waits until the first is said, or until the first waits on its director (an approval, a question),
+  and then goes first. "Yes?" to the name alone takes its turn the same way and never comes between an answer's
+  sentences: it is said next when no answer is in the middle of being said (before a run that has not begun, or while
+  a run waits on its director), and skipped while one is (the window opens all the same; the one who said the name
+  hears the answer go on, and their next words are their request, answered after it). The agent leg's worker hears
+  only for barge-in
+  (`hear` `barge`), so the captions alone run speech to text, and Assist's own words are never transcribed: each say is
+  its leg's caption, when it plays. Its speech counts against the host who turned Assist on.
+- **Not yet.** The terminal's call screen has no Assist button (it has the captions and the Transcript menu).
 
 ## Admin screens
 

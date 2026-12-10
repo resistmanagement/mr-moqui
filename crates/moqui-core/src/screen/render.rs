@@ -96,6 +96,8 @@ pub struct ScreenRender {
     /// served request is: a screen test's does, so a service reads the `login_key` header a client sends.
     as_request: bool,
     options: RenderOptions,
+    /// Answer 404 for a path whose target is a transition: a render that may only show a screen (a home widget's check).
+    screens_only: bool,
 }
 
 /// A render that needs no socket. Set the root screen and path, then call [`ScreenRender::render`].
@@ -114,6 +116,7 @@ pub fn make_render(factory: &Arc<ExecutionContextFactory>) -> ScreenRender {
         tarpit: true,
         as_request: false,
         options: RenderOptions::default(),
+        screens_only: false,
     }
 }
 
@@ -222,6 +225,13 @@ impl ScreenRender {
         self
     }
 
+    /// Refuse (404, nothing run) a path whose target is a transition: the render may only show a screen.
+    #[must_use]
+    pub fn screens_only(mut self, only: bool) -> Self {
+        self.screens_only = only;
+        self
+    }
+
     /// The origin, gate and fence at once, as the in-process transport passes them on.
     #[must_use]
     pub fn options(mut self, options: RenderOptions) -> Self {
@@ -298,6 +308,7 @@ impl ScreenRender {
             new_session: false,
             started: Instant::now(),
             options: &self.options,
+            screens_only: self.screens_only,
         };
         // A gate means an agent's render: what the gate does not let through (the screens, read-only transitions, the
         // path of a held one) runs fenced too, and an approved transition is lifted out of it.
@@ -351,6 +362,8 @@ pub(crate) struct Job<'a> {
     pub started: Instant,
     /// The origin, the transition gate and the fence: in-process options an HTTP request cannot set.
     pub options: &'a RenderOptions,
+    /// A path whose target is a transition is refused (404) and runs nothing.
+    pub screens_only: bool,
 }
 
 /// A map of this render's own keys, hashed fast (nothing outside the process chooses them).
@@ -987,6 +1000,10 @@ fn run_job_now(factory: &Arc<ExecutionContextFactory>, job: &Job<'_>) -> Result<
     }
 
     if info.target_transition_name.is_some() {
+        if job.screens_only {
+            web::send_json_error(404, "A screen was asked for, and this path is a transition");
+            return Ok(());
+        }
         return run_transition(factory, job, info);
     }
 
@@ -2239,9 +2256,16 @@ fn run_transition_steps(
     // Screens above the transition are only on the stack, so they inherit but are not decided; a screen limited to a
     // user group the user is not in refuses its transitions as it refuses its render.
     path_items_available(info, info.path_defs.len())?;
+    // The implicit `actions` transition answers the screen's own data, as Java's `ActionsTransitionItem.run`, which
+    // pushes no frame of its own: it is the screen's to view, decided on the screen as its `.qvt` render decides it,
+    // and its own frame below is only recorded and counted (BOSS ADM-UI-001). A screen granted without inheritance
+    // answers its actions to whoever may view it.
+    let screen_decides = transition.implicit == super::Implicit::Actions;
+    let last = info.path_defs.len().saturating_sub(1);
     let mut frames = Frames::default();
     for (index, def) in info.path_defs.iter().enumerate() {
-        frames.push_screen(def, false)?;
+        let decided = screen_decides && index == last && def.authentication == Authentication::Required;
+        frames.push_screen(def, decided)?;
         frames.apply_anonymous(def)?;
         state.screen_path_index.set(index);
         if let Some(actions) = &def.always_actions {
@@ -2272,7 +2296,7 @@ fn run_transition_steps(
         "AT_XML_SCREEN_TRANS",
         &format!("{}/{}", screen.location, transition.name),
         &transition_authz_action(transition),
-        Authz::required_if(screen.authentication == Authentication::Required),
+        Authz::required_if(!screen_decides && screen.authentication == Authentication::Required),
         Tarpit::Count,
     )?;
     frames.hit_detail(Some(&state.content_type), true);
@@ -2357,6 +2381,10 @@ fn run_transition_steps(
             return Ok(Step::Sent);
         }
         super::Implicit::ScanResolve => {
+            // an error of the path's always-actions (a record-scope guard) refuses the read, as the render shows it
+            if send_refusal_if_errors() {
+                return Ok(Step::Sent);
+            }
             super::scan::resolve(&state.facade, &state.factory, &screen, job.parameters)?;
             return Ok(Step::Sent);
         }
@@ -2512,9 +2540,24 @@ fn run_transition_actions(actions: &Actions) -> Result<(), Error> {
     actions.run()
 }
 
+/// Answer the errors the request's actions left, with their status (400 for a refusal) and none of the screen's data,
+/// when there are any: an error of the path's always-actions (a record-scope guard's `<return error="true">`), its
+/// pre-actions or the screen's own actions. The render writes the errors in place of the widgets then
+/// (`render_section_of`); the endpoints that read a screen's data without its render (the `actions` transition's
+/// package, form rows and tree nodes, `scanResolve`) refuse with this (plans/MR-Upgrade-Framework.md, Always-actions
+/// errors). True when it answered.
+pub(super) fn send_refusal_if_errors() -> bool {
+    if !screen_has_error() {
+        return false;
+    }
+    let errors = ExecutionContext::with_current(|ec| ec.message().errors_text().join("\n")).unwrap_or_default();
+    web::send_json_error(web::error_status(), &errors);
+    true
+}
+
 /// Java's `messageFacade.hasError()` on the screen path: the error list or a validation error.
 /// `service::util::has_error` and the script's `ec.message.hasError` stay the error list only.
-fn screen_has_error() -> bool {
+pub(super) fn screen_has_error() -> bool {
     ExecutionContext::with_current(|ctx| {
         let messages = ctx.message();
         !messages.errors().is_empty() || !messages.validation_errors().is_empty()

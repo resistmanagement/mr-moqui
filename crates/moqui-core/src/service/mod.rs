@@ -33,6 +33,8 @@ pub mod chat_expiry;
 mod chat_keys;
 mod chat_link;
 pub mod chat_push;
+mod chat_rendition;
+pub use chat_rendition::{daily_bytes_left as chat_daily_bytes_left, wants_media as chat_wants_media};
 pub mod chat_schedule;
 #[cfg(test)]
 mod chat_tests;
@@ -89,7 +91,7 @@ pub(crate) mod semaphore;
 pub mod shell;
 mod sign_in_policy;
 mod sip_credential;
-mod speech;
+pub mod speech;
 #[cfg(feature = "xlsx")]
 pub mod spreadsheet;
 #[cfg(not(feature = "xlsx"))]

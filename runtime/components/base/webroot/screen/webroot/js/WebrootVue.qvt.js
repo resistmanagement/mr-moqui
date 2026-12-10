@@ -166,6 +166,24 @@
     // screen under the screens' base path ("/apps/..."), or null. An m-link maps its path so (getLinkPath); a plain anchor
     // followed as it is left the shell for the classic render (issue #200). Not an anchor with a target or download, one to
     // another origin, or a path outside the base.
+    // The render modes that are documents, not the shell's pages (a print view, an export, a report): the browser opens a
+    // URL with one, or with a saveFilename, at the screens' own path ("/apps/..."), never through the shell, which renders
+    // only its own page (/qapps answers such a GET with a redirect to /apps).
+    qvt.documentModes = ["html-print", "xsl-fo", "csv", "xlsx", "text", "xml"];
+    qvt.isDocumentUrl = (url) => !!url && (url.searchParams.has("saveFilename") || qvt.documentModes.includes(url.searchParams.get("renderMode")));
+    // Whether a link's target opens another window or tab: one that is set and is not _self.
+    qvt.opensWindow = (target) => !!target && target !== "_self";
+    // The address a screen link with such a target opens: the screens' own path for a document, else the shell's address
+    // (vm.getLinkPath), so the new tab opens the screen in the shell.
+    qvt.windowHref = (href, vm, location) => {
+        let url = null;
+        try { url = new URL(href, location.href); } catch (err) { url = null; }
+        if (url && url.origin === location.origin && qvt.isDocumentUrl(url)) {
+            const appRoot = (vm && vm.appRootPath) || "";
+            return appRoot && href.indexOf(appRoot) !== 0 ? appRoot + href : href;
+        }
+        return vm && typeof vm.getLinkPath === "function" ? vm.getLinkPath(href) : href;
+    };
     qvt.screenAnchorPath = (anchor, vm, location) => {
         if (!anchor || !vm || !vm.basePath || typeof vm.getLinkPath !== "function" || !location) return null;
         const target = anchor.getAttribute("target");
@@ -174,8 +192,7 @@
         if (!raw || raw.charAt(0) === "#") return null;
         let url;
         try { url = new URL(raw, location.href); } catch (err) { return null; }
-        if (url.origin !== location.origin || url.searchParams.has("saveFilename") ||
-                ["csv", "xlsx", "text", "xsl-fo"].includes(url.searchParams.get("renderMode"))) return null;
+        if (url.origin !== location.origin || qvt.isDocumentUrl(url)) return null;
         const base = (vm.appRootPath || "") + vm.basePath;
         if (url.pathname !== base && url.pathname.indexOf(base + "/") !== 0) return null;
         return vm.getLinkPath(url.pathname + url.search + url.hash);
@@ -191,6 +208,28 @@
         event.preventDefault();
         if (event.ctrlKey || event.metaKey) root.open(path, "_blank");
         else vm.setUrl(path);
+    };
+
+    // The keyboard of a button-menu (its menu has the content class m-button-menu): its rows are plain, so each action is
+    // one entry, its own button or link (ACC-UI-041). ArrowDown and ArrowUp move the focus between those, wrapping, Home and
+    // End to the first and the last; Enter and Space are the control's own (a dialog's button opens its dialog).
+    qvt.buttonMenuControls = (menu) => Array.from(menu.querySelectorAll(".q-item"))
+        .map((item) => item.querySelector('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), [tabindex="0"]'))
+        .filter((control) => control && !control.closest("[aria-disabled='true']"));
+    qvt.onButtonMenuKeydown = (event) => {
+        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+        const menu = event.target && event.target.closest ? event.target.closest(".q-menu.m-button-menu") : null;
+        if (!menu) return;
+        const controls = qvt.buttonMenuControls(menu);
+        if (!controls.length) return;
+        event.preventDefault();
+        const at = controls.findIndex((control) => control === event.target || control.contains(event.target));
+        let next;
+        if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = controls.length - 1;
+        else if (at < 0) next = event.key === "ArrowDown" ? 0 : controls.length - 1;
+        else next = (at + (event.key === "ArrowDown" ? 1 : controls.length - 1)) % controls.length;
+        controls[next].focus();
     };
 
     /* ========== back layers ========== */
@@ -317,10 +356,15 @@
     // comfortable, empty or anything else is the default.
     // A screen's density (the density attribute, in the menu data of the path) wins over the preference: on a handheld screen the
     // body has m-density-handheld and never m-density-compact; leaving it puts the preference back.
+    // moqui.densityState.compact is the same, for a component that draws otherwise under compact (m-display and m-field: a field that only
+    // shows a value is label and value text, plans/MR-Upgrade-Framework.md F1).
+    moqui.densityState = root.Vue && root.Vue.reactive ? root.Vue.reactive({ compact: false }) : { compact: false };
     moqui.applyDensity = (value) => {
         moqui.densityPreference = value || "";
+        const compact = value === "compact" && moqui.currentScreenDensity !== "handheld";
         const body = root.document && root.document.body;
-        if (body && body.classList) body.classList.toggle("m-density-compact", value === "compact" && moqui.currentScreenDensity !== "handheld");
+        if (body && body.classList) body.classList.toggle("m-density-compact", compact);
+        moqui.densityState.compact = compact;
     };
     moqui.densityPreference = "";
     moqui.currentScreenDensity = "";
@@ -642,6 +686,8 @@
         else if (respObj) notified = moqui.notifyMessages(respObj.messageInfos, respObj.errors, respObj.validationErrors);
         else if (err.text && moqui.isString(err.text) && err.text.length && !/^\s*</.test(err.text)) notified = moqui.notifyMessages(err.text);
         if (err.status === 401) {
+            // the session is gone (expired, or ended by the server): the list the tab walked with [ and ] goes with it, as at a sign-out
+            if (moqui.recordWalk) moqui.recordWalk.save(null);
             // let the server remember the URL and send the user to login, or ask for the password again in a dialog
             if (rootVm() && rootVm().reLoginCheckShow) rootVm().reLoginCheckShow();
             else root.location.reload();
@@ -1328,13 +1374,20 @@
         return qvt.hostEc;
     };
 
+    // The text of a refused actions package: the errors it answered ({errorCode, errors}), else the status.
+    qvt.packageFailure = (err) => {
+        const errors = err && err.json && err.json.errors;
+        const text = Array.isArray(errors) ? errors.join("\n") : errors ? String(errors) : "";
+        return text || (err && err.status ? "Error " + err.status + (err.statusText ? ": " + err.statusText : "") : "Could not load the screen");
+    };
+
     // The component of one use of a static template. Its data is fetched when it is made, so a cached template never shows another request's values.
     qvt.staticComponent = (key, factory, use) => {
         const parameters = use && use.search ? moqui.searchToObj(use.search) : {};
         let render = null;
         return markRaw({
             name: "mStaticScreen",
-            data() { return { pkg: null }; },
+            data() { return { pkg: null, failure: null }; },
             provide() {
                 const scope = rootScope(this, () => this.pkg);
                 this.scopeObj = scope;
@@ -1343,11 +1396,17 @@
             created() { this.mqCache = []; this.loadPackage(); },
             methods: {
                 loadPackage() {
-                    moqui.request(key + "/actions", { params: parameters }).then((result) => { this.pkg = result.json && moqui.isPlainObject(result.json) ? result.json : {}; }, moqui.handleLoadError);
+                    moqui.request(key + "/actions", { params: parameters }).then((result) => { this.pkg = result.json && moqui.isPlainObject(result.json) ? result.json : {}; }, (err) => {
+                        // a refused package (the screen's guard: its errors, plans/MR-Upgrade-Framework.md, Always-actions errors) shows
+                        // the errors in place, as the merged render writes them, not a spinner that never ends
+                        this.failure = qvt.packageFailure(err);
+                        moqui.handleLoadError(err);
+                    });
                 }
             },
             render() {
                 const h = root.Vue.h;
+                if (this.failure !== null) return h("div", { id: use && use.divId ? use.divId : undefined, class: "q-pa-md text-negative m-screen-refused", role: "alert" }, this.failure);
                 if (this.pkg === null) return h("div", { id: use && use.divId ? use.divId : undefined, class: "spinner" }, [h("div")]);
                 if (render === null) render = factory(root.Vue);
                 return h("div", { id: use && use.divId ? use.divId : undefined }, [render.call(this, this.scopeObj, this.mqCache)]);
@@ -1378,10 +1437,10 @@
     // Gives its slot a scope over the map of a form-single or an entry: names are looked up in extra, then value, then the scope around it.
     component("m-scope", {
         name: "mScope",
-        props: { value: null, extra: null },
+        props: { value: null, extra: null, parentScope: null },
         inject: { mqScope: { default: null } },
         provide() {
-            const scope = qvt.makeScope(() => this.value, this.mqScope, () => this.extra);
+            const scope = qvt.makeScope(() => this.value, this.parentScope || this.mqScope, () => this.extra);
             this.scopeObj = scope;
             return { mqScope: scope };
         },
@@ -1399,11 +1458,20 @@
         props: { disable: Boolean, disableKey: String, name: { type: String, required: true }, id: String, action: String, listName: String, multi: Boolean, skipForm: Boolean, skipHeader: Boolean,
             rowInitial: Function, hiddenInitial: Function, formLocation: String, findAction: String, defaultColumns: Array, columnFields: Array, columnsAction: String,
             headerInitial: Function, subFields: Array, specialRows: Object, selectionIdField: String, selectionParameter: String, selectionListMode: Boolean,
-            views: [Array, String], board: Object, calendar: Object, tree: Object, peek: Object, viewsLocation: String },
+            views: [Array, String], board: Object, calendar: Object, tree: Object, peek: Object, viewsLocation: String,
+            // the list's focus-field, and the rows that draw it in order (first, second, r for the first data row, last): the first
+            // that is there takes the cursor as the page is drawn; an add row takes it back after its own save (refocus-field)
+            focusField: String, focusRows: Array },
         data() { return { pkg: null, searchObj: {}, loading: false, generation: 0 }; },
         computed: {
             idVal() { return this.id && this.id.length ? this.id : this.name; },
             listKey() { return this.listName || this.name; },
+            // the row of the focus-field (focusRows): a special row the package answers and the template gives, or the first data row
+            focusKind() {
+                if (!this.focusField || !this.pkg) return "";
+                return (this.focusRows || []).find((kind) => (kind === "r" ? this.rows.length > 0 && !this.skipForm
+                    : !!(this.specialRows && this.specialRows[kind] && this.specialRows[kind].action))) || "";
+            },
             // the rows drawn: the list, and the show-total row the form request answers as {list}Total after it
             rows() {
                 const list = this.pkg ? this.pkg[this.listKey] : null;
@@ -1512,7 +1580,8 @@
             },
             // The scope of a row. In a multi form, formProps reads and writes the row's fields under name_rowIndex in the one form.
             rowScope(rowIndex, formScope, multiProps, formProps) {
-                const extra = { rowIndex, _formMap: this.rows[rowIndex] };
+                // rowFocusField: the focus-field on the first data row's form (the template's m-form takes it)
+                const extra = { rowIndex, _formMap: this.rows[rowIndex], rowFocusField: rowIndex === 0 && this.focusKind === "r" && !multiProps ? this.focusField : null };
                 if (this.mqSelState) extra.mqSel = this.mqSelState;
                 if (formProps) extra.formProps = formProps;
                 if (multiProps) {
@@ -1560,6 +1629,9 @@
             }
         },
         created() { this.searchObj = {}; this.fetchRows(); },
+        // one row of each list the one Tab lands on, whatever rows a sort, a page or a fetch left (moqui.listKeys)
+        mounted() { listKeys.settle(this.$el); },
+        updated() { listKeys.settle(this.$el); },
         render() {
             const V = root.Vue;
             const h = V.h;
@@ -1574,11 +1646,11 @@
                 if (!sel) return null;
                 const row = rowIndex === null ? null : this.rows[rowIndex];
                 const id = row ? row[this.selectionIdField] : null;
-                if (id === null || id === undefined || id === "") return h("div", { class: "td m-sel" }, "\u00a0");
-                return h("div", { class: "td m-sel" }, [h(V.resolveComponent("q-checkbox"), { dense: true, size: "sm", modelValue: !!sel.checkboxStates[rowIndex],
+                if (id === null || id === undefined || id === "") return h("div", { role: "gridcell", class: "td m-sel" }, "\u00a0");
+                return h("div", { role: "gridcell", class: "td m-sel" }, [h(V.resolveComponent("q-checkbox"), { dense: true, size: "sm", modelValue: !!sel.checkboxStates[rowIndex],
                     "onUpdate:modelValue": (value, event) => { sel.clickCheckbox(event || {}, rowIndex); sel.checkboxStates[rowIndex] = value; } })]);
             };
-            const selHead = sel ? h("div", { class: "th m-sel" }, [h("span", { class: "q-my-auto" }, [
+            const selHead = sel ? h("div", { role: "columnheader", class: "th m-sel" }, [h("span", { class: "q-my-auto" }, [
                 h(V.resolveComponent("q-checkbox"), { dense: true, size: "sm", modelValue: sel.checkboxAllState, "onUpdate:modelValue": sel.setCheckboxAllState }),
                 h(V.resolveComponent("q-btn"), { dense: true, flat: true, round: true, size: "sm", icon: "more_vert", color: sel.checkboxStates && sel.checkboxStates.includes(true) ? "primary" : "grey-7" }, { default: () => [
                     h(V.resolveComponent("q-tooltip"), null, { default: () => moqui.l10n.localize("Row Actions") }),
@@ -1587,7 +1659,7 @@
             let header = slots.header ? slots.header(hs) : null;
             if (this.defaultColumns) {
                 // the head of each shown column: the hc_ slot of each of its fields, in the header find form when the template gives its starting values
-                const ths = (formProps) => this.shownColumns().map((column) => h("div", { class: "th text-left" }, column.map((field) => (slots["hc_" + field] ? slots["hc_" + field]({ hs, formProps }) : null))));
+                const ths = (formProps) => this.shownColumns().map((column) => h("div", { role: "columnheader", class: "th text-left" }, column.map((field) => (slots["hc_" + field] ? slots["hc_" + field]({ hs, formProps }) : null))));
                 header = this.headerInitial
                     ? [h(V.resolveComponent("m-form-link"), { name: this.idVal + "_header", id: this.idVal + "_header", action: hs.action, fieldsInitial: this.headerInitial(formScope, hs) },
                         { default: (formProps) => ths(formProps) })]
@@ -1597,13 +1669,17 @@
             const columnsMode = !!this.defaultColumns;
             const columns = columnsMode ? this.shownColumns() : null;
             // In columns mode a row is a tr of a td for each column, each holding the rc_ slot of its fields, in a row form the component makes.
-            const cellsOf = (scope) => columns.map((column) => h("div", { class: "td" }, column.map((field) => (slots["rc_" + field] ? slots["rc_" + field](scope) : null))));
+            const cellsOf = (scope) => columns.map((column) => h("div", { role: "gridcell", class: "td" }, column.map((field) => (slots["rc_" + field] ? slots["rc_" + field](scope) : null))));
             const columnsRow = (rowIndex, multiProps) => {
-                const rowClass = this.rows[rowIndex] && this.rows[rowIndex]._moquiRowType === "total" ? "tr text-weight-bold" : "tr";
-                if (multiProps || this.skipForm) return h("div", { class: rowClass, key: this.generation + "_" + rowIndex }, [selCell(rowIndex)].concat(cellsOf(this.rowScope(rowIndex, formScope, multiProps, null))));
+                const total = !!this.rows[rowIndex] && this.rows[rowIndex]._moquiRowType === "total";
+                const rowClass = total ? "tr text-weight-bold m-total-row" : "tr";
+                // the roving tabindex of the row keys (moqui.listKeys)
+                const tabindex = total ? undefined : rowIndex === 0 ? 0 : -1;
+                if (multiProps || this.skipForm) return h("div", { role: "row", class: rowClass, tabindex, "aria-selected": total ? undefined : rowIndex === 0 ? "true" : "false", key: this.generation + "_" + rowIndex }, [selCell(rowIndex)].concat(cellsOf(this.rowScope(rowIndex, formScope, multiProps, null))));
                 const initial = Object.assign({}, this.rowInitial ? this.rowInitial(this.rowScope(rowIndex, formScope, null, null)) : {},
                     { moquiFormName: this.name, pageIndex: String((this.pkg && this.pkg.pageIndex) || 0) });
-                return h("div", { class: rowClass, key: this.generation + "_" + rowIndex }, [selCell(rowIndex), h(V.resolveComponent("m-form"), { name: this.idVal + "_" + rowIndex, id: this.idVal + "_" + rowIndex, action: this.action, disable: this.disableKey ? this.rows[rowIndex][this.disableKey] !== false : this.disable, fieldsInitial: initial },
+                return h("div", { role: "row", class: rowClass, tabindex, "aria-selected": total ? undefined : rowIndex === 0 ? "true" : "false", key: this.generation + "_" + rowIndex }, [selCell(rowIndex), h(V.resolveComponent("m-form"), { name: this.idVal + "_" + rowIndex, id: this.idVal + "_" + rowIndex, action: this.action, disable: this.disableKey ? this.rows[rowIndex][this.disableKey] !== false : this.disable, fieldsInitial: initial,
+                    focusField: rowIndex === 0 && this.focusKind === "r" ? this.focusField : undefined },
                     { default: (formProps) => cellsOf(this.rowScope(rowIndex, formScope, null, formProps)) })]);
             };
             // The sub-rows of an aggregated row, under it: each entry of its aggregateSubList as a row of the sub columns.
@@ -1615,7 +1691,7 @@
                 const cells = (scope) => (columnsMode
                     ? subColumns.map((column) => h("div", { class: "col" }, column.map((field) => (slots["rc_" + field] ? slots["rc_" + field](scope) : null))))
                     : slots.subrow(scope));
-                return h("div", { class: "tr sub-rows" }, [sel ? h("div", { class: "td m-sel" }, "\u00a0") : null, h("div", { class: "td" }, [h("div", { class: "q-pl-lg" },
+                return h("div", { role: "row", class: "tr sub-rows" }, [sel ? h("div", { role: "gridcell", class: "td m-sel" }, "\u00a0") : null, h("div", { role: "gridcell", class: "td" }, [h("div", { class: "q-pl-lg" },
                     entries.map((entry, subIndex) => h("div", { class: "row no-wrap q-col-gutter-sm" }, cells(this.subScope(entry, subIndex, entries.length, parent)))))])]);
             };
             const rowsOf = (multiProps) => this.rows.map((row, rowIndex) => h(V.Fragment, { key: this.generation + "_" + rowIndex },
@@ -1630,20 +1706,22 @@
                 const map = this.pkg[this.listKey + kind.charAt(0).toUpperCase() + kind.slice(1)] || {};
                 const scopeOf = (formProps) => qvt.makeScope(() => Object.assign({}, map, { _formMap: map }, formProps ? { formProps } : {}), formScope);
                 const content = (scope) => (columnsMode
-                    ? h("div", { class: "tr " + kind }, [sel ? h("div", { class: "td m-sel" }, "\u00a0") : null].concat(columns.map((column) => h("div", { class: "td" },
+                    ? h("div", { role: "row", class: "tr " + kind }, [sel ? h("div", { role: "gridcell", class: "td m-sel" }, "\u00a0") : null].concat(columns.map((column) => h("div", { role: "gridcell", class: "td" },
                         column.map((field) => (slots["rc" + kind.charAt(0) + "_" + field] ? slots["rc" + kind.charAt(0) + "_" + field](scope) : null))))))
                     : (slots["row_" + kind] ? slots["row_" + kind](scope) : null));
                 if (!spec.action) return h(V.Fragment, { key: kind + "_" + this.generation }, [content(scopeOf(null))]);
                 const initial = Object.assign({}, spec.initial ? spec.initial(scopeOf(null)) : {}, { moquiFormName: this.name, pageIndex: String(this.pkg.pageIndex || 0) });
                 const order = this.searchObj.orderByField || this.pkg.orderByField;
                 if (order) initial.orderByField = String(order);
-                return h(V.resolveComponent("m-form"), { key: kind + "_" + this.generation, name: this.idVal + "_" + kind, id: this.idVal + "_" + kind, action: spec.action, fieldsInitial: initial },
+                // the focus-field when this row is its row, else the field (or the row's first) the cursor comes back to after its save
+                const focus = this.focusKind === kind ? { focusField: this.focusField } : { refocusField: this.focusField || "*" };
+                return h(V.resolveComponent("m-form"), Object.assign({ key: kind + "_" + this.generation, name: this.idVal + "_" + kind, id: this.idVal + "_" + kind, action: spec.action, fieldsInitial: initial }, focus),
                     { default: (formProps) => content(scopeOf(formProps)) });
             };
-            const empty = [h("div", { class: "tr" }, [h("div", { class: "td" }, moqui.l10n.localize("No results found"))])];
+            const empty = [h("div", { role: "row", class: "tr" }, [h("div", { role: "gridcell", class: "td" }, moqui.l10n.localize("No results found"))])];
             const body = multiForm
                 ? h(V.resolveComponent("m-form"), { key: "multi_" + this.generation, name: this.idVal, id: this.idVal, action: this.action, disable: this.disable, fieldsInitial: this.multiFields(formScope),
-                    parentCheckboxSet: sel || undefined, checkboxOptional: true },
+                    parentCheckboxSet: sel || undefined, checkboxOptional: true, focusField: this.focusKind === "r" ? this.focusField + "_0" : undefined },
                     { default: (multiProps) => (this.rows.length || this.loading ? rowsOf(multiProps) : empty) })
                 : rowNodes.length || this.loading ? rowNodes : empty;
             // as Java: the titles of the sub-list columns once in the head
@@ -1651,11 +1729,18 @@
             const subHead = columnsMode
                 ? (subColumns.length ? subColumns.map((column) => h("div", { class: "col" }, column.map(labelOf).join(" "))) : null)
                 : (slots.subhead ? slots.subhead() : null);
-            const subHeader = subHead ? h("div", { class: "tr sub-header" }, [h("div", { class: "th" }, [h("div", { class: "q-pl-lg" },
+            const subHeader = subHead ? h("div", { role: "row", class: "tr sub-header" }, [h("div", { role: "columnheader", class: "th" }, [h("div", { class: "q-pl-lg" },
                 [h("div", { class: "row no-wrap q-col-gutter-sm text-weight-bold" }, subHead)])])]) : null;
-            const table = h("div", { class: "table q-table", id: this.idVal + "_table" }, [
-                this.skipHeader ? null : h("div", { class: "thead" }, [h("div", { class: "tr" }, header), subHeader]),
-                h("div", { class: "tbody" }, [specialRow("first"), specialRow("second")].concat(multiForm ? [body] : body, [specialRow("last")]))
+            // the count and page, as ScreenQvt.js writes them, for a record opened from a row (moqui.recordWalk)
+            const page = this.paginate || {};
+            // data-list-query: the list's own query of an in-place sort or find (searchObj; its page aside), which the page's URL does
+            // not have, so a walk of its rows asks for its other pages in that order (recordWalk.listOf)
+            const ownQuery = Object.assign({}, this.searchObj);
+            delete ownQuery.pageIndex;
+            const table = h("div", { role: "grid", class: "table q-table", id: this.idVal + "_table", "data-count": page.count, "data-page-index": page.pageIndex, "data-page-size": page.pageSize,
+                "data-list-query": Object.keys(ownQuery).length ? moqui.objToSearch(ownQuery) : undefined }, [
+                this.skipHeader ? null : h("div", { role: "rowgroup", class: "thead" }, [h("div", { role: "row", class: "tr" }, header), subHeader]),
+                h("div", { role: "rowgroup", class: "tbody" }, [specialRow("first"), specialRow("second")].concat(multiForm ? [body] : body, [specialRow("last")]))
             ]);
             return table;
             };
@@ -1698,19 +1783,21 @@
 
     // A screen link: setUrl in the shell. An external href (another scheme or host, as a ${} url of a server-static screen can give)
     // is a plain anchor the browser follows. With loadId it loads that container instead; loadMethod "post" (a tree link through a
-    // transition that changes data) sends it as a POST first.
+    // transition that changes data) sends it as a POST first. A target other than _self (target-window="_blank") is the
+    // browser's too: it opens the shell's address in that target, or for a document (renderMode=html-print, a csv or xlsx
+    // export, a saveFilename) the screens' own address, so a print view is the standalone document and not the shell around it.
     component("m-link", {
         name: "mLink",
-        props: { href: { type: String, required: true }, loadId: String, loadMethod: String, confirmation: String, disable: Boolean },
-        template: '<a :href="disable ? undefined : linkHref" :aria-disabled="disable || undefined" :tabindex="disable ? -1 : undefined" @click="go" class="q-link"><slot></slot></a>',
+        props: { href: { type: String, required: true }, loadId: String, loadMethod: String, confirmation: String, disable: Boolean, target: String },
+        template: '<a :href="disable ? undefined : anchorHref" :target="target || undefined" :aria-disabled="disable || undefined" :tabindex="disable ? -1 : undefined" @click="go" class="q-link"><slot></slot></a>',
         methods: {
             go(event) {
                 if (this.disable) { event.preventDefault(); return; }
                 const message = this.confirmation;
-                const linkHref = this.linkHref, loadId = this.loadId;
-                if (message && qvt.confirmClick(event, this.$el, message,
-                        () => !this.disable && this.confirmation === message && this.linkHref === linkHref && this.loadId === loadId)) return;
-                if (this.external) return;
+                const linkHref = this.linkHref, anchorHref = this.anchorHref, loadId = this.loadId;
+                if (message && qvt.confirmClick(event, this.$el, message, () => !this.disable && this.confirmation === message &&
+                        this.linkHref === linkHref && this.anchorHref === anchorHref && this.loadId === loadId)) return;
+                if (this.external || this.inWindow) return;
                 event.preventDefault();
                 if (event.button !== 0) return;
                 if (this.loadId && this.loadId.length > 0) this.$root.loadContainer(this.loadId, this.href, this.loadMethod);
@@ -1720,7 +1807,10 @@
         },
         computed: {
             external() { return moqui.isExternalLink(this.href); },
-            linkHref() { return this.external ? this.href : this.$root.getLinkPath(this.href); }
+            linkHref() { return this.external ? this.href : this.$root.getLinkPath(this.href); },
+            // opened by the browser in its target, not loaded in the shell (a loadId still loads its container)
+            inWindow() { return qvt.opensWindow(this.target) && !(this.loadId && this.loadId.length > 0); },
+            anchorHref() { return this.inWindow && !this.external ? qvt.windowHref(this.href, this.$root, root.location) : this.linkHref; }
         }
     });
 
@@ -1744,10 +1834,46 @@
 
     /* ========== layout components ========== */
 
+    // How the user left a box with an id, open or closed, by the screen that holds the box (its memory-key, which the macros write:
+    // a record header's box is the record screen's, on each of its subscreens) and the box's id (MR-Upgrade §5.4: each box opening
+    // in place and remembering how the user left it), else by the page's path, in localStorage; a browser that keeps none forgets it.
+    const boxMemory = {
+        KEY: "moqui.boxOpen",
+        key(path, id) { return path && id ? String(path) + "#" + String(id) : ""; },
+        read() {
+            try { const map = JSON.parse(root.localStorage.getItem(boxMemory.KEY) || "{}"); return map && typeof map === "object" ? map : {}; } catch (e) { return {}; }
+        },
+        // true or false as the user left it, else null
+        get(path, id) {
+            const key = boxMemory.key(path, id);
+            const value = key ? boxMemory.read()[key] : undefined;
+            return typeof value === "boolean" ? value : null;
+        },
+        set(path, id, open) {
+            const key = boxMemory.key(path, id);
+            if (!key) return;
+            try {
+                const map = boxMemory.read();
+                // last in the order, so the latest 500 are kept
+                delete map[key];
+                map[key] = !!open;
+                const keys = Object.keys(map);
+                // the latest 500 boxes
+                if (keys.length > 500) keys.slice(0, keys.length - 500).forEach((old) => { delete map[old]; });
+                root.localStorage.setItem(boxMemory.KEY, JSON.stringify(map));
+            } catch (e) { /* not kept */ }
+        }
+    };
+    moqui.boxMemory = boxMemory;
+
     component("m-container-box", {
         name: "mContainerBox",
-        props: { type: { type: String, default: "default" }, title: String, initialOpen: { type: Boolean, default: true } },
-        data() { return { isBodyOpen: this.initialOpen }; },
+        inject: { mScreen: { default: null } },
+        props: { type: { type: String, default: "default" }, title: String, initialOpen: { type: Boolean, default: true }, memoryKey: String },
+        data() {
+            const kept = boxMemory.get(this.boxPath(), this.$attrs.id);
+            return { isBodyOpen: kept === null ? this.initialOpen : kept };
+        },
         computed: {
             boxClass() { const color = moqui.getQuasarColor(this.type); return color && color !== "default" ? "m-box-" + color : ""; },
             toggleLabel() {
@@ -1768,7 +1894,13 @@
                 '</div>' +
                 '<q-slide-transition><div v-show="isBodyOpen" class="m-box-content"><q-separator></q-separator><q-card-section><slot></slot></q-card-section></div></q-slide-transition>' +
             '</q-card>',
-        methods: { toggleBody() { this.isBodyOpen = !this.isBodyOpen; } }
+        methods: {
+            boxPath() { return this.memoryKey || (this.mScreen && this.mScreen.path) || (this.$root && this.$root.currentPath) || ""; },
+            toggleBody() {
+                this.isBodyOpen = !this.isBodyOpen;
+                boxMemory.set(this.boxPath(), this.$attrs.id, this.isBodyOpen);
+            }
+        }
     });
 
     component("m-box-body", {
@@ -1783,7 +1915,9 @@
     // the float layer goes over the dialog (WebrootFloats.js overModal). The keyboard shortcuts dialog is Assist's to ignore.
     component("m-dialog", {
         name: "mDialog",
-        props: { draggable: { type: Boolean, default: true }, modelValue: { type: Boolean, default: false }, id: String, color: String, width: String, title: String },
+        // instant: open with no transition (a keep-open dialog made again by the page's reload shows as it was, no flicker)
+        props: { draggable: { type: Boolean, default: true }, modelValue: { type: Boolean, default: false }, id: String, color: String, width: String, title: String,
+            instant: Boolean },
         emits: ["update:modelValue", "onShow", "onHide"],
         data() { return { counted: false }; },
         computed: {
@@ -1802,6 +1936,7 @@
         beforeUnmount() { this.count(false); },
         template:
             '<q-dialog :model-value="modelValue" @update:model-value="$emit(\'update:modelValue\', $event)" :id="id" @show="onShow" @hide="onHide" :maximized="$q.screen.lt.sm"' +
+                ' :transition-duration="instant ? 0 : undefined"' +
                 ' :allow-focus-outside="!!assistBeside" v-bind="besideAttrs">' +
                 '<q-card ref="dialogCard" flat bordered :style="{width:((width||760)+\'px\'),\'max-width\':($q.screen.lt.sm?\'100vw\':\'90vw\')}">' +
                     '<q-card-section ref="dialogHeader" class="row items-center no-wrap q-py-xs q-pr-xs non-selectable" :style="{cursor:(draggable?\'move\':\'default\')}">' +
@@ -1877,25 +2012,158 @@
         }
     });
 
+    // A dialog that stays open after a successful submit (keep-open on container-dialog and dynamic-dialog; plans/MR-Upgrade-Framework.md
+    // F7; docs/ui/Qvt-Client.md, Dialogs that stay open). A form in it (m-form, by the mKeepOpen it injects) that submits without errors
+    // does not go where the answer says: the dialog's form starts again (its first values, with the fields named in keep-values as the
+    // user left them), the first field has the focus, the answer's message shows, and the screen behind loads again so its list shows
+    // the new record (only the container a form's background-reload-id names, when it has one). The page loading again makes the
+    // dialog anew, so the dialog leaves here, by its id, that it is to open again with those values; the dialog made again on the
+    // same screen within a short time takes it (take), opens, and gives the values to its forms (keptValues).
+    const keepOpen = {
+        MS: 30000,
+        entries: {},
+        names(text) { return String(text || "").split(",").map((name) => name.trim()).filter((name) => name); },
+        // the values of a form's fields named in keep-values
+        values(fields, keepValues) {
+            const out = {};
+            keepOpen.names(keepValues).forEach((name) => { if (fields && fields[name] !== undefined) out[name] = fields[name]; });
+            return out;
+        },
+        put(id, values, url, now) { if (id) keepOpen.entries[id] = { values: values || {}, url: String(url || ""), at: now === undefined ? Date.now() : now }; },
+        // the entry left for a dialog of this id on this screen, taken once; none after MS
+        take(id, url, now) {
+            const entry = id ? keepOpen.entries[id] : null;
+            if (!entry) return null;
+            delete keepOpen.entries[id];
+            const at = now === undefined ? Date.now() : now;
+            return at - entry.at <= keepOpen.MS && entry.url === String(url || "") ? entry : null;
+        },
+        // Whether a form takes part: not a link's hidden form (m-link-form) nor a row form of a list in the dialog.
+        applies(form) {
+            const el = form && form.$refs && form.$refs.qForm ? form.$refs.qForm.$el : null;
+            return !(el && el.closest && (el.classList.contains("m-link-form") || el.closest(".m-link-form, .tbody")));
+        },
+        // after a form of the dialog vm submitted without errors: the form starts again with the kept values and the first field
+        // focused, now; with reloadPage (no background-reload-id container) the screen behind loads again as a reload of the same
+        // URL (reloadTarget: a server-static screen is otherwise kept), which makes the dialog anew, so it leaves its entry (put)
+        submitted(vm, form, reloadPage) {
+            const values = keepOpen.values(form.fields, vm.keepValues);
+            const rootVm_ = vm.$root || {};
+            form.fieldsOriginal = Object.assign({}, form.fieldsOriginal, values);
+            form.fields = Object.assign({}, form.fieldsOriginal);
+            form.fieldErrors = {};
+            // once the emptied fields are drawn, their rules (Required) have run on the change: the fresh form shows none
+            if (vm.$nextTick) vm.$nextTick(() => {
+                const qForm = form.$refs && form.$refs.qForm;
+                if (qForm && qForm.resetValidation) qForm.resetValidation();
+                const dialog = vm.$refs && vm.$refs.dialog;
+                if (dialog && dialog.focusFirst) dialog.focusFirst();
+            });
+            if (!reloadPage) return;
+            keepOpen.put(vm.id, values, rootVm_.currentLinkUrl);
+            vm.keptForm = form;
+            rootVm_.reloadTarget = true;
+            formFocus.reload();
+            if (rootVm_.reloadSubscreens) rootVm_.reloadSubscreens();
+        },
+        // the dialog goes with the page that loads again: its entry takes what the user typed in the form since the save, which
+        // the dialog made anew puts back (typed: in the fields, not their first values)
+        leaving(vm) {
+            const entry = vm.id ? keepOpen.entries[vm.id] : null;
+            const form = vm.keptForm;
+            vm.keptForm = null;
+            if (!entry || !form || !form.fields) return;
+            const typed = {};
+            Object.keys(form.fields).forEach((name) => {
+                if (!(name in entry.values) && form.fields[name] !== (form.fieldsOriginal || {})[name]) typed[name] = form.fields[name];
+            });
+            entry.typed = typed;
+        },
+        // a dialog closed by the user: nothing kept for it any more
+        close(vm) {
+            vm.reopened = false;
+            vm.keptValues = null;
+            vm.keptTyped = null;
+            if (vm.id) delete keepOpen.entries[vm.id];
+        },
+        // a dialog made: open it again when one of its id was kept open on this screen
+        reopen(vm) {
+            const entry = keepOpen.take(vm.id, vm.$root && vm.$root.currentLinkUrl);
+            if (!entry) return false;
+            vm.keptValues = entry.values;
+            vm.keptTyped = entry.typed || null;
+            // shown as it was before the page loaded again: no opening transition (Quasar's fade and the backdrop's)
+            vm.reopened = true;
+            vm.isShown = true;
+            return true;
+        }
+    };
+    moqui.keepOpen = keepOpen;
+
+    // _openDialog (docs/dev/Practices-App-Dev.md): the dialog whose id the screen's query names opens as it is made, after a
+    // transition's answer or from a link. The query is the screen's own (mScreen: a dynamic dialog's or container's, else the page's),
+    // so a server-static screen, whose template holds no request data, opens it too.
+    moqui.openDialogAsked = (vm) => {
+        const params = (vm && vm.mScreen && vm.mScreen.parameters) || (vm && vm.$root && vm.$root.currentParameters) || {};
+        return !!(vm && vm.id) && params._openDialog === vm.id;
+    };
+    // Once a dialog the page's query names (or the server-merged macros' open-dialog) has opened, it does not open again for that
+    // URL: the shell loads the screen again in place (the menu data arriving after the screen, a keep-open save, the phone width)
+    // and a new instance of the dialog would open once more; one the reload took away while it was open opens again. The page's URL keeps the parameter (taking it out of
+    // currentParameters made the screen load again, which closed the dialog just opened): the dialog's id is kept against the URL
+    // until the next setUrl (moqui.openedDialogs.clear), so a transition's answer naming it again opens it again, as the terminal
+    // opens it each time a screen is gone to with it. A dynamic container's dialog follows its own URL as before.
+    moqui.openedDialogs = {
+        at: {},
+        key(vm) { return vm && vm.id && !(vm.mScreen && vm.mScreen.containerId) && vm.$root ? String(vm.$root.currentLinkUrl || "") : null; },
+        // whether the dialog vm, asked to open as it is made, opened already for the page's URL
+        opened(vm) { const url = moqui.openedDialogs.key(vm); return url !== null && moqui.openedDialogs.at[vm.id] === url; },
+        mark(vm) { const url = moqui.openedDialogs.key(vm); if (url !== null) moqui.openedDialogs.at[vm.id] = url; },
+        forget(vm) { if (vm && vm.id) delete moqui.openedDialogs.at[vm.id]; },
+        clear() { moqui.openedDialogs.at = {}; }
+    };
+    // Whether the dialog vm opens as it is made: asked by the server-merged macros (openDialog) or the screen's query, and not
+    // opened already for this URL (moqui.openedDialogs). True marks it opened.
+    moqui.openDialogNow = (vm) => {
+        if (!(vm.openDialog || moqui.openDialogAsked(vm)) || moqui.openedDialogs.opened(vm)) return false;
+        moqui.openedDialogs.mark(vm);
+        return true;
+    };
+
     // A container-dialog is a container of the root by its id (addContainer), so a form's background-hide-id (submit-hide-id) naming
     // it closes it; its content is the page's, so reload and load do nothing. tooltip is the button's (and the slot button's).
+    // data-dialog-id on the element pressed to open it: the row keys' e and f press it (moqui.listKeys). keep-open and keep-values:
+    // it stays open after a successful submit (moqui.keepOpen).
     component("m-container-dialog", {
         name: "mContainerDialog",
+        inject: { mScreen: { default: null } },
         props: { id: String, color: String, buttonText: String, buttonClass: String, title: String, width: String, openDialog: { type: Boolean, default: false },
-            buttonIcon: { type: String, default: "open_in_new" }, tooltip: String },
-        data() { return { isShown: false }; },
+            buttonIcon: { type: String, default: "open_in_new" }, tooltip: String, shortcut: String, keepOpen: Boolean, keepValues: String },
+        // reopened: made again open by keepOpen.reopen, so it shows with no opening transition until it closes
+        data() { return { isShown: false, reopened: false }; },
+        provide() { return { mKeepOpen: this.keepOpen ? this : null }; },
+        // shortcut: the screen's key that opens it (moqui.keymap.screenBindings), shown in the button
         template:
             '<span>' +
-                '<span @click="show()"><slot name="button"><q-btn dense unelevated no-caps :icon="buttonIcon" :label="buttonText" :aria-label="!buttonText ? (tooltip || title) : undefined" :class="moqui.tonalClass(color, buttonClass)"></q-btn></slot>' +
+                '<span @click="show()" :data-shortcut="shortcut || undefined" :data-dialog-id="id || undefined"><slot name="button"><q-btn dense unelevated no-caps :icon="buttonIcon" :label="buttonText" :aria-label="!buttonText ? (tooltip || title) : undefined" :aria-keyshortcuts="shortcut ? moqui.keymap.shortcutAria(shortcut) : undefined" :class="moqui.tonalClass(color, buttonClass)">' +
+                    '<span v-if="shortcut" class="m-kbd m-shortcut" aria-hidden="true">{{shortcut}}</span></q-btn></slot>' +
                     '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip></span>' +
-                '<m-dialog v-model="isShown" :id="id" :title="title" :color="color" :width="width"><slot></slot></m-dialog>' +
+                '<m-dialog ref="dialog" v-model="isShown" :id="id" :title="title" :color="color" :width="width" :instant="reopened"><slot></slot></m-dialog>' +
             '</span>',
         methods: { show() { this.isShown = true; }, hide() { this.isShown = false; }, reload() {}, load() {} },
+        watch: { isShown(shown) { if (!shown) keepOpen.close(this); } },
+        created() { this.keptValues = null; this.keptTyped = null; this.keptForm = null; },
         mounted() {
             if (this.id) this.$root.addContainer(this.id, this);
-            if (this.openDialog) this.isShown = true;
+            if (this.keepOpen && keepOpen.reopen(this)) return;
+            if (moqui.openDialogNow(this)) this.isShown = true;
         },
-        beforeUnmount() { if (this.id) this.$root.removeContainer(this.id, this); }
+        beforeUnmount() {
+            keepOpen.leaving(this);
+            // taken away open by the screen loading again (not closed by the user): the dialog made anew opens again
+            if (this.isShown) moqui.openedDialogs.forget(this);
+            if (this.id) this.$root.removeContainer(this.id, this);
+        }
     });
 
     component("m-dynamic-container", {
@@ -1952,14 +2220,17 @@
 
     component("m-dynamic-dialog", {
         name: "mDynamicDialog",
+        inject: { mScreen: { default: null } },
         props: { id: String, url: { type: String, required: true }, color: String, buttonText: String, buttonClass: String, title: String, width: String,
-            openDialog: { type: Boolean, default: false }, dynamicParams: { type: Object, default: null }, buttonIcon: { type: String, default: "open_in_new" } },
-        data() { return { curComponent: moqui.EmptyComponent, curUrl: "", loadedUrl: "", isShown: false }; },
-        provide() { return { mScreen: moqui.urlScreen(() => this.loadedUrl, this.id) }; },
+            openDialog: { type: Boolean, default: false }, dynamicParams: { type: Object, default: null }, buttonIcon: { type: String, default: "open_in_new" },
+            shortcut: String, keepOpen: Boolean, keepValues: String },
+        data() { return { curComponent: moqui.EmptyComponent, curUrl: "", loadedUrl: "", isShown: false, reopened: false }; },
+        provide() { return { mScreen: moqui.urlScreen(() => this.loadedUrl, this.id), mKeepOpen: this.keepOpen ? this : null }; },
         template:
             '<span>' +
-                '<q-btn dense unelevated no-caps :icon="buttonIcon" :label="buttonText" :class="moqui.tonalClass(color, buttonClass)" @click="isShown = true"></q-btn>' +
-                '<m-dialog ref="dialog" v-model="isShown" :id="id" :title="title" :color="color" :width="width"><component :is="curComponent"></component></m-dialog>' +
+                '<q-btn dense unelevated no-caps :icon="buttonIcon" :label="buttonText" :class="moqui.tonalClass(color, buttonClass)" @click="isShown = true" :data-dialog-id="id || undefined"' +
+                    ' :data-shortcut="shortcut || undefined" :aria-keyshortcuts="shortcut ? moqui.keymap.shortcutAria(shortcut) : undefined"><span v-if="shortcut" class="m-kbd m-shortcut" aria-hidden="true">{{shortcut}}</span></q-btn>' +
+                '<m-dialog ref="dialog" v-model="isShown" :id="id" :title="title" :color="color" :width="width" :instant="reopened"><component :is="curComponent"></component></m-dialog>' +
             '</span>',
         methods: {
             reload() { if (this.isShown) { this.isShown = false; this.$nextTick(() => { this.isShown = true; }); } },
@@ -1985,13 +2256,23 @@
                     this.$nextTick(() => { if (this.$refs.dialog) this.$refs.dialog.focusFirst(); });
                 }, this.id);
             },
-            isShown(newShown) { this.curUrl = newShown ? this.url : ""; }
+            isShown(newShown) {
+                this.curUrl = newShown ? this.url : "";
+                if (!newShown) keepOpen.close(this);
+            }
         },
+        created() { this.keptValues = null; this.keptTyped = null; this.keptForm = null; },
         mounted() {
             this.$root.addContainer(this.id, this);
-            if (this.openDialog) this.isShown = true;
+            if (this.keepOpen && keepOpen.reopen(this)) return;
+            if (moqui.openDialogNow(this)) this.isShown = true;
         },
-        beforeUnmount() { this.$root.removeContainer(this.id, this); }
+        beforeUnmount() {
+            keepOpen.leaving(this);
+            // taken away open by the screen loading again (not closed by the user): the dialog made anew opens again
+            if (this.isShown) moqui.openedDialogs.forget(this);
+            this.$root.removeContainer(this.id, this);
+        }
     });
 
     component("m-tree-top", {
@@ -2366,6 +2647,83 @@
         });
     };
 
+    // A form's focus-field (docs/ui/Qvt-Client.md, Keys): where the cursor goes when the form is drawn. A screen gone to
+    // focuses it, as always. A reload of the same screen (the same URL again, a keep-open dialog's save, the phone width)
+    // makes its forms anew and must not take the user's focus: there only the form whose submit the screen answered
+    // (an entry row posting to url=".") focuses its field again, so the next line is typed at once.
+    const formFocus = {
+        MS: 15000,
+        // {form, at}: the form (its element id) whose submit went to a screen, until a form of that id is drawn
+        submitted: null,
+        // when the screen was last loaded again in place
+        reloaded: 0,
+        // a form's element id (the form's name in the macros; a list row's form has its own)
+        key(vm) {
+            const el = vm && vm.$refs && vm.$refs.qForm ? vm.$refs.qForm.$el : vm && vm.$el;
+            return (el && el.id) || "";
+        },
+        submit(vm, now) { formFocus.submitted = { form: formFocus.key(vm), at: now === undefined ? Date.now() : now }; },
+        reload(now) { formFocus.reloaded = now === undefined ? Date.now() : now; },
+        // another screen: forms focus their field as they are drawn
+        navigate() { formFocus.submitted = null; formFocus.reloaded = 0; },
+        // Whether vm is the form just submitted, whose answer was this screen again; once (take) or only asked.
+        again(vm, now, take) {
+            const at = now === undefined ? Date.now() : now;
+            const done = formFocus.submitted && at - formFocus.submitted.at <= formFocus.MS ? formFocus.submitted : null;
+            const key = formFocus.key(vm);
+            if (!(done && key && done.form === key)) return false;
+            if (take) formFocus.submitted = null;
+            return true;
+        },
+        // Whether a form drawn now focuses its focus-field: the one just submitted, once; one a dynamic container or dialog
+        // loads (its own screen, drawn on the user's asking); else none for a while after a reload in place; else yes.
+        drawn(vm, now) {
+            const at = now === undefined ? Date.now() : now;
+            if (formFocus.again(vm, at, true)) return true;
+            if (vm && vm.mScreen && vm.mScreen.containerId) return true;
+            return !(formFocus.reloaded && at - formFocus.reloaded <= formFocus.MS);
+        },
+        // The first control of a form element a user types in or picks from: an add row's field when its refocus-field names
+        // none it has.
+        firstControl(el) {
+            if (!el || !el.querySelectorAll) return null;
+            const found = Array.from(el.querySelectorAll('input:not([type="hidden"]):not([disabled]):not([type="checkbox"]):not([type="radio"]), textarea:not([disabled])'));
+            return found.find((one) => !one.readOnly && (!one.getClientRects || one.getClientRects().length)) || null;
+        },
+        // The text field a focus-field put the cursor in as the page was drawn (not in a dialog, not after its own submit),
+        // while it is untouched: no input, click or leaving it since. While it is also empty the screen's keys act in it
+        // (moqui.keymap.handle), since a record screen opens with the cursor there.
+        placedEl: null,
+        place(el) {
+            if (formFocus.placedEl === el) return;
+            formFocus.placedEl = el;
+            if (!el || !el.addEventListener) return;
+            const leave = () => {
+                if (formFocus.placedEl === el) formFocus.placedEl = null;
+                ["input", "mousedown", "blur"].forEach((name) => el.removeEventListener(name, leave));
+            };
+            ["input", "mousedown", "blur"].forEach((name) => el.addEventListener(name, leave));
+        },
+        placed(el) { return !!el && el === formFocus.placedEl && !String(el.value || "").length; },
+        // The element to focus for a field name in a form element: a control of that name that is shown (a drop-down's name is
+        // on a hidden select, so its search input or its own focus target), by the exact name before one that starts with it
+        // (a date range's _from).
+        target(el, name) {
+            if (!el || !el.querySelectorAll || !name) return null;
+            const escaped = String(name).replace(/["\\]/g, "\\$&");
+            const named = Array.from(el.querySelectorAll('[name="' + escaped + '"]')).concat(Array.from(el.querySelectorAll('[name^="' + escaped + '"]')));
+            for (let i = 0; i < named.length; i++) {
+                const one = named[i];
+                if (one.type !== "hidden" && !one.disabled && !one.classList.contains("hidden") && (!one.getClientRects || one.getClientRects().length)) return one;
+                const field = one.closest && one.closest(".q-field");
+                const control = field && field.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+                if (control) return control;
+            }
+            return null;
+        }
+    };
+    moqui.formFocus = formFocus;
+
     // The fields and the buttons of a form. The value a field starts with is the fields-initial, and a changed field is
     // tinted by the widget through fieldChanged.
     component("m-form", {
@@ -2373,10 +2731,14 @@
         mixins: [checkboxSetMixin],
         // a dialog that closes when a form in it submits without errors and has no submit-hide-id (the shell's quick create), and
         // the wizard whose step this form may be (m-subscreens-wizard: its answer moves the wizard on)
-        inject: { mSubmitHide: { default: null }, mWizard: { default: null } },
+        // and the dialog that stays open after a successful submit (keep-open: moqui.keepOpen), whose kept values start the form
+        inject: { mSubmitHide: { default: null }, mWizard: { default: null }, mKeepOpen: { default: null }, mScreen: { default: null } },
         props: { disable: Boolean, fieldsInitial: Object, action: { type: String, required: true }, method: { type: String, default: "POST" }, readOnly: { type: Boolean, default: false },
             submitMessage: String, submitReloadId: String, submitHideId: String, focusField: String, noValidate: Boolean, excludeEmptyFields: Boolean,
-            parentCheckboxSet: Object, checkboxOptional: Boolean, bodyParameterNames: Array, validationErrorsInitial: Array },
+            parentCheckboxSet: Object, checkboxOptional: Boolean, bodyParameterNames: Array, validationErrorsInitial: Array,
+            // a list's add row (a first-, second- or last-row form): the field the cursor goes back to after its own save answered
+            // with this screen, or its first field when it has none of that name ("*": the first); not focused as the page is drawn
+            refocusField: String },
         // submitted: after a background submit whose answer has no errors, with the answer (the JSON, or the text), so a .qvue host can react
         emits: ["submitted"],
         data() {
@@ -2397,6 +2759,16 @@
         },
         created() {
             if (this.validationErrorsInitial && this.validationErrorsInitial.length) moqui.placeFieldErrors(this, { validationErrors: this.validationErrorsInitial });
+            // a keep-open dialog opened again after a submit: the values the user kept, for the fields this form has
+            const kept = this.mKeepOpen && this.mKeepOpen.keptValues;
+            if (kept) Object.keys(kept).forEach((name) => {
+                if (!(name in this.fields)) return;
+                this.fields[name] = kept[name];
+                this.fieldsOriginal[name] = kept[name];
+            });
+            // and what the user typed while the screen loaded again, as typed
+            const typed = this.mKeepOpen && this.mKeepOpen.keptTyped;
+            if (typed) Object.keys(typed).forEach((name) => { if (name in this.fields) this.fields[name] = typed[name]; });
         },
         template:
             '<q-form ref="qForm" @submit.prevent="submitForm" @reset.prevent="resetForm" autocapitalize="off" autocomplete="off">' +
@@ -2521,16 +2893,21 @@
                 let rest = null;
                 // the step form of a wizard: the wizard goes where the answer says (docs/ui/Qvt-Client.md, Wizard and stack panels)
                 const wizard = this.mWizard && this.mWizard.isStepForm(this) ? this.mWizard : null;
+                // in a keep-open dialog a good answer leaves the dialog open, its form started again (moqui.keepOpen)
+                const keep = !wizard && this.mKeepOpen && !moqui.responseHasErrors(resp) && keepOpen.applies(this) ? this.mKeepOpen : null;
                 if (resp && moqui.isPlainObject(resp)) {
                     rest = moqui.placeFieldErrors(this, resp);
-                    if (!wizard && resp.screenUrl && resp.screenUrl.length > 0) this.$root.setUrl(resp.screenUrl);
-                    else if (!wizard && resp.redirectUrl && resp.redirectUrl.length > 0) root.location.href = resp.redirectUrl;
+                    // the screen the answer names: when it is this one again, this form's focus-field takes the cursor (formFocus)
+                    if (!wizard && !keep && resp.screenUrl && resp.screenUrl.length > 0 && !moqui.responseHasErrors(resp)) formFocus.submit(this);
+                    if (!wizard && !keep && resp.screenUrl && resp.screenUrl.length > 0) this.$root.setUrl(resp.screenUrl);
+                    else if (!wizard && !keep && resp.redirectUrl && resp.redirectUrl.length > 0) root.location.href = resp.redirectUrl;
                 // an empty answer is a transition's type="none" response; other text that is not JSON is worth a warning
                 } else if (resp) console.warn("m-form non-JSON response");
                 let hidden;
-                if (this.submitHideId && this.submitHideId.length > 0) this.$root.hideContainer(this.submitHideId);
-                else if (this.mSubmitHide && !moqui.responseHasErrors(resp)) hidden = this.mSubmitHide.hide();
+                if (this.submitHideId && this.submitHideId.length > 0) { if (!keep || this.submitHideId !== keep.id) this.$root.hideContainer(this.submitHideId); }
+                else if (this.mSubmitHide && !keep && !moqui.responseHasErrors(resp)) hidden = this.mSubmitHide.hide();
                 if (this.submitReloadId && this.submitReloadId.length > 0) this.$root.reloadContainer(this.submitReloadId);
+                if (keep) keepOpen.submitted(keep, this, !(this.submitReloadId && this.submitReloadId.length > 0));
                 const showMessages = () => {
                     const notified = rest && moqui.notifyMessages(rest.messageInfos, rest.errors, rest.validationErrors);
                     if (this.submitMessage && this.submitMessage.length) {
@@ -2549,9 +2926,20 @@
         mounted() {
             if (this.mWizard) this.mWizard.addForm(this);
             const el = this.$refs.qForm.$el;
-            if (this.focusField && this.focusField.length) {
-                const target = el.querySelector('[name^="' + this.focusField + '"]');
-                if (target) { target.classList.add("default-focus"); target.focus(); }
+            // the focus-field is the dialog's default focus (m-dialog.focusFirst) and takes the cursor as formFocus says
+            const target = this.focusField && this.focusField.length ? formFocus.target(el, this.focusField) : null;
+            if (target) {
+                target.classList.add("default-focus");
+                const after = formFocus.again(this);
+                if (formFocus.drawn(this) && target.focus) {
+                    target.focus();
+                    // put there as the page was drawn: the screen's keys act in it while it is empty and untouched
+                    // a form-single's field only: not a list's row or add row (an entry list's add row types its first letter)
+                    if (!after && !(this.mScreen && this.mScreen.containerId) && !(el.closest && el.closest(".q-dialog, .table, .tbody")) && keymap.isText(target)) formFocus.place(target);
+                }
+            } else if (this.refocusField && formFocus.again(this, undefined, true)) {
+                const again = formFocus.target(el, this.refocusField) || formFocus.firstControl(el);
+                if (again && again.focus) again.focus();
             }
             el.addEventListener("click", (event) => {
                 const button = event.target.closest && event.target.closest('button[type="submit"], input[type="submit"], input[type="image"]');
@@ -2565,10 +2953,12 @@
         }
     });
 
-    // A form that goes to a screen: its fields become the query of the URL.
+    // A form that goes to a screen: its fields become the query of the URL. With a target other than _self (a link's
+    // target-window) the URL opens in that target, as an m-link's does: the screens' own address for a document, else the
+    // shell's. A form with body parameters, which do not go in a URL, stays in the shell.
     component("m-form-link", {
         name: "mFormLink",
-        props: { disable: Boolean, fieldsInitial: Object, action: { type: String, required: true }, focusField: String, noValidate: Boolean, bodyParameterNames: Array },
+        props: { disable: Boolean, fieldsInitial: Object, action: { type: String, required: true }, focusField: String, noValidate: Boolean, bodyParameterNames: Array, target: String },
         data() { return { fields: Object.assign({}, this.fieldsInitial), fieldsOriginal: Object.assign({}, this.fieldsInitial), buttonClicked: null }; },
         provide() { return { mForm: this }; },
         template:
@@ -2621,7 +3011,11 @@
                 if (btnName && btnValue && btnValue.trim().length) parms.push(encodeURIComponent(btnName) + "=" + encodeURIComponent(btnValue));
                 const parmStr = parms.join("&");
                 const url = this.action.indexOf("?") > 0 ? this.action + "&" + parmStr : this.action + "?" + parmStr;
-                this.$root.setUrl(url, bodyParameters);
+                if (qvt.opensWindow(this.target) && !bodyParameters) root.open(moqui.isExternalLink(url) ? url : qvt.windowHref(url, this.$root, root.location), this.target);
+                else {
+                    if (qvt.opensWindow(this.target)) console.info("m-form-link: " + this.action + " has body parameters, which do not go in a URL, so it opens in the shell and not in its target " + this.target);
+                    this.$root.setUrl(url, bodyParameters);
+                }
             },
             resetForm() { this.fields = Object.assign({}, this.fieldsInitial); },
             clearForm() { this.fields = {}; },
@@ -2806,7 +3200,7 @@
                         '<q-btn v-if="csvButton" dense flat no-caps icon="download" type="a" download :href="csvUrl" label="CSV"></q-btn>' +
                         '<slot name="nav"></slot>' +
                     '</div>' +
-                    '<div class="table q-table" :id="idVal+\'_table\'">' +
+                    '<div class="table q-table" :id="idVal+\'_table\'" :data-count="paginate && paginate.count" :data-page-index="paginate && paginate.pageIndex" :data-page-size="paginate && paginate.pageSize">' +
                         '<div v-if="!skipHeader" class="thead">' +
                             '<m-form-link v-if="headerForm && !headerDialog" :name="idVal+\'_header\'" :id="idVal+\'_header\'" :action="$root.currentLinkPath" :fields-initial="searchObj" v-slot:default="formProps">' +
                                 '<slot name="headerForm" :search="formProps.fields"></slot>' +
@@ -2818,7 +3212,7 @@
                         '</div>' +
                         '<div class="tbody">' +
                             '<template v-for="(fields, rowIndex) in rowList" :key="rowIndex">' +
-                                '<div class="tr" :class="{selected:selected[rowIndex]}">' +
+                                '<div class="tr" :class="{selected:selected[rowIndex]}" :tabindex="rowIndex === 0 ? 0 : -1">' +
                                     '<div v-if="selection" class="td m-sel"><q-checkbox dense size="sm" :model-value="!!selected[rowIndex]" @update:model-value="selected[rowIndex] = $event"></q-checkbox></div>' +
                                     '<slot name="row" :fields="fields" :row-index="rowIndex" :selected="!!selected[rowIndex]"></slot>' +
                                 '</div>' +
@@ -2912,7 +3306,10 @@
             this.searchObj = Object.assign({}, this.search || this.$root.currentParameters);
             this.fetchRows();
             moqui.registerScreenForm(this);
+            listKeys.settle(this.$el);
         },
+        // one row the one Tab lands on, whatever rows a sort, a page or a fetch left (moqui.listKeys)
+        updated() { listKeys.settle(this.$el); },
         beforeUnmount() { moqui.unregisterScreenForm(this); }
     });
 
@@ -2965,8 +3362,12 @@
     component("m-field", {
         name: "mField",
         inheritAttrs: false,
-        props: { label: String, bgColor: String, disable: Boolean, borderless: Boolean },
-        template: '<q-field dense :outlined="!borderless" :borderless="borderless" stack-label hide-bottom-space :label="label" :bg-color="bgColor" :disable="disable" v-bind="$attrs" :model-value="1"><template v-slot:control><slot></slot></template></q-field>'
+        // compactText: it only shows a value (an anchor link in a form-single field box the macros mark m-field-ro), so under compact
+        // density it is label and value text, as m-display's
+        props: { label: String, bgColor: String, disable: Boolean, borderless: Boolean, compactText: Boolean },
+        computed: { textForm() { return this.compactText && moqui.densityState.compact; } },
+        template: '<dl v-if="textForm" class="m-field-text"><dt class="m-field-text-label" :title="label">{{label}}</dt><dd class="m-field-text-value"><slot></slot></dd></dl>' +
+            '<q-field v-else dense :outlined="!borderless" :borderless="borderless" stack-label hide-bottom-space :label="label" :bg-color="bgColor" :disable="disable" v-bind="$attrs" :model-value="1"><template v-slot:control><slot></slot></template></q-field>'
     });
 
     component("m-date-time", {
@@ -3056,17 +3457,95 @@
         return dates.formatDate(dates.addToDate(date, { [change[1]]: (shift ? -1 : 1) * change[2] }), format);
     };
 
-    moqui.dateOffsets = [{ value: "0", label: "This" }, { value: "-1", label: "Last" }, { value: "1", label: "Next" }, { value: "-2", label: "-2" },
-        { value: "2", label: "+2" }, { value: "-3", label: "-3" }, { value: "-4", label: "-4" }, { value: "-6", label: "-6" }, { value: "-12", label: "-12" }];
+    // The offsets and periods of a date-period. The offset labels here are for no period yet; once a period is chosen each offset
+    // reads as the range it gives (offsetOptions, moqui.periodLabel).
+    moqui.dateOffsets = ["0", "-1", "1", "-2", "2", "-3", "-4", "-6", "-12"].map((value) => ({ value, label: value }));
     moqui.datePeriods = [{ value: "day", label: "Day" }, { value: "7d", label: "7 Days" }, { value: "30d", label: "30 Days" }, { value: "week", label: "Week" },
         { value: "weeks", label: "Weeks" }, { value: "month", label: "Month" }, { value: "months", label: "Months" }, { value: "quarter", label: "Quarter" },
-        { value: "year", label: "Year" }, { value: "7r", label: "+/-7d" }, { value: "30r", label: "+/-30d" }];
+        { value: "year", label: "Year" }, { value: "7r", label: "±7 Days" }, { value: "30r", label: "±30 Days" }];
+    // An offset with no period: This, Last, Next, 2 Back, 2 Ahead.
+    moqui.offsetLabel = (offset) => {
+        const count = Number.parseInt(String(offset ?? "0"), 10) || 0;
+        if (count >= -1 && count <= 1) return locText(["Last", "This", "Next"][count + 1]);
+        return locText(count < 0 ? "{0} Back" : "{0} Ahead").split("{0}").join(String(Math.abs(count)));
+    };
+    // The name of a period choice, the range of the server's getPeriodRange in words: "Last 90 Days" for 30d at -3, "This Month",
+    // "2 Quarters Ago". The same rules as ec.user.getPeriodLabel (crates/moqui-core/src/script/host/user.rs).
+    moqui.periodLabel = (period, poffset) => {
+        const T = (text, count) => locText(text).split("{0}").join(String(count));
+        period = String(period ?? "").trim().toLowerCase() || "day";
+        const offset = Number.parseInt(String(poffset ?? "0").trim() || "0", 10) || 0;
+        const days = /^(\d+)([dr])$/.exec(period);
+        if (days) {
+            const count = Number(days[1]);
+            if (days[2] === "r") return T("±{0} Days", Math.max(Math.abs(offset), 1) * count);
+            return offset < 0 ? T("Last {0} Days", -offset * count) : T("Next {0} Days", (offset + 1) * count);
+        }
+        const units = { day: "Day", week: "Week", weeks: "Week", month: "Month", months: "Month", quarter: "Quarter", year: "Year" };
+        const unit = units[period] || "Day";
+        if (period === "weeks" || period === "months") {
+            if (offset >= -1 && offset <= 1) return T("This " + unit);
+            return offset < 0 ? T("Last {0} " + unit + "s", -offset) : T("Next {0} " + unit + "s", offset);
+        }
+        if (unit === "Day" && offset >= -1 && offset <= 1) return T(["Yesterday", "Today", "Tomorrow"][offset + 1]);
+        if (offset >= -1 && offset <= 1) return T(["Last ", "This ", "Next "][offset + 1] + unit);
+        return offset < 0 ? T("{0} " + unit + "s Ago", -offset) : T("In {0} " + unit + "s", offset);
+    };
+    // The dates a period choice covers, [first, last] as yyyy-MM-dd with the last inclusive, from `pdate` (yyyy-MM-dd) or today in the
+    // user's zone; null for a date that does not read. crates/moqui-entity/src/period.rs in JavaScript (the week starts on Sunday).
+    moqui.periodRange = (period, poffset, pdate) => {
+        const today = moqui.l10n && moqui.l10n.dayKey ? moqui.l10n.dayKey(Date.now()) : new Date().toISOString().slice(0, 10);
+        const basisText = /^\d{4}-\d\d-\d\d$/.test(String(pdate || "")) ? String(pdate) : today;
+        const [y, m, d] = basisText.split("-").map(Number);
+        const basis = Date.UTC(y, m - 1, d);
+        if (!Number.isFinite(basis)) return null;
+        const DAY = 86400000;
+        const addDays = (at, days) => at + days * DAY;
+        const addMonths = (at, months) => { const date = new Date(at); return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, date.getUTCDate()); };
+        const monthStart = (at) => { const date = new Date(at); return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1); };
+        const weekStart = (at) => addDays(at, -new Date(at).getUTCDay());
+        period = String(period ?? "").trim().toLowerCase() || "day";
+        const offset = Number.parseInt(String(poffset ?? "0").trim() || "0", 10) || 0;
+        let range;
+        const days = /^(\d+)([dr])$/.exec(period);
+        if (days && days[2] === "d") {
+            const count = Number(days[1]);
+            range = offset < 0 ? [addDays(basis, offset * count + 1), addDays(basis, 1)] : [basis, addDays(basis, (offset + 1) * count)];
+        } else if (days) {
+            const around = Math.max(Math.abs(offset), 1) * Number(days[1]);
+            range = [addDays(basis, -around), addDays(basis, around + 1)];
+        } else if (period === "week") {
+            const from = addDays(weekStart(basis), offset * 7);
+            range = [from, addDays(from, 7)];
+        } else if (period === "weeks") {
+            const week = weekStart(basis);
+            range = offset < 0 ? [addDays(week, (offset + 1) * 7), addDays(week, 7)] : [week, addDays(week, (offset === 0 ? 1 : offset) * 7)];
+        } else if (period === "month") {
+            const from = addMonths(monthStart(basis), offset);
+            range = [from, addMonths(from, 1)];
+        } else if (period === "months") {
+            const month = monthStart(basis);
+            range = offset < 0 ? [addMonths(month, offset + 1), addMonths(month, 1)] : [month, addMonths(month, offset === 0 ? 1 : offset)];
+        } else if (period === "quarter") {
+            const date = new Date(basis);
+            const from = addMonths(Date.UTC(date.getUTCFullYear(), Math.floor(date.getUTCMonth() / 3) * 3, 1), offset * 3);
+            range = [from, addMonths(from, 3)];
+        } else if (period === "year") {
+            const from = Date.UTC(new Date(basis).getUTCFullYear() + offset, 0, 1);
+            range = [from, Date.UTC(new Date(from).getUTCFullYear() + 1, 0, 1)];
+        } else {
+            const from = addDays(basis, offset);
+            range = [from, addDays(from, 1)];
+        }
+        const text = (at) => new Date(at).toISOString().slice(0, 10);
+        return [text(range[0]), text(Math.max(range[0], range[1] - DAY))];
+    };
 
     component("m-date-period", {
         name: "mDatePeriod",
         props: { fields: { type: Object, required: true }, name: { type: String, required: true }, id: String, allowEmpty: Boolean,
             fromThruType: { type: String, default: "date" }, form: String, tooltip: String, label: String },
-        data() { return { fromThruMode: false, dateOffsets: moqui.dateOffsets.slice(), datePeriods: moqui.datePeriods.slice(), fieldsOriginal: Object.assign({}, this.fields) }; },
+        data() { return { fromThruMode: false, fieldsOriginal: Object.assign({}, this.fields) }; },
         template:
             '<div v-if="fromThruMode" class="row">' +
                 '<m-date-time :name="name+\'_from\'" :id="id+\'_from\'" :label="label+\' From\'" :form="form" :type="fromThruType" v-model="fields[name+\'_from\']"></m-date-time>' +
@@ -3093,12 +3572,12 @@
                 '</template>' +
                 '<template v-slot:append>' +
                     '<q-btn flat dense no-caps size="sm" icon="event_repeat" :aria-label="controlLabels.choosePeriod" :round="!periodText" :label="periodText || undefined" :color="periodText ? \'primary\' : \'grey-6\'">' +
-                        '<q-tooltip>{{controlLabels.choosePeriod}}</q-tooltip>' +
+                        '<q-tooltip>{{periodDates || controlLabels.choosePeriod}}</q-tooltip>' +
                         '<q-menu class="m-date-period-options q-pa-sm"><div class="column q-gutter-y-xs">' +
                             '<q-select dense outlined options-dense emit-value map-options hide-bottom-space v-model="fields[name+\'_period\']"' +
-                                ' :name="name+\'_period\'" :bg-color="changed(name+\'_period\')" stack-label label="Period" :options="datePeriods" :form="form" behavior="menu"></q-select>' +
+                                ' :name="name+\'_period\'" :bg-color="changed(name+\'_period\')" stack-label :label="controlLabels.period" :options="periodOptions" :clearable="allowEmpty" :form="form" behavior="menu"></q-select>' +
                             '<q-select dense outlined options-dense emit-value map-options hide-bottom-space v-model="fields[name+\'_poffset\']"' +
-                                ' :name="name+\'_poffset\'" :bg-color="changed(name+\'_poffset\')" stack-label label="Offset" :options="dateOffsets" :form="form" behavior="menu"></q-select>' +
+                                ' :name="name+\'_poffset\'" :bg-color="changed(name+\'_poffset\')" stack-label :label="controlLabels.offset" :options="offsetOptions" :clearable="allowEmpty" :form="form" behavior="menu"></q-select>' +
                         '</div></q-menu>' +
                     '</q-btn>' +
                 '</template>' +
@@ -3111,21 +3590,36 @@
             controlLabels() {
                 const label = (text) => fieldControlLabel(text, this.label, this.name);
                 return { periodMode: label("Use a period for {field}"), rangeMode: label("Use a date range for {field}"),
-                    choosePeriod: label("Choose a period for {field}"), clear: label("Clear {field} filter") };
+                    choosePeriod: label("Choose a period for {field}"), clear: label("Clear {field} filter"),
+                    period: locText("Period"), offset: locText("Offset") };
             },
-            // the choice as its labels, "Last Month"; empty until a period or an offset is chosen
+            chosenPeriod() { const period = this.fields[this.name + "_period"]; return period === undefined || period === null ? "" : String(period); },
+            chosenOffset() { const offset = this.fields[this.name + "_poffset"]; return offset === undefined || offset === null ? "" : String(offset); },
+            periodOptions() { return moqui.datePeriods.map((option) => ({ value: option.value, label: locText(option.label) })); },
+            // each offset as the range it gives with the chosen period ("Last 90 Days" for -3 with 30 Days), else This, Last, 2 Back
+            offsetOptions() {
+                return moqui.dateOffsets.map((option) => ({ value: option.value,
+                    label: this.chosenPeriod ? moqui.periodLabel(this.chosenPeriod, option.value) : moqui.offsetLabel(option.value) }));
+            },
+            // the choice as the range it names, "Last 90 Days"; empty until a period or an offset is chosen
             periodText() {
-                const labelOf = (list, value) => { const found = list.find((option) => option.value === String(value)); return found ? found.label : String(value); };
-                const parts = [];
-                const offset = this.fields[this.name + "_poffset"];
-                const period = this.fields[this.name + "_period"];
-                if (offset !== undefined && offset !== null && offset !== "") parts.push(labelOf(this.dateOffsets, offset));
-                if (period !== undefined && period !== null && period !== "") parts.push(labelOf(this.datePeriods, period));
-                return parts.join(" ");
+                if (this.chosenPeriod) return moqui.periodLabel(this.chosenPeriod, this.chosenOffset || "0");
+                return this.chosenOffset ? moqui.offsetLabel(this.chosenOffset) : "";
+            },
+            // the dates of the chosen period, "2026-09-08 to 2026-12-06", for the button's tooltip
+            periodDates() {
+                if (!this.chosenPeriod) return "";
+                const range = moqui.periodRange(this.chosenPeriod, this.chosenOffset || "0", this.fields[this.name + "_pdate"]);
+                return range ? this.periodText + ": " + range[0] + " " + locText("to##period") + " " + range[1] : "";
             }
         },
         methods: {
-            toggleMode() { this.fromThruMode = !this.fromThruMode; },
+            // one mode at a time: the server reads a period before from and thru, so the mode left is cleared
+            toggleMode() {
+                this.fromThruMode = !this.fromThruMode;
+                const cleared = this.fromThruMode ? ["_period", "_poffset", "_pdate"] : ["_from", "_thru"];
+                cleared.forEach((suffix) => { this.fields[this.name + suffix] = null; });
+            },
             hideDate() { if (this.$refs.qDateProxy) this.$refs.qDateProxy.hide(); },
             clearAll() { ["_pdate", "_poffset", "_period", "_from", "_thru"].forEach((suffix) => { this.fields[this.name + suffix] = null; }); },
             changed(name) { return moqui.equalsOrPlaceholder(this.fields[name], this.fieldsOriginal[name]) ? "" : (this.$q.dark.isActive ? "blue-10" : "blue-1"); }
@@ -3137,23 +3631,118 @@
         }
     });
 
+    // A time range of two date math texts (now-7d, now/d, a date): one labeled field named by the range ("Last 7 days", or the two
+    // texts), whose menu has the quick ranges (moqui.timeRanges, as the dashboard's time picker) and the From and Through texts to
+    // type, each with a calendar. It posts fields[fromName] and fields[thruName]; the server resolves them (search/time.rs).
+    component("m-time-range", {
+        name: "mTimeRange",
+        props: { fields: { type: Object, required: true }, name: String, id: String, fromName: { type: String, default: "from" },
+            thruName: { type: String, default: "thru" }, form: String, tooltip: String, label: String },
+        data() { return { open: false, drafts: { from: "", thru: "" } }; },
+        template:
+            '<div class="m-time-range row no-wrap items-center">' +
+                '<input type="hidden" :name="fromName" :value="fields[fromName] || \'\'" :form="form">' +
+                '<input type="hidden" :name="thruName" :value="fields[thruName] || \'\'" :form="form">' +
+                '<q-field dense outlined stack-label :label="label" :for="id" class="cursor-pointer" style="min-width:14em" tabindex="0"' +
+                        ' role="button" aria-haspopup="dialog" :aria-expanded="open ? \'true\' : \'false\'" :aria-label="labels.choose + (rangeText ? \': \' + rangeText : \'\')"' +
+                        ' @keydown.enter.prevent="open = true" @keydown.space.prevent="open = true">' +
+                    '<template v-slot:prepend><q-icon name="schedule" size="xs"></q-icon></template>' +
+                    '<template v-slot:control><div :id="id" class="self-center no-outline">{{rangeText}}</div></template>' +
+                    '<template v-slot:append><q-icon name="arrow_drop_down"></q-icon></template>' +
+                    '<q-tooltip v-if="tooltip || rangeDetail">{{tooltip || rangeDetail}}</q-tooltip>' +
+                    '<q-menu v-model="open" class="m-time-range-menu" @before-show="reset">' +
+                        '<div class="row no-wrap q-pa-sm q-gutter-md">' +
+                            '<div class="column q-gutter-y-sm" style="min-width:15em">' +
+                                '<div class="text-caption text-weight-medium">{{labels.custom}}</div>' +
+                                '<template v-for="part in parts" :key="part.key">' +
+                                    '<q-input dense outlined stack-label :label="part.label" v-model="drafts[part.key]" :class="\'m-time-range-\' + part.key"' +
+                                            ' @keydown.enter.prevent="apply">' +
+                                        '<template v-slot:append>' +
+                                            '<q-btn flat round dense size="sm" icon="event" :aria-label="part.pick" @click.stop>' +
+                                                '<q-popup-proxy cover transition-show="scale" transition-hide="scale">' +
+                                                    '<q-date :model-value="dayOf(drafts[part.key])" mask="YYYY-MM-DD" today-btn' +
+                                                        ' @update:model-value="(day) => { drafts[part.key] = day; }" v-close-popup></q-date>' +
+                                                '</q-popup-proxy>' +
+                                            '</q-btn>' +
+                                        '</template>' +
+                                    '</q-input>' +
+                                '</template>' +
+                                '<div class="text-caption text-grey-7">{{labels.hint}}</div>' +
+                                '<q-btn dense unelevated no-caps color="primary" class="m-time-range-apply" :label="labels.apply" @click="apply"></q-btn>' +
+                            '</div>' +
+                            '<div class="column">' +
+                                '<div class="text-caption text-weight-medium">{{labels.quick}}</div>' +
+                                '<q-list dense class="m-time-range-quick" style="columns:2">' +
+                                    '<q-item v-for="range in quickRanges" :key="range.from + \'|\' + range.thru" clickable v-close-popup' +
+                                            ' :active="range.from === fields[fromName] && range.thru === (fields[thruName] || \'now\')" @click="choose(range)">' +
+                                        '<q-item-section>{{range.text}}</q-item-section>' +
+                                    '</q-item>' +
+                                '</q-list>' +
+                            '</div>' +
+                        '</div>' +
+                    '</q-menu>' +
+                '</q-field>' +
+            '</div>',
+        computed: {
+            labels() {
+                return { choose: fieldControlLabel("Choose a time range for {field}", this.label, this.name), custom: locText("From and through"),
+                    quick: locText("Quick ranges"), apply: locText("Apply time range"), hint: locText("A time such as now-7d, now/d or 2026-11-01") };
+            },
+            parts() {
+                return [{ key: "from", label: locText("From"), pick: fieldControlLabel("Choose a from date for {field}", this.label, this.name) },
+                    { key: "thru", label: locText("Through"), pick: fieldControlLabel("Choose a through date for {field}", this.label, this.name) }];
+            },
+            quickRanges() { return moqui.timeRanges.map((range) => Object.assign({ text: moqui.timeRangeName(range) }, range)); },
+            // "Last 7 days", or the two texts
+            rangeText() {
+                const from = this.fields[this.fromName], thru = this.fields[this.thruName];
+                if (!from && !thru) return "";
+                return moqui.timeRangeName({ from, thru }) || (from || "") + " – " + (thru || "now");
+            },
+            rangeDetail() {
+                const from = this.fields[this.fromName], thru = this.fields[this.thruName];
+                return from && moqui.timeRangeName({ from, thru }) ? from + " – " + (thru || "now") : "";
+            }
+        },
+        methods: {
+            reset() { this.drafts.from = this.fields[this.fromName] || ""; this.drafts.thru = this.fields[this.thruName] || ""; },
+            dayOf(text) { return /^\d{4}-\d\d-\d\d/.test(String(text || "")) ? String(text).slice(0, 10) : null; },
+            choose(range) { this.fields[this.fromName] = range.from; this.fields[this.thruName] = range.thru; },
+            apply() {
+                // a text left empty keeps what the field had
+                this.fields[this.fromName] = String(this.drafts.from || "").trim() || this.fields[this.fromName] || "now-7d";
+                this.fields[this.thruName] = String(this.drafts.thru || "").trim() || this.fields[this.thruName] || "now";
+                this.open = false;
+            }
+        }
+    });
+
     // The display of a value: the text, or with label-wrapper a read-only field with the label. With value-url the text is fetched
     // from a transition when the fields it depends on change.
     component("m-display", {
         name: "mDisplay",
         props: { modelValue: [String, Number], display: String, valueUrl: String, valueParameters: Object, dependsOn: Object, dependsOptional: Boolean, valueLoadInit: Boolean,
-            fields: Object, tooltip: String, label: String, labelWrapper: Boolean, name: String, id: String },
+            fields: Object, tooltip: String, label: String, labelWrapper: Boolean, compactText: Boolean, name: String, id: String },
         emits: ["update:modelValue"],
         data() { return { curDisplay: this.display, loading: false }; },
+        // Under compact density (moqui.densityState) a label-wrapper display with compact-text (the macros give it to a display in a
+        // form-single field box that only shows values, m-field-ro) is label and value text, not a read-only field box: a
+        // description list of its one term and value (the label muted, an m-id value in the mono font, a number right aligned).
         template:
-            '<q-input v-if="labelWrapper" dense outlined readonly stack-label autogrow :model-value="displayValue" :label="label" :for="id" :name="name" :loading="loading">' +
+            '<dl v-if="labelWrapper && textForm" class="m-field-text"><dt class="m-field-text-label" :id="id ? id + \'_label\' : undefined" :title="label">{{label}}</dt>' +
+                '<dd class="m-field-text-value" :id="id">{{displayValue}}<q-spinner v-if="loading" size="1em" class="q-ml-xs"></q-spinner>' +
+                '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip></dd></dl>' +
+            '<q-input v-else-if="labelWrapper" dense outlined readonly stack-label autogrow :model-value="displayValue" :label="label" :for="id" :name="name" :loading="loading">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
             '</q-input>' +
             '<span v-else :id="id">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip><slot></slot>' +
                 '{{displayValue}}' +
             '</span>',
-        computed: { displayValue() { return this.curDisplay && this.curDisplay.length ? this.curDisplay : this.modelValue; } },
+        computed: {
+            displayValue() { return this.curDisplay && this.curDisplay.length ? this.curDisplay : this.modelValue; },
+            textForm() { return this.compactText && moqui.densityState.compact; }
+        },
         watch: { display(value) { this.curDisplay = value; } },
         methods: {
             populateFromUrl() {
@@ -3233,7 +3822,11 @@
         name: "mDropDown",
         mixins: [fieldMixin],
         props: { modelValue: [Array, String, Number], options: { type: Array, default: () => [] }, combo: Boolean, allowEmpty: Boolean, multiple: Boolean,
+            // required checks the selected value; as a plain attribute it would reach the search input, which is empty once a value is chosen
+            required: Boolean,
             requiredManualSelect: Boolean, submitOnSelect: Boolean, optionsUrl: String, optionsParameters: Object, optionsLoadInit: Boolean, serverSearch: Boolean,
+            // "get" for a transition declared method="get", which answers no POST: the parameters go in the query
+            optionsMethod: String,
             serverDelay: { type: Number, default: 300 }, serverMinLength: { type: Number, default: 1 }, labelField: { type: String, default: "label" },
             valueField: { type: String, default: "value" }, dependsOn: Object, dependsOptional: Boolean, form: String, fields: Object, tooltip: String,
             label: String, name: String, id: String, disable: Boolean, onSelectGoTo: String,
@@ -3248,7 +3841,7 @@
                     ' dense outlined options-dense use-input :use-chips="multiple" :name="name" :for="id" :form="form"' +
                     ' :input-debounce="serverSearch ? serverDelay : 100" @filter="filterFn" :clearable="allowEmpty||multiple" :disable="disable"' +
                     ' :multiple="multiple" :emit-value="!onSelectGoTo" map-options behavior="menu" :new-value-mode="combo ? \'add-unique\' : undefined"' +
-                    ' :rules="[val => allowEmpty||multiple||combo||val===\'\'||(val&&val.length)||t(\'Please select an option\')]"' +
+                    ' :rules="[val => (required ? hasValue(val) : (allowEmpty||multiple||combo||val===\'\'||(val&&val.length)))||t(\'Please select an option\')]"' +
                     ' stack-label hide-bottom-space no-error-icon :label="label || undefined" :loading="loading" :bg-color="bg" :options="curOptions" v-bind="errorAttrs">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
                 '<template v-slot:no-option><q-item><q-item-section class="text-grey">No results</q-item-section></q-item></template>' +
@@ -3263,6 +3856,7 @@
         } },
         methods: {
             t(text) { return moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text; },
+            hasValue(value) { return Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined && value !== ""; },
             handleInput(value) {
                 if (this.onSelectGoTo && this.onSelectGoTo.length) {
                     if (value && value[this.onSelectGoTo]) this.$root.setUrl(value[this.onSelectGoTo]);
@@ -3319,7 +3913,8 @@
                     return;
                 }
                 this.loading = true;
-                moqui.request(this.optionsUrl, { method: "POST", params: reqData }).then((result) => {
+                const method = String(this.optionsMethod || "").toUpperCase() === "GET" ? "GET" : "POST";
+                moqui.request(this.optionsUrl, { method, params: reqData }).then((result) => {
                     this.loading = false;
                     const data = result.json;
                     const list = Array.isArray(data) ? data : data && data.options;
@@ -4705,8 +5300,9 @@
                     source = { selected: !sel.empty, from: sel.from, to: sel.to, text: sel.empty ? moqui.richText.toPlain(this.local) : editor.state.doc.textBetween(sel.from, sel.to, "\n\n") };
                 } else return;
                 const languages = item.key === "translate" && assist.textLanguages ? assist.textLanguages() : [];
-                this.proposal = { token: "", key: item.key, state: "loading", label: assist.labels.proposing, source, plain: this.isPlain, text: "",
-                    error: "", labels: assist.labels, languages, language: languages.length ? languages[0].code : "" };
+                const labels = assist.namedLabels ? assist.namedLabels() : assist.labels;
+                this.proposal = { token: "", key: item.key, state: "loading", label: labels.proposing, source, plain: this.isPlain, text: "",
+                    error: "", labels, languages, language: languages.length ? languages[0].code : "" };
                 this.runProposal();
             },
             // The proposal's action on the text it was asked for (its source, whatever the selection is now), in the language
@@ -6149,38 +6745,61 @@
     // How a status-bar draws what org.moqui.ui.StatusServices.get#StatusBar answered (style-guide §3.3, §5.2): each stage a chip,
     // the current one filled in its color, a done one tinted with a check, one to come outlined and muted; each transition a
     // button, the next stage the filled primary action, the others tonal (negative for those that end badly), with the
-    // confirmation "Label: title?". Pure, for the node tests; m-status-bar binds what it gives.
+    // confirmation "Label: title?". labels (a server-static screen's status-bar labels, read as moqui.listViews.labels reads a
+    // board's column-labels) titles a stage, the current status and a transition without a name of its own (named) by status id
+    // over the description. Pure, for the node tests; m-status-bar binds what it gives.
     moqui.statusBarView = (bar, options) => {
         const opts = options || {};
         const data = bar && typeof bar === "object" ? bar : {};
+        const titles = opts.labels ? moqui.listViews.labels(opts.labels) : null;
+        const titled = (statusId, label) => (titles && Object.prototype.hasOwnProperty.call(titles, String(statusId)) ? titles[String(statusId)] : label);
         const color = (value) => (value === null || value === undefined || value === "" ? "grey-7" : String(value));
         const stages = (Array.isArray(data.stages) ? data.stages : []).filter((stage) => stage && stage.statusId).map((stage) => {
             const state = stage.state === "current" || stage.state === "done" ? stage.state : "todo";
             const chip = state === "current" ? { color: color(stage.color), "text-color": "white", class: "q-ma-none text-weight-medium m-status-current" } :
                 state === "done" ? { icon: "sym_o_check", class: "q-ma-none m-tonal text-grey-8 m-status-done" } :
                     { outline: true, class: "q-ma-none text-grey-7 m-status-todo" };
-            return { statusId: String(stage.statusId), label: String(stage.label || stage.statusId), state, chip };
+            return { statusId: String(stage.statusId), label: String(titled(stage.statusId, stage.label) || stage.statusId), state, chip };
         });
         const title = opts.title ? String(opts.title) : "";
         const buttons = (Array.isArray(data.transitions) ? data.transitions : []).filter((tr) => tr && tr.toStatusId).map((tr) => {
-            const label = String(tr.label || tr.toStatusId);
+            const label = String((tr.named ? tr.label : titled(tr.toStatusId, tr.label)) || tr.toStatusId);
             const button = tr.isNext ? { color: "primary", class: "m-status-next" } :
                 { class: "m-btn-tonal " + (tr.isDanger ? "text-negative" : "text-primary") };
             return { toStatusId: String(tr.toStatusId), label, isNext: !!tr.isNext, isDanger: !!tr.isDanger, button,
                 confirm: opts.confirm === false ? null : label + (title ? ": " + title : "") + "?" };
         });
-        return { current: data.current || null, stages, buttons };
+        const current = data.current && titles && data.current.statusId != null ?
+            Object.assign({}, data.current, { label: titled(data.current.statusId, data.current.label) }) : data.current || null;
+        return { current, stages, buttons };
     };
 
     // The status-bar element: the stage chips and, with an action (the transition), the buttons that post it with the new status
     // in parameterName and the parameters, each in an m-form, so the answer (the screen again, with the new status) is followed
     // as any form's. The server-merged macros write the bar's data in; a server-static screen gives the status and the bar is
     // asked of the root screen's statusBar transition (barUrl), again when the status changes.
+    // A status-bar's shortcuts (F2 on its buttons): "OrderApproved:a, OrderCompleted:F", or a map, to {statusId: key}, each key one
+    // character that is not a space, as a shortcut attribute is read (ScreenQvt.js keyOf).
+    moqui.statusShortcuts = (value) => {
+        const out = {};
+        const add = (statusId, key) => {
+            const id = String(statusId === null || statusId === undefined ? "" : statusId).trim();
+            const chars = Array.from(String(key === null || key === undefined ? "" : key).trim());
+            if (id && chars.length === 1 && !/[\s\x00-\x1f\x7f-\x9f]/.test(chars[0])) out[id] = chars[0];
+        };
+        if (value && typeof value === "object" && !Array.isArray(value)) Object.keys(value).forEach((id) => add(id, value[id]));
+        else String(value || "").split(",").forEach((pair) => { const at = pair.indexOf(":"); if (at > 0) add(pair.slice(0, at), pair.slice(at + 1)); });
+        return out;
+    };
+
+    // shortcuts: the screen keys of its buttons by the status they move to (moqui.statusShortcuts), pressed as a click like any
+    // data-shortcut element (moqui.keymap.screenBindings), so the confirmation is the button's.
     component("m-status-bar", {
         name: "mStatusBar",
         props: { id: String, bar: Object, barUrl: { type: String, default: "/statusBar" }, statusId: String, statusTypeId: String, statusFlowId: String,
             stages: [Array, String], allowedStatusIds: [Array, String], readOnly: Boolean, action: String, parameters: Object,
-            parameterName: { type: String, default: "statusId" }, title: String, confirm: { type: Boolean, default: true } },
+            parameterName: { type: String, default: "statusId" }, title: String, confirm: { type: Boolean, default: true }, labels: [Object, Array, String],
+            shortcuts: [Object, String] },
         data() { return { loaded: null }; },
         template:
             '<div class="m-status-bar row items-center" :id="id" :data-status="view.current ? view.current.statusId : null">' +
@@ -6193,12 +6812,15 @@
                 '<div v-if="action && view.buttons.length" class="m-status-actions row items-center">' +
                     '<m-form v-for="item in view.buttons" :key="item.toStatusId" :action="action" :fields-initial="fieldsOf(item)" class="m-status-form">' +
                         '<q-btn dense no-caps unelevated type="submit" v-bind="item.button" :label="item.label" :data-confirm="item.confirm"' +
-                            ' :data-to-status="item.toStatusId"></q-btn>' +
+                            ' :data-to-status="item.toStatusId" :data-shortcut="keys[item.toStatusId] || undefined"' +
+                            ' :aria-keyshortcuts="keys[item.toStatusId] ? moqui.keymap.shortcutAria(keys[item.toStatusId]) : undefined">' +
+                            '<span v-if="keys[item.toStatusId]" class="m-kbd m-shortcut" aria-hidden="true">{{keys[item.toStatusId]}}</span></q-btn>' +
                     '</m-form>' +
                 '</div>' +
             '</div>',
         computed: {
-            view() { return moqui.statusBarView(this.bar || this.loaded, { title: this.title, confirm: this.confirm }); },
+            view() { return moqui.statusBarView(this.bar || this.loaded, { title: this.title, confirm: this.confirm, labels: this.labels }); },
+            keys() { return moqui.statusShortcuts(this.shortcuts); },
             requestKey() {
                 if (this.bar) return null;
                 const list = (value) => (Array.isArray(value) ? value.join(",") : value || "");
@@ -6257,14 +6879,14 @@
             return ["list"].concat(board ? ["board"] : [], calendar ? ["calendar"] : [], tree ? ["tree"] : []);
         },
         // The board as grouped by field (view-board group-fields): the board itself for its own group-field, else the board with that
-        // field, the group's columns and flow (a status field's), and none of the default field's column-order, status type and
-        // parameter name.
+        // field, the group's columns and flow (a status field's), and none of the default field's column-order, column-labels, status
+        // type and parameter name.
         boardFor(board, field) {
             if (!board || !field || field === board.groupField) return board;
             const group = (board.groups || []).find((entry) => entry.field === field);
             if (!group) return board;
-            return Object.assign({}, board, { groupField: field, columns: group.columns || null, flow: group.flow || null, columnOrder: [], statusTypeId: null,
-                statusFlowId: null, parameterName: null });
+            return Object.assign({}, board, { groupField: field, columns: group.columns || null, flow: group.flow || null, columnOrder: [], columnLabels: null,
+                statusTypeId: null, statusFlowId: null, parameterName: null });
         },
         // The find of the list's screen without its paging and the client's own keys, for a request of the views (range-find,
         // all-rows, a tree's level); without the names in drop (a tree's parent field and its operators)
@@ -6293,6 +6915,29 @@
             return lvText(value).split(",").map((item) => item.trim()).filter((item) => item);
         },
         isStatusField(name) { return /^statusId$|StatusId$/.test(lvText(name)); },
+        // a board's column-labels (columnLabels): an object of a column's value to its title, each an own property (looked up with
+        // hasOwnProperty, so a value such as constructor is no inherited member), from an object, a Map, value:title comma text or a
+        // list of value:title texts or [value, title] pairs (a server-static screen's expression); a value with an empty title is
+        // left out
+        labels(value) {
+            const out = {};
+            const put = (key, title) => {
+                const name = lvText(key).trim();
+                const text = lvText(title).trim();
+                if (name && text) Object.defineProperty(out, name, { value: text, enumerable: true, writable: true, configurable: true });
+            };
+            const pair = (entry) => {
+                if (Array.isArray(entry)) { put(entry[0], entry[1]); return; }
+                const text = lvText(entry);
+                const cut = text.indexOf(":");
+                if (cut > 0) put(text.slice(0, cut), text.slice(cut + 1));
+            };
+            if (typeof value === "string") value.split(",").forEach(pair);
+            else if (Array.isArray(value)) value.forEach(pair);
+            else if (value instanceof Map) value.forEach((title, key) => put(key, title));
+            else if (value && typeof value === "object") Object.keys(value).forEach((key) => put(key, value[key]));
+            return out;
+        },
         // a row's text for a field: what the list shows (its _display text) when the row has one, else the value
         text(row, field) {
             if (!row || !field) return "";
@@ -6343,8 +6988,12 @@
             const cfg = board || {};
             const group = cfg.groupField;
             const given = Array.isArray(known) ? known : [];
+            // column-labels: the app's titles of the columns it names, over the descriptions
+            const titles = lv.labels(cfg.columnLabels);
+            const titleOf = (key) => (Object.prototype.hasOwnProperty.call(titles, key) ? titles[key] : "");
             const columns = [];
-            const byValue = {};
+            // by a column's value, with no prototype: a value such as constructor is no inherited member
+            const byValue = Object.create(null);
             const labelInRows = (value) => {
                 const hit = (items || []).find((item) => lvText(item.row[group]) === value);
                 return hit ? lv.text(hit.row, group) : "";
@@ -6352,7 +7001,7 @@
             const add = (value, label, color) => {
                 const key = lvText(value);
                 if (byValue[key]) return byValue[key];
-                const column = { value: key, label: label || labelInRows(key) || key || lvLocalize("None"), color: color || "", items: [], count: 0, sum: 0 };
+                const column = { value: key, label: titleOf(key) || label || labelInRows(key) || key || lvLocalize("None"), color: color || "", items: [], count: 0, sum: 0 };
                 byValue[key] = column;
                 columns.push(column);
                 return column;
@@ -6974,6 +7623,9 @@
             this.afterViewChange();
             this.onPeekKeyBound = (event) => this.onPeekKey(event);
             if (this.peek && root.document) root.document.addEventListener("keydown", this.onPeekKeyBound);
+            // the list's current row moved by its row keys (moqui.listKeys): the peek pane follows it
+            this.onRowCurrentBound = (event) => this.onRowCurrent(event);
+            if (this.peek && this.$el && this.$el.addEventListener) this.$el.addEventListener("m-row-current", this.onRowCurrentBound);
             this.$nextTick(this.markPeekRow);
         },
         updated() { if (this.current === "board") this.bindSortables(); },
@@ -6982,6 +7634,7 @@
             this.unbindSortables();
             this.endPointer();
             if (this.onPeekKeyBound && root.document) root.document.removeEventListener("keydown", this.onPeekKeyBound);
+            if (this.onRowCurrentBound && this.$el && this.$el.removeEventListener) this.$el.removeEventListener("m-row-current", this.onRowCurrentBound);
         },
         methods: {
             setView(name) {
@@ -7232,13 +7885,16 @@
                 if (this.current === "board") return [].concat(...this.columns.map((column) => column.items.map((item) => this.peekKeyOf(item.row))));
                 return this.items.map((item) => this.peekKeyOf(item.row));
             },
-            // Up and Down move the peek pane through the rows, Escape closes it; not while typing, in a menu or dialog, or with a modifier
+            // Up and Down move the peek pane through the rows, Escape closes it; not while typing, in a menu or dialog, or with a modifier.
+            // On a focused list row the row keys move (moqui.listKeys) and the pane follows (onRowCurrent); from elsewhere in the list view
+            // Up and Down peek the next row and focus it, so the keys after are the row's.
             onPeekKey(event) {
                 if (!this.peekShown || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
                 const target = event.target;
                 if (target && target.closest && target.closest("input, textarea, select, [contenteditable='true'], [contenteditable=''], .q-menu, .q-dialog, .m-list-tree")) return;
                 if (event.key === "Escape" && this.peekKey) { event.preventDefault(); this.peekSelect(""); return; }
                 if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                if (moqui.listKeys && moqui.listKeys.rowOf(target)) return;
                 const keys = this.peekOrder().filter((key) => key);
                 if (!keys.length) return;
                 const at = keys.indexOf(this.peekKey);
@@ -7246,13 +7902,52 @@
                 if (next < 0 || next >= keys.length) return;
                 event.preventDefault();
                 this.peekSelect(keys[next]);
+                if (this.current === "list") this.$nextTick(() => { const rowEl = this.listRowOf(keys[next]); if (rowEl && moqui.listKeys) moqui.listKeys.rove(rowEl); if (rowEl && rowEl.focus) rowEl.focus(); });
+            },
+            // the list's row element of a peek key
+            listRowOf(key) {
+                const el = this.$el;
+                if (!el || !el.querySelectorAll || !key) return null;
+                return Array.from(el.querySelectorAll(".m-list-views-list [data-row]")).find((rowEl) => {
+                    if (rowEl.closest(".m-list-views") !== el) return false;
+                    const row = this.rows[Number(rowEl.getAttribute("data-row"))];
+                    return !!row && this.peekKeyOf(row) === key;
+                }) || null;
+            },
+            // a row key moved the list's current row: the peek pane shows it, as Up and Down do
+            onRowCurrent(event) {
+                if (!this.peekShown || this.current !== "list") return;
+                const rowEl = event && event.target;
+                if (!rowEl || !rowEl.getAttribute || rowEl.closest(".m-list-views") !== this.$el) return;
+                const row = this.rows[Number(rowEl.getAttribute("data-row"))];
+                if (row && !row._moquiRowType) this.peekSelect(this.peekKeyOf(row));
             },
             // the tree's focused row follows into the pane once a row is peeked
             treeFocus(key) { if (this.peekShown && this.peekKey && key) this.peekSelect(key); },
             openFull() {
-                const params = Object.assign({}, this.peek.parameters || {}, { [this.peek.keyField]: this.peekKey });
-                const url = this.peek.url + "?" + moqui.objToSearch(params);
-                if (this.$root && this.$root.setUrl) this.$root.setUrl(this.$root.getLinkPath ? this.$root.getLinkPath(url) : url);
+                const linkOf = (key) => {
+                    const url = this.peek.url + "?" + moqui.objToSearch(Object.assign({}, this.peek.parameters || {}, { [this.peek.keyField]: key }));
+                    return this.$root && this.$root.getLinkPath ? this.$root.getLinkPath(url) : url;
+                };
+                const url = linkOf(this.peekKey);
+                // the walk of the list's page (moqui.recordWalk), as a click on a row's link keeps it: [ and ] step from the record
+                const keys = this.rows.filter((row) => row && !row._moquiRowType).map((row) => this.peekKeyOf(row)).filter((key) => key !== null && key !== undefined && key !== "");
+                const at = keys.indexOf(this.peekKey);
+                const root_ = this.$root;
+                const rowCount = this.rows.filter((row) => row && !row._moquiRowType).length;
+                // as fromLink: every row of the page has a key, else no walk of the whole list
+                if (at >= 0 && keys.length > 1 && keys.length === rowCount && root_ && "recordWalk" in root_) {
+                    const table = this.$el && this.$el.querySelector ? this.$el.querySelector(".m-list-views-list .table") : null;
+                    const number = (name) => {
+                        const text = table ? table.getAttribute(name) : null;
+                        const value = text === null || text === "" ? NaN : Number(text);
+                        return Number.isFinite(value) && value >= 0 ? value : null;
+                    };
+                    const walk = recordWalk.ofLinks(keys.map(linkOf), at, recordWalk.listOf(table, root_.currentLinkUrl), number("data-count"), number("data-page-index"), number("data-page-size"));
+                    root_.recordWalk = walk;
+                    recordWalk.save(walk);
+                }
+                if (root_ && root_.setUrl) root_.setUrl(url);
             },
             // the separator dragged: the pane's width, kept for the tab, between 320 px and what leaves the list 480 px
             onPeekResize(event) {
@@ -8219,7 +8914,14 @@
             renderKey() { this.render(); },
             diagramTheme() { this.zoom.open = false; this.drawDiagrams(this.text); }
         },
-        mounted() { this.render(); },
+        // the page's #hash names a heading: scrolled to after the first render at an address and on each hash change
+        mounted() {
+            this.scrolledFor = null;
+            this.onHashChange = () => this.scrollToHash();
+            root.addEventListener("hashchange", this.onHashChange);
+            this.render();
+        },
+        beforeUnmount() { root.removeEventListener("hashchange", this.onHashChange); },
         methods: {
             render() {
                 const text = this.text;
@@ -8230,7 +8932,13 @@
                     this.failed = false;
                     this.html = md.sanitize(root.DOMPurify, out.html);
                     this.$emit("outline", out.outline);
-                    this.$nextTick(() => { this.drawDiagrams(text); this.$emit("rendered", this.$el); });
+                    this.$nextTick(() => {
+                        this.drawDiagrams(text);
+                        this.$emit("rendered", this.$el);
+                        // the first render at this address (a new text at a new address too: a link to another page's heading)
+                        const here = root.location ? root.location.href : "";
+                        if (here !== this.scrolledFor) { this.scrolledFor = here; this.scrollToHash(); }
+                    });
                 }, (err) => { console.warn("m-markdown: Marked or DOMPurify did not load", err); this.failed = true; });
             },
             // each mermaid fence drawn on its own, so one that does not parse stays as its text (with a warning) and the rest are drawn
@@ -8259,6 +8967,16 @@
             scrollTo(id) {
                 const el = this.$el && this.$el.querySelector ? this.$el.querySelector('[id="' + String(id).replace(/["\\]/g, "") + '"]') : null;
                 if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "start" });
+                return !!el;
+            },
+            // the heading the page's #hash names, by its id as rendered or by its words (#business-case, from a link on another
+            // page, is md-business-case); nothing when no heading of this text has it
+            scrollToHash() {
+                const hash = root.location && root.location.hash ? root.location.hash.slice(1) : "";
+                if (!hash) return false;
+                let words = hash;
+                try { words = decodeURIComponent(hash); } catch (e) { /* the hash as it is */ }
+                return this.scrollTo(words) || this.scrollTo(this.headingPrefix + moqui.markdown.slug(words));
             },
             // a drawn diagram opens in m-diagram-zoom: its corner button fit, a click on it at 100% where clicked; the
             // title is the heading above it
@@ -9296,6 +10014,18 @@
     // The pure part of the palette (IronStone design-drawers-commons §1.5), tested under Node: the prefix of the text, the
     // screens of the shell data with their ranking by title, and the groups in the order the palette shows them.
     const palette = {
+        // The walk of a provider group's rows (round 2; moqui.recordWalk): when the row opened is one of a group the server
+        // answered (a find: record codes, `so acme`), the group's rows that open the same screen, at least two, in its order;
+        // else null. Its list is none, so leaving the records found drops it.
+        walkOf(groups, row) {
+            const same = (one) => one === row || (one && row && one.index !== undefined && one.index === row.index);
+            const group = (groups || []).find((one) => String(one.key || "").indexOf("source:") === 0 && (one.rows || []).some(same));
+            if (!group || !row || !row.url || row.more) return null;
+            const path = recordWalk.pathOf(row.url);
+            const links = group.rows.filter((one) => one && !one.more && one.url && recordWalk.pathOf(one.url) === path).map((one) => one.url);
+            const at = links.indexOf(row.url);
+            return at < 0 || links.length < 2 ? null : recordWalk.ofLinks(links, at, "", null, null, null);
+        },
         LIMIT: 5,
         RECENT_LIMIT: 25,
         // > is actions only, : screens only, and the prefix of a palette source (@, #, the gallery's ~) the provider groups of
@@ -9369,7 +10099,7 @@
         // rows each; a source prefix only the provider groups of its sources. The provider groups of input.lead (the
         // current app's switcher sources, those with a prefix: Comms' Chat rooms) come first with no prefix, before
         // Screens, so a few letters and Enter open one. Every row is a copy with its index in the whole list (the arrow keys
-        // move over it).
+        // move over it). With input.ask the last group asks Assist the text, by input.assistName (the user's own name for it).
         groups(query, input) {
             const given = input || {};
             const labels = given.labels || {};
@@ -9414,8 +10144,11 @@
             // the last group: Ask Assist the text (given.ask: Assist is there for this user), alone after ?
             if (given.ask && text && (query.mode === "all" || query.mode === "ask")) {
                 const asked = text.length > 80 ? text.slice(0, 79) + "…" : text;
+                // the agent's name as the user knows it (their own name for Assist, docs/ai/Assist.md) in place of {name}
+                const name = given.assistName || labels.assist || "Assist";
+                const ask = (labels.askAssist || "Ask {name}").split("{name}").join(name);
                 out.push({ key: "ask", label: labels.assist || "Assist", icon: "sym_o_auto_awesome",
-                    rows: [{ ask: true, text, title: (labels.askAssist || "Ask Assist") + " ‘" + asked + "’", icon: "sym_o_auto_awesome" }] });
+                    rows: [{ ask: true, text, title: ask + " ‘" + asked + "’", icon: "sym_o_auto_awesome" }] });
             }
             let index = 0;
             out.forEach((group) => group.rows.forEach((row) => { row.index = index; index += 1; }));
@@ -9460,6 +10193,11 @@
     // latest scope is tried first and "global" last. A text input, select or editable element keeps the single keys it
     // types (a key with no Ctrl, Alt or Cmd). The KEYMAP user preference changes a binding's keys: JSON {scope: {id: keys}},
     // where the id is the binding's action, else its keys as registered.
+    // The screen's own keys come last, in the scope "screen" (docs/ui/Qvt-Client.md, Keys): each element the screen macros
+    // gave a data-shortcut (a link, a dialog's button or a submit with a shortcut attribute) in the open dialog or menu, else
+    // in the page outside them, that is shown and enabled, the first of each key. A key is pressed as a click on its element.
+    // It is tried only when no registered binding used the key or started a chord with it, so a shell, app or component key
+    // always keeps what it does; and never while focus is in a text field.
     const KEY_NAMES = { esc: "escape", escape: "escape", enter: "enter", return: "enter", space: " ", spacebar: " ", tab: "tab", up: "arrowup",
         down: "arrowdown", left: "arrowleft", right: "arrowright", del: "delete", delete: "delete", backspace: "backspace", plus: "+" };
     const MODIFIER_KEYS = ["shift", "control", "alt", "meta", "os", "altgraph"];
@@ -9469,6 +10207,8 @@
         pending: null,
         CHORD_MS: 1500,
         isMac: false,
+        // The document whose data-shortcut elements are the screen's keys; none (as under Node) has none.
+        screenDoc: null,
         // A function that, when it answers true, keeps the single typed keys from running (the shell: while a dialog is open).
         typedBlocked: null,
         // The steps of a key text: each { key, ctrl, alt, shift, meta, mod }, key in lower case as KeyboardEvent.key has it.
@@ -9492,14 +10232,21 @@
                 return step;
             });
         },
-        // Whether a keydown event is the step. Mod is Ctrl or Cmd. Shift counts for a letter and a named key; other
+        // Whether a keydown event is the step. Mod is Ctrl or Cmd. A letter typed alone (no Ctrl, Alt or Cmd) with Caps Lock
+        // off is the character typed (KeyboardEvent.key), so a key event of "B" with no Shift (an automation's) is B (Shift+b
+        // in a key text, a capital shortcut); with Caps Lock on, the letter and the Shift key decide, so Caps Lock changes
+        // no key (g is still g, b still b). With Ctrl, Alt or Cmd, and for a named key, Shift is the Shift key. Other
         // printable characters (? !) are what the keyboard types with or without it.
         matches(step, event) {
             if (!step || !event || String(event.key || "").toLowerCase() !== step.key) return false;
             if (step.mod) { if (!(event.ctrlKey || event.metaKey)) return false; }
             else if (!!event.ctrlKey !== step.ctrl || !!event.metaKey !== step.meta) return false;
             if (!!event.altKey !== step.alt) return false;
-            if ((/^[a-z]$/.test(step.key) || step.key.length > 1) && !!event.shiftKey !== step.shift) return false;
+            // a letter of any script has a case, which Shift picks
+            const letter = step.key.length === 1 && step.key.toUpperCase() !== step.key.toLowerCase();
+            const capsLock = !!(event.getModifierState && event.getModifierState("CapsLock"));
+            if (letter && keymap.isTyped(step) && !capsLock) return String(event.key) === (step.shift ? step.key.toUpperCase() : step.key);
+            if ((letter || step.key.length > 1) && !!event.shiftKey !== step.shift) return false;
             return true;
         },
         sameStep(left, right) {
@@ -9568,20 +10315,63 @@
             }));
             return out;
         },
+        // Whether a character is a capital letter (A, É): one with a lower case of its own.
+        isCapital(key) { return key !== key.toLowerCase() && key === key.toUpperCase(); },
+        // The keys of a data-shortcut: a capital letter is the letter with Shift.
+        shortcutKeys(key) { return keymap.isCapital(key) ? "Shift+" + key.toLowerCase() : key; },
+        // The aria-keyshortcuts of a key, as ScreenQvt.js writes it: Shift+R for R.
+        shortcutAria(key) { return keymap.isCapital(key) ? "Shift+" + key : key; },
+        // The name of a data-shortcut element: its text without its icons and key hint, else its aria-label or title.
+        shortcutLabel(el) {
+            const copy = el.cloneNode(true);
+            if (copy.querySelectorAll) Array.from(copy.querySelectorAll(".q-icon, .material-icons, .m-shortcut, i, .q-tooltip")).forEach((part) => part.remove());
+            const text = String(copy.textContent || "").replace(/\s+/g, " ").trim();
+            return text || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("data-shortcut");
+        },
+        // The screen's keys on now (see above), as bindings of the scope "screen". With menus false an open menu is not a
+        // layer (the ? list, which a menu still closing must not empty).
+        screenBindings(menus) {
+            const doc = keymap.screenDoc;
+            if (!doc || !doc.querySelectorAll) return [];
+            const layer = menus === false ? ".q-dialog" : ".q-dialog, .q-menu";
+            const layers = doc.querySelectorAll(layer);
+            const top = layers.length ? layers[layers.length - 1] : null;
+            const seen = {};
+            const out = [];
+            Array.from((top || doc).querySelectorAll("[data-shortcut]")).forEach((el) => {
+                if (el.closest && el.closest(".q-dialog, .q-menu") !== top) return;
+                if (el.disabled || el.getAttribute("aria-disabled") === "true" || (el.closest && el.closest("[disabled], .disabled"))) return;
+                if (el.getClientRects && !el.getClientRects().length) return;
+                const key = el.getAttribute("data-shortcut");
+                if (!key || Array.from(key).length !== 1 || seen[key]) return;
+                seen[key] = true;
+                out.push({ keys: keymap.shortcutKeys(key), label: keymap.shortcutLabel(el), run: () => { el.click(); return true; } });
+            });
+            return out;
+        },
         // The keys as the help overlay shows them: Mod as Ctrl, or ⌘ on a Mac.
         format(keys) {
             return String(keys || "").trim().split(/\s+/).map((part) => part.replace(/\bMod\b/g, keymap.isMac ? "⌘" : "Ctrl")
                 .replace(/\bEsc(ape)?\b/gi, "Esc")).join(" ");
         },
-        // What the ? overlay lists: each active binding with a label, the keys formatted, once per scope and keys.
+        // What the ? overlay lists: each active binding with a label, the keys formatted, once per scope and keys; then the screen's
+        // keys that no active binding takes or starts a chord with.
         describe() {
             const seen = {};
-            return keymap.active().filter((entry) => entry.binding.label).filter((entry) => {
+            const active = keymap.active();
+            const firsts = active.map((entry) => entry.steps[0]).filter(Boolean);
+            const screen = keymap.screenBindings(false).map((binding) => ({ scope: "screen", binding, keys: binding.keys, steps: keymap.parse(binding.keys) }))
+                .filter((entry) => !firsts.some((step) => keymap.sameStep(step, entry.steps[0])));
+            const described = active.concat(screen).filter((entry) => entry.binding.label).filter((entry) => {
                 const key = entry.scope + "\u0001" + entry.keys;
                 if (seen[key]) return false;
                 seen[key] = true;
                 return true;
             }).map((entry) => ({ scope: entry.scope, keys: keymap.format(entry.keys), label: entry.binding.label }));
+            // a list's row keys (moqui.listKeys), while the page shows a list that has them
+            const vm = rootVm();
+            if (!listKeys.onPage(keymap.screenDoc)) return described;
+            return described.concat(listKeys.describe(vm && vm.labels).map((entry) => ({ scope: "list", keys: entry.keys, label: entry.label })));
         },
         // Handle a keydown event: run the binding the key completes, or keep it as the start of a chord. True when the key
         // was used, and then its default is prevented.
@@ -9618,10 +10408,388 @@
                 return null;
             };
             if (pending.length && attempt(pending)) return used();
-            return attempt([]) ? used() : false;
+            if (attempt([])) return used();
+            // the screen's own keys, last: one key, never in a text field (a dialog's keys are its own, so typedBlocked does not apply),
+            // but the one a focus-field put the cursor in as the page was drawn, while it is empty and untouched (formFocus.placed)
+            if ((inText && !formFocus.placed(event.target)) || inEditor) return false;
+            const screen = keymap.screenBindings().find((binding) => keymap.matches(keymap.parse(binding.keys)[0], event));
+            if (screen && screen.run(event) !== false) return used();
+            // a list's row keys, last: only on a focused list row (moqui.listKeys)
+            const vm = rootVm();
+            return listKeys.handle(event, (vm && vm.currentLinkPath) || (root.location && root.location.pathname) || "") ? used() : false;
         }
     };
     moqui.keymap = keymap;
+
+    // Next and previous record over the list a record was opened from, on [ and ] (plans/MR-Upgrade-Framework.md F5; docs/ui/Qvt-Client.md,
+    // Keys). A click on a link in a list row (a div table's .tbody .tr) keeps, for this tab (sessionStorage), the walk of that list: the
+    // links at the same place (column and link) in every row of the page shown, the ones to the same screen as the link clicked, in the
+    // list's order, with the list's count and page (the table's data-count, data-page-index and data-page-size) for "3 of 212". While the
+    // screen shown is one of those links (its path, or a subscreen of it, with the link's parameters), the shell shows where it is and [
+    // and ] open the one before and after it, on the same subscreen. The walk is the page the list showed: past its first or last row the
+    // list's next page is not asked for. When it keeps fewer links than the page has rows (a column whose rows link different screens),
+    // "n of m" counts the links kept, not the list. Going to a screen that is neither in the walk nor the list as it was (another screen,
+    // or the list filtered, sorted or paged) drops it, and so does a sign-out.
+    const recordWalk = {
+        KEY: "moqui.recordWalk",
+        rowsOf(table) {
+            return Array.from(table.querySelectorAll(".tbody .tr")).filter((row) => row.closest(".table") === table &&
+                !(row.matches && row.matches(".first, .second, .last, .sub-rows, .sub-header, .form-list-sub-row, .m-total-row")));
+        },
+        cellsOf(row) { return Array.from(row.querySelectorAll(".td")).filter((cell) => cell.closest(".tr") === row); },
+        linksOf(cell) { return Array.from(cell.querySelectorAll("a[href]")).filter((link) => link.closest(".td") === cell); },
+        pathOf(href) { return moqui.parseHref(String(href || "")).path.replace(/\/+$/, ""); },
+        // The walk of the list a link of a row is in, here the list screen's url (path and parameters): null when the link is not in a
+        // list row, goes outside the app (another host) or to the list's own screen (a filter), or is the only one kept.
+        fromLink(link, here) {
+            if (!link || !link.closest || !link.getAttribute) return null;
+            const href = link.getAttribute("href") || "";
+            if (!href || href.charAt(0) !== "/" || href.charAt(1) === "/") return null;
+            const row = link.closest(".tr");
+            const table = row && row.closest(".table");
+            const cell = link.closest(".td");
+            if (!table || !cell || recordWalk.rowsOf(table).indexOf(row) < 0) return null;
+            const column = recordWalk.cellsOf(row).indexOf(cell);
+            const place = recordWalk.linksOf(cell).indexOf(link);
+            const target = recordWalk.pathOf(href);
+            if (column < 0 || place < 0 || target === recordWalk.pathOf(here)) return null;
+            const links = [];
+            let at = -1;
+            recordWalk.rowsOf(table).forEach((other) => {
+                const otherCell = recordWalk.cellsOf(other)[column];
+                const otherLink = otherCell ? recordWalk.linksOf(otherCell)[place] : null;
+                const otherHref = otherLink ? otherLink.getAttribute("href") : "";
+                if (!otherHref || recordWalk.pathOf(otherHref) !== target) return;
+                if (otherLink === link) at = links.length;
+                links.push(otherHref);
+            });
+            if (at < 0 || links.length < 2) return null;
+            // every row of the page kept: its place in the whole list; else in the links kept
+            if (links.length < recordWalk.rowsOf(table).length) return { list: String(here || ""), links, at, offset: 0, total: links.length };
+            const number = (name) => {
+                const text = table.getAttribute(name);
+                const value = text === null || text === "" ? NaN : Number(text);
+                return Number.isFinite(value) && value >= 0 ? value : null;
+            };
+            return recordWalk.ofLinks(links, at, recordWalk.listOf(table, here), number("data-count"), number("data-page-index"), number("data-page-size"));
+        },
+        // The url of the list a table shows: here, the page's url, with the list's own query of an in-place sort or find over it
+        // (data-list-query, which m-static-form-list writes)
+        listOf(table, here) {
+            const own = table && table.getAttribute ? table.getAttribute("data-list-query") : null;
+            if (!own) return String(here || "");
+            const at = moqui.parseHref(String(here || ""));
+            const query = Object.assign({}, at.query, moqui.parseHref("?" + own).query);
+            delete query.pageIndex;
+            return at.path + (Object.keys(query).length ? "?" + moqui.objToSearch(query) : "");
+        },
+        // The walk of every row's link of a page of a list (here the list's url, with the list's count, page index and size when
+        // it has them), at the link at: its place in the whole list, and the page and size by which the pages before and after
+        // are asked for (round 2).
+        ofLinks(links, at, here, count, pageIndex, pageSize) {
+            const offset = pageIndex !== null && pageSize ? pageIndex * pageSize : 0;
+            const total = count !== null && count >= offset + links.length ? count : offset + links.length;
+            const paged = pageIndex !== null && pageSize ? { page: pageIndex, size: pageSize } : {};
+            return Object.assign({ list: String(here || ""), links, at, offset, total }, paged);
+        },
+        // The list's page before (delta -1) or after (1) to ask for: its url in the terminal's render (renderMode=tui, the rows as
+        // JSON, which the shell reads without drawing the screen), loaded at loadPath; null when the walk is not of a whole page or
+        // the list ends there.
+        otherPage(walk, delta, loadPath) {
+            if (!walk || !walk.size || !walk.list) return null;
+            if (delta < 0 ? walk.offset === 0 : walk.offset + walk.links.length >= walk.total) return null;
+            const page = (Number(walk.page) || 0) + (delta < 0 ? -1 : 1);
+            const list = moqui.parseHref(walk.list);
+            const query = Object.assign({}, list.query, { pageIndex: String(page) });
+            return { page, list: list.path + "?" + moqui.objToSearch(query),
+                url: (loadPath ? loadPath(list.path) : list.path) + "?" + moqui.objToSearch(Object.assign({}, query, { renderMode: "tui" })) };
+        },
+        // The walk of another page of the list from its terminal model (the answer to otherPage's url): each row's first link to the
+        // screen of target (the walk's links), at the page's first (delta 1) or last (-1); toLink makes a model's /apps link the
+        // page's. null when the page asked for is not the one answered or opens no such record.
+        fromModel(model, target, delta, asked, toLink) {
+            const lists = [];
+            const visit = (nodes) => (Array.isArray(nodes) ? nodes : []).forEach((node) => {
+                if (!node || typeof node !== "object") return;
+                if (node.t === "formList") lists.push(node);
+                visit(node.c);
+            });
+            visit(model && model.c);
+            const path = recordWalk.pathOf(target);
+            const linkOf = (cell) => {
+                if (Array.isArray(cell)) { for (const one of cell) { const found = linkOf(one); if (found) return found; } return null; }
+                if (!cell || cell.t !== "link" || !cell.url) return null;
+                const href = toLink ? toLink(cell.url) : cell.url;
+                return recordWalk.pathOf(href) === path ? href : null;
+            };
+            for (const list of lists) {
+                const paging = list.paging || {};
+                if (Number(paging.index) !== asked.page) continue;
+                const links = (list.rows || []).filter((row) => !row.total).map((row) => (row.cells || []).map(linkOf).find(Boolean)).filter(Boolean);
+                if (!links.length) continue;
+                const at = delta < 0 ? links.length - 1 : 0;
+                const count = Number.isFinite(Number(paging.count)) ? Number(paging.count) : null;
+                return recordWalk.ofLinks(links, at, asked.list, count, asked.page, Number(paging.size) || null);
+            }
+            return null;
+        },
+        // Where the screen at path with parameters is in the walk: the index of its link, the one the walk is at first; -1 for none.
+        where(walk, path, parameters) {
+            if (!walk || !Array.isArray(walk.links) || !walk.links.length) return -1;
+            const here = recordWalk.pathOf(path);
+            const params = parameters || {};
+            const matches = (href) => {
+                const info = moqui.parseHref(href);
+                const target = recordWalk.pathOf(info.path);
+                if (here !== target && here.indexOf(target + "/") !== 0) return false;
+                return Object.keys(info.query).every((name) => String(params[name] === undefined ? "" : params[name]) === String(info.query[name]));
+            };
+            const at = Number(walk.at);
+            if (at >= 0 && at < walk.links.length && matches(walk.links[at])) return at;
+            return walk.links.findIndex(matches);
+        },
+        // The parameters a list writes into its own url as it is used (replaceState), which do not change its rows: the peeked row and
+        // the tree's level.
+        CLIENT_STATE: ["peekId", "treeLevel"],
+        // Whether the walk no longer holds for the screen at path with parameters: neither in it nor its list as it was (its
+        // client-state parameters aside).
+        stale(walk, path, parameters) {
+            if (!walk) return false;
+            if (recordWalk.where(walk, path, parameters) >= 0) return false;
+            const list = moqui.parseHref(String(walk.list || ""));
+            const search = (obj) => moqui.objToSearch(Object.keys(obj || {}).filter((name) => recordWalk.CLIENT_STATE.indexOf(name) < 0).sort()
+                .reduce((out, name) => { out[name] = obj[name]; return out; }, {}));
+            return !(recordWalk.pathOf(list.path) === recordWalk.pathOf(path) && search(list.query) === search(parameters));
+        },
+        // The url of the record delta from the one at index, on the same subscreen as path; null past the walk's ends.
+        target(walk, index, delta, path) {
+            const next = index + delta;
+            if (!walk || index < 0 || next < 0 || next >= walk.links.length) return null;
+            return recordWalk.onSubscreen(walk.links[index], walk.links[next], path);
+        },
+        // The url of the record toHref on the subscreen of fromHref's record that path is on.
+        onSubscreen(fromHref, toHref, path) {
+            const from = recordWalk.pathOf(fromHref);
+            const to = moqui.parseHref(toHref);
+            const here = recordWalk.pathOf(path);
+            const rest = here.indexOf(from + "/") === 0 ? here.slice(from.length) : "";
+            return recordWalk.pathOf(to.path) + rest + (to.search ? "?" + to.search : "");
+        },
+        // "3 of 212": the record's place in the whole list, and the list's count.
+        text(walk, index, pattern) {
+            return String(pattern || "{n} of {total}").replace("{n}", String((Number(walk.offset) || 0) + index + 1)).replace("{total}", String(walk.total));
+        },
+        load(storage) {
+            try {
+                const walk = JSON.parse((storage || root.sessionStorage).getItem(recordWalk.KEY) || "null");
+                return walk && Array.isArray(walk.links) ? walk : null;
+            } catch (err) { return null; }
+        },
+        save(walk, storage) {
+            try {
+                const store = storage || root.sessionStorage;
+                if (walk) store.setItem(recordWalk.KEY, JSON.stringify(walk));
+                else store.removeItem(recordWalk.KEY);
+            } catch (err) { /* no storage: the walk lasts until the page goes */ }
+        }
+    };
+    moqui.recordWalk = recordWalk;
+    // a sign-out forgets the list the tab walked (sessionStorage outlives it); the next page load starts with none
+    moqui.beforeLogoutHooks.add(() => {
+        recordWalk.save(null);
+        if (rootVm() && "recordWalk" in rootVm()) rootVm().recordWalk = null;
+    });
+
+    // The row keys of a list (plans/MR-Upgrade-Framework.md F3; docs/ui/Qvt-Client.md, Keys), as the terminal has them. The rows of
+    // a form-list (a div table's .tbody .tr, but not a special, sub or total row, nor a tree's) are focusable with a roving tabindex,
+    // which the screen macros and the list components write: the first row 0, the others -1, so Tab reaches a list once and lands on
+    // its current row, and a click on a row focuses it. Roving tabindex rather than aria-activedescendant: the focus is on the row
+    // itself, so the browser scrolls it into view, :focus-visible draws its ring, a screen reader reads it, and Tab goes on into its
+    // links and fields; the div tables have no grid roles for an active descendant, and their Quasar controls take the focus
+    // themselves. The tree view (m-list-tree) keeps its own treegrid keys.
+    // While a row itself has the focus (never a field or a control in it): Up and Down or k and j move, Home and End go to the first
+    // and last row, Enter opens the row (the link of the list's row-open-field, else its first link to another screen, else its first
+    // link; a row with no link but fields edits), e edits it (its first field, else its first dialog: the edit dialog a row carries),
+    // Space selects it (row-selection), f goes to the list's find (its header find fields, else the Find Options dialog). The keys
+    // are tried last of all (moqui.keymap.handle), after every registered binding and the screen's own keys, so they never shadow a
+    // key of the shell, an app, a component, a screen's shortcut or [ and ]. Moving fires m-row-current on the row, which the peek
+    // pane follows (m-list-views).
+    const listKeys = {
+        SKIP: ".first, .second, .last, .sub-rows, .sub-header, .form-list-sub-row, .m-total-row, .m-tree-row",
+        // The row a keydown or a focus is on: the target itself when it is a list row, else null.
+        rowOf(target) {
+            if (!target || !target.matches || !target.matches(".tbody .tr[tabindex]") || target.matches(listKeys.SKIP)) return null;
+            return target.closest(".table") ? target : null;
+        },
+        rowsOf(row) {
+            const table = row && row.closest ? row.closest(".table") : null;
+            return table ? recordWalk.rowsOf(table).filter((other) => other.hasAttribute("tabindex") && !other.matches(listKeys.SKIP)) : [];
+        },
+        // The row the list's Tab goes to: tabindex 0 on it, -1 on the list's other rows, and in a grid (role="grid", the macros')
+        // aria-selected true on it alone, the row the keys act on; and its keys described to a screen reader (aria-describedby,
+        // the hidden hint).
+        mark(rows, current) {
+            rows.forEach((other) => {
+                other.setAttribute("tabindex", other === current ? "0" : "-1");
+                const grid = other.closest && other.closest('[role="grid"]');
+                if (grid) other.setAttribute("aria-selected", other === current ? "true" : "false");
+            });
+        },
+        rove(row) {
+            if (!listKeys.rowOf(row)) return;
+            listKeys.mark(listKeys.rowsOf(row), row);
+            const hint = listKeys.hint(row.ownerDocument);
+            if (hint) row.setAttribute("aria-describedby", hint.id);
+        },
+        // Exactly one row of each list under el with tabindex 0, after a list component drew its rows again (a sort, a page, a
+        // fetch: rows keyed by their index keep the tabindex the keys set, and a shorter list may have lost the row that had 0):
+        // the focused row, else the first that has 0, else the first.
+        settle(el) {
+            if (!el || !el.querySelectorAll) return;
+            const doc = el.ownerDocument;
+            Array.from(el.querySelectorAll(".table")).forEach((table) => {
+                const rows = recordWalk.rowsOf(table).filter((row) => row.hasAttribute("tabindex") && !row.matches(listKeys.SKIP));
+                if (!rows.length || rows.filter((row) => row.getAttribute("tabindex") === "0").length === 1) return;
+                const pick = rows.find((row) => doc && row === doc.activeElement) || rows.find((row) => row.getAttribute("tabindex") === "0") || rows[0];
+                listKeys.mark(rows, pick);
+            });
+        },
+        // The hidden text a focused row is described by: its keys, in the shell's words.
+        HINT_ID: "m-list-row-keys",
+        hint(doc) {
+            if (!doc || !doc.getElementById || !doc.body) return null;
+            let el = doc.getElementById(listKeys.HINT_ID);
+            if (el) return el;
+            const vm = rootVm();
+            el = doc.createElement("span");
+            el.id = listKeys.HINT_ID;
+            el.hidden = true;
+            el.textContent = (vm && vm.labels && vm.labels.listKeysHint) || "Up and Down move between rows, Enter opens, e edits, Space selects, f finds";
+            doc.body.appendChild(el);
+            return el;
+        },
+        // Focus a row (the list's current row from now on) and say so with m-row-current, which bubbles.
+        focus(row) {
+            if (!row) return false;
+            listKeys.rove(row);
+            if (row.focus) row.focus();
+            if (row.dispatchEvent && root.CustomEvent) row.dispatchEvent(new root.CustomEvent("m-row-current", { bubbles: true }));
+            return true;
+        },
+        shown(el) { return !!el && !(el.getClientRects && !el.getClientRects().length); },
+        // the elements of the row, not those of a list nested in one of its cells
+        own(row, selector) { return Array.from(row.querySelectorAll(selector)).filter((el) => el.closest(".tr") === row); },
+        // The link Enter follows, as the terminal picks it (docs/ui/TUI.md, Enter): the row-open-field's (data-row-open: its link,
+        // else the button of a link that posts, a hidden-form-link, whose confirmation still asks), else the first link to another
+        // screen than here, else the first link. A link to here or under it (a transition of this screen) is not another screen.
+        openLink(row, here) {
+            const links = listKeys.own(row, "a[href]").filter((link) => {
+                const href = link.getAttribute("href") || "";
+                return href && href.charAt(0) !== "#" && href.indexOf("javascript:") !== 0;
+            });
+            const cell = listKeys.own(row, "[data-row-open]")[0];
+            if (cell) {
+                const named = links.find((link) => cell.contains(link)) ||
+                    Array.from(cell.querySelectorAll("button, [role=button]")).find((el) => !el.disabled && listKeys.shown(el));
+                if (named) return named;
+            }
+            const path = recordWalk.pathOf(here);
+            const elsewhere = (link) => {
+                const target = recordWalk.pathOf(link.getAttribute("href"));
+                return target !== path && target.indexOf(path + "/") !== 0;
+            };
+            return links.find(elsewhere) || links[0] || null;
+        },
+        // The fields of the row a user types in (a list with a transition edits its rows in place): enabled, not read only, shown.
+        fieldsOf(row) {
+            return listKeys.own(row, "input, textarea, select, .q-field__native[tabindex]").filter((el) => {
+                const type = String(el.type || "").toLowerCase();
+                if (["hidden", "checkbox", "radio", "submit", "button", "reset", "image"].indexOf(type) >= 0) return false;
+                if (el.disabled || el.readOnly || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-readonly") === "true") return false;
+                return listKeys.shown(el);
+            });
+        },
+        // An edit action by its name: a dialog id or a text with the word edit or update (EditDialog, Edit_3, "Edit", "Update item";
+        // not Credit).
+        isEditName(text) { return /\b(edit|update)\b/i.test(String(text || "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_\-.]/g, " ")); },
+        editLike(el) { return listKeys.isEditName(el.getAttribute("data-dialog-id")) || listKeys.isEditName(String(el.textContent || "").trim()); },
+        // e: the row's first field (a list with a transition edits in place); else its edit dialog, else its edit link (editLike);
+        // else the opener of its first dialog (m-container-dialog, m-dynamic-dialog: data-dialog-id)
+        edit(row) {
+            const field = listKeys.fieldsOf(row)[0];
+            if (field) { field.focus(); return true; }
+            const openers = listKeys.own(row, "[data-dialog-id]").filter(listKeys.shown);
+            const opener = openers.find(listKeys.editLike) || listKeys.own(row, "a[href]").filter(listKeys.shown).find(listKeys.editLike) || openers[0];
+            if (opener) { opener.click(); return true; }
+            return false;
+        },
+        // Enter: the open link, else the edit; with neither a message says so (the terminal's "Nothing to open on this row")
+        open(row, here) {
+            const link = listKeys.openLink(row, here);
+            if (link) { link.click(); return true; }
+            if (listKeys.edit(row)) return true;
+            const vm = rootVm();
+            addNotify((vm && vm.labels && vm.labels.listNothingToOpen) || "Nothing to open on this row", "info");
+            return true;
+        },
+        // Space: the row's selection check box (row-selection)
+        select(row) {
+            const box = listKeys.own(row, ".q-checkbox").find((el) => listKeys.shown(el) && el.getAttribute("aria-disabled") !== "true");
+            if (!box) return false;
+            box.click();
+            return true;
+        },
+        // f: the first find field in the list's head, else the button of its Find Options dialog (the m-container-dialog <list>_hdialog)
+        find(row) {
+            const table = row.closest(".table");
+            if (!table) return false;
+            const head = Array.from(table.querySelectorAll(".thead input, .thead textarea, .thead .q-field__native[tabindex]")).filter((el) => {
+                const type = String(el.type || "").toLowerCase();
+                return el.closest(".table") === table && ["hidden", "checkbox", "radio", "submit", "button"].indexOf(type) < 0 && !el.disabled && listKeys.shown(el);
+            })[0];
+            if (head) { head.focus(); return true; }
+            const box = table.closest(".q-table__container") || table.parentElement;
+            const id = table.id && /_table$/.test(table.id) ? table.id.slice(0, -"_table".length) + "_hdialog" : "";
+            const opener = box ? Array.from(box.querySelectorAll("[data-dialog-id]")).find((el) => (id ? el.getAttribute("data-dialog-id") === id : /_hdialog$/.test(el.getAttribute("data-dialog-id") || ""))) : null;
+            if (opener && listKeys.shown(opener)) { opener.click(); return true; }
+            return false;
+        },
+        // A keydown on a focused row: true when a row key used it. here is the path of the screen shown (for the open link).
+        handle(event, here) {
+            const row = listKeys.rowOf(event && event.target);
+            if (!row || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+            // Caps Lock changes no key (moqui.keymap.matches): J is j
+            const capsLock = !!(event.getModifierState && event.getModifierState("CapsLock"));
+            const key = capsLock && String(event.key || "").length === 1 ? String(event.key).toLowerCase() : event.key;
+            const rows = listKeys.rowsOf(row);
+            const at = rows.indexOf(row);
+            const go = (index) => (index >= 0 && index < rows.length && index !== at ? listKeys.focus(rows[index]) : false);
+            if (key === "ArrowDown" || key === "j") return go(at + 1);
+            if (key === "ArrowUp" || key === "k") return go(at - 1);
+            if (key === "Home") return go(0);
+            if (key === "End") return go(rows.length - 1);
+            if (key === "Enter") return listKeys.open(row, here);
+            if (key === "e") return listKeys.edit(row);
+            if (key === " " || key === "Spacebar") return listKeys.select(row);
+            if (key === "f") return listKeys.find(row);
+            return false;
+        },
+        // Whether the page has a list with row keys (outside a dialog, or in the open one): the ? list shows them then.
+        onPage(doc) {
+            if (!doc || !doc.querySelectorAll) return false;
+            const layers = doc.querySelectorAll(".q-dialog");
+            const top = layers.length ? layers[layers.length - 1] : null;
+            return Array.from((top || doc).querySelectorAll(".tbody .tr[tabindex]")).some((row) => !!listKeys.rowOf(row) && (row.closest(".q-dialog") || null) === top);
+        },
+        // The keys as the ? list shows them, under labels (the shell's): [{keys, label}]
+        describe(labels) {
+            const l = labels || {};
+            return [["↑ ↓  k j", l.listMove || "Move to the row before or after"], ["Home End", l.listEnds || "Go to the first or last row"],
+                ["Enter", l.listOpen || "Open the row"], ["e", l.listEdit || "Edit the row"], ["Space", l.listSelect || "Select the row"],
+                ["f", l.listFind || "Find in the list"]].map(([keys, label]) => ({ keys, label }));
+        }
+    };
+    moqui.listKeys = listKeys;
 
     // The palette (design §1.5): a dialog at the top with one input and grouped results. The groups are palette.groups over
     // the root's shell data and the shellSearch answer, which is asked 250 ms after the text stops changing; the arrow keys
@@ -9661,7 +10829,8 @@
             groups() {
                 const root_ = this.$root;
                 return palette.groups(this.query, { recent: root_.paletteRecent, screens: root_.paletteScreens, savedFinds: root_.paletteSavedFinds,
-                    actions: root_.paletteActions, remote: this.remote, labels: root_.labels, ask: !!root_.assistOn, lead: root_.paletteLead || [] });
+                    actions: root_.paletteActions, remote: this.remote, labels: root_.labels, ask: !!root_.assistOn, lead: root_.paletteLead || [],
+                    assistName: moqui.assist && moqui.assist.agentName ? moqui.assist.agentName() : "" });
             },
             // a lead group (the current app's switcher) may answer this text: Enter waits for the answer
             leadWanted() { return this.query.mode === "all" && !!this.query.text && (this.$root.paletteLead || []).length > 0; },
@@ -9790,7 +10959,13 @@
                 // a new tab, or the root's own place for one (the desktop and mobile shell: an app window)
                 if (newTab && this.$root.openNewTab) this.$root.openNewTab(row.url);
                 else if (newTab) root.open(this.$root.getLinkPath(row.url), "_blank");
-                else this.$root.setUrl(row.url);
+                else {
+                    // a row of a provider group (a find the server answered: record codes, so acme) starts a walk over that
+                    // group's rows to the same screen, so [ and ] step through what was found
+                    const walk = palette.walkOf(this.groups, row);
+                    if (walk && "recordWalk" in this.$root) { this.$root.recordWalk = walk; recordWalk.save(walk); }
+                    this.$root.setUrl(row.url);
+                }
             }
         }
     });
@@ -9913,7 +11088,8 @@
                 this.entries.forEach((entry) => {
                     let group = out.find((item) => item.scope === entry.scope);
                     if (!group) {
-                        group = { scope: entry.scope, title: entry.scope === "global" ? this.$root.labels.keysEverywhere : entry.scope, entries: [] };
+                        group = { scope: entry.scope, title: entry.scope === "global" ? this.$root.labels.keysEverywhere
+                            : entry.scope === "screen" ? this.$root.labels.keysScreen : entry.scope === "list" ? this.$root.labels.keysList : entry.scope, entries: [] };
                         out.push(group);
                     }
                     group.entries.push(entry);
@@ -10123,6 +11299,12 @@
         "                <q-breadcrumbs-el v-else :label=\"navMenuItem.title\" :to=\"getNavHref(menuIndex)\"></q-breadcrumbs-el>\n" +
         "            </template></template>\n" +
         "        </q-breadcrumbs>\n" +
+        // where the record shown is in the list it was opened from, with the one before and after it ([ and ], moqui.recordWalk)
+        "        <span v-if=\"recordWalkText\" id=\"m-record-walk\" class=\"m-record-walk row no-wrap items-center q-ml-sm\">\n" +
+        "            <q-btn flat dense round size=\"sm\" icon=\"chevron_left\" :aria-label=\"labels.recordPrevious\" aria-keyshortcuts=\"[\" @click=\"stepRecord(-1)\"><q-tooltip>{{labels.recordPrevious}} [</q-tooltip></q-btn>\n" +
+        "            <span class=\"m-record-walk-text\" aria-live=\"polite\">{{recordWalkText}}</span>\n" +
+        "            <q-btn flat dense round size=\"sm\" icon=\"chevron_right\" :aria-label=\"labels.recordNext\" aria-keyshortcuts=\"]\" @click=\"stepRecord(1)\"><q-tooltip>{{labels.recordNext}} ]</q-tooltip></q-btn>\n" +
+        "        </span>\n" +
         "\n" +
         "        <q-space></q-space>\n" +
         "\n" +
@@ -10165,8 +11347,8 @@
         "        <q-btn v-if=\"documentMenuList.length\" flat round dense icon=\"help_outline\" :aria-label=\"labels.documentation\">\n" +
         "            <q-tooltip>{{labels.documentation}}</q-tooltip>\n" +
         "            <q-menu><q-list dense style=\"min-width:200px;\">\n" +
-        "                <q-item v-for=\"screenDoc in documentMenuList\" :key=\"screenDoc.index\"><q-item-section>\n" +
-        "                    <m-dynamic-dialog :url=\"currentPath + '/screenDoc?docIndex=' + screenDoc.index\" :button-text=\"screenDoc.title\" :title=\"screenDoc.title\"></m-dynamic-dialog>\n" +
+        "                <q-item v-for=\"screenDoc in documentMenuList\" :key=\"screenDoc.path + '#' + screenDoc.index\"><q-item-section>\n" +
+        "                    <m-dynamic-dialog :url=\"screenDoc.path + '/screenDoc?docIndex=' + screenDoc.index\" :button-text=\"screenDoc.title\" :title=\"screenDoc.title\"></m-dynamic-dialog>\n" +
         "                </q-item-section></q-item>\n" +
         "            </q-list></q-menu>\n" +
         "        </q-btn>\n" +
@@ -10329,10 +11511,15 @@
     // The text of the suite shell when the page's labels (qapps.xml, localized there) do not have it.
     qvt.shellLabels = { terminal: "Terminal UI", menu: "Menu", applications: "Applications", allApplications: "All applications", search: "Search", quickCreate: "Create",
         quickCreateFirst: "Create in this app", today: "Today", chat: "Chat", mail: "Mail", messages: "Messages", notifications: "Notifications", dialer: "Dialer", trayNotifications: "Alerts", trayDialer: "Call", missedCalls: "Missed calls", close: "Close", closeTray: "Close tray", undockTab: "Undock this tab", openInWindow: "Open in a window",
-        closeTopmost: "Close the dialog, menu or panel", keyboardShortcuts: "Keyboard shortcuts", keysEverywhere: "Everywhere", recent: "Recent",
+        closeTopmost: "Close the dialog, menu or panel", keyboardShortcuts: "Keyboard shortcuts", keysEverywhere: "Everywhere", keysScreen: "This screen", recent: "Recent",
+        keysList: "A list row", listMove: "Move to the row before or after", listEnds: "Go to the first or last row", listOpen: "Open the row", listEdit: "Edit the row",
+        listSelect: "Select the row", listFind: "Find in the list", listNothingToOpen: "Nothing to open on this row", listKeysHint: "Up and Down move between rows, Enter opens, e edits, Space selects, f finds",
+        recordPrevious: "Previous record", recordNext: "Next record", recordOf: "{n} of {total}", recordFirst: "This is the list's first record",
+        recordLast: "This is the list's last record", recordFirstOfPage: "This is the first record of the list's page; the page before is on the list",
+        recordLastOfPage: "This is the last record of the list's page; the next page is on the list",
         screens: "Screens", savedFinds: "Saved finds", actions: "Actions", more: "More", noResults: "Nothing found",
         paletteHint: "Search screens, records and actions", paletteEmpty: "Type to search screens, records, people and actions",
-        paletteKeys: "↑ ↓ to move, Enter to open, Ctrl+Enter in a new tab", assist: "Assist", askAssist: "Ask Assist",
+        paletteKeys: "↑ ↓ to move, Enter to open, Ctrl+Enter in a new tab", assist: "Assist", askAssist: "Ask {name}",
         expandMenu: "Expand the menu", collapseMenu: "Collapse the menu", resizeMenu: "Resize the menu",
         // the account menu's Theme, and the Appearance dialog
         theme: "Theme", appearance: "Appearance", appearanceMode: "Mode", modeLight: "Light", modeDark: "Dark", modeAuto: "Auto (system)", colorScheme: "Color scheme",
@@ -10365,6 +11552,8 @@
                 shellData: null, shellCounts: {}, paletteOpen: false,
                 trayOpen: false, trayTab: "", trayMounted: false, trayLoaded: {}, trayScroll: {},
                 quickCreateShow: false, quickCreateUrl: "", quickCreateTitle: "", pageContext: null, browseOpenedTray: false, keysHelpShow: false, appearanceShow: false,
+                // the list a record was opened from, for [ and ] (moqui.recordWalk), kept for the tab
+                recordWalk: recordWalk.load(),
                 shell: Object.assign({ logoUrl: "", title: "", logoutUrl: "/Login/logout", footerHtml: "" }, config.shell), labels: Object.assign({}, qvt.shellLabels, config.labels)
             };
         },
@@ -10384,6 +11573,8 @@
             // the address bar as it is now, after a push or replace of history or a load from it (see historyKey)
             rememberHistory() { this.historyUrl = historyKey(); },
             setUrl(url, bodyParameters, onComplete, pushState = true) {
+                // a dialog asked by the next URL opens again (moqui.openedDialogs)
+                moqui.openedDialogs.clear();
                 // cancel the load that is going on
                 if (this.currentLoadRequest) {
                     this.currentLoadRequest.abort();
@@ -10414,11 +11605,13 @@
                 if (this.currentLinkUrl === url && url !== this.linkBasePath) {
                     // the same URL again is a reload: a cached (server-static) target screen makes a new use with fresh data too
                     this.reloadTarget = true;
+                    formFocus.reload();
                     this.reloadSubscreens();
                     this.rememberHistory();
                     if (onComplete) this.callOnComplete(onComplete, this.currentPath);
                     return;
                 }
+                formFocus.navigate();
                 const redirectedFrom = this.currentPath;
                 const urlInfo = moqui.parseHref(url);
                 // the extra path comes from the menu data when the screen has one
@@ -10781,6 +11974,23 @@
             openScreenWindow() {
                 if (moqui.floats) moqui.floats.openScreen(this.currentLinkUrl, this.headerTitle || "");
             },
+            // The record of the screen shown, posted once for each record and screen (/apps/recentRecord: HomeServices.note#RecentRecord
+            // keeps it for an app home's recent-records); the screen's path under the apps root and its parameters, a peek or
+            // tree level left out. Its answer is not waited for, and a failure is only logged.
+            noteRecentRecord(record) {
+                if (!record || !record.entity || !record.id || !this.userId) return null;
+                const link = this.linkBasePath || "";
+                const path = String(this.currentLinkPath || "");
+                const under = link && path.indexOf(link + "/") === 0 ? path.slice(link.length + 1) : path.replace(/^\/+/, "");
+                const key = [record.entity, record.id, under].join("\u0001");
+                if (!under || key === this.recentRecordKey) return null;
+                this.recentRecordKey = key;
+                const parameters = Object.assign({}, this.currentParameters || {});
+                recordWalk.CLIENT_STATE.forEach((name) => { delete parameters[name]; });
+                return moqui.request(this.appRootPath + "/apps/recentRecord", { method: "POST", params: { moquiSessionToken: this.moquiSessionToken,
+                    recordEntity: record.entity, recordId: record.id, recordTitle: record.title || "", screenPath: under,
+                    screenParameters: JSON.stringify(parameters) } }).then(null, (err) => { console.info("recent record not kept", err && err.status); });
+            },
             // A + menu kind: its screen in the quick-create dialog, with the record of the screen context as parameters.
             openQuickCreate(item) {
                 if (!item || !item.url) return;
@@ -10818,8 +12028,56 @@
                         if (!item) return false;
                         this.openQuickCreate(item);
                         return true;
-                    } }
+                    } },
+                    // only on a record opened from a list (moqui.recordWalk), so a screen key never takes them (they are reserved)
+                    { keys: "[", action: "recordPrevious", label: labels.recordPrevious, when: () => this.recordWalkAt >= 0, run: () => this.stepRecord(-1) },
+                    { keys: "]", action: "recordNext", label: labels.recordNext, when: () => this.recordWalkAt >= 0, run: () => this.stepRecord(1) }
                 ];
+            },
+            // [ and ]: the record before or after this one in the list it was opened from, on the same subscreen; past the page the list
+            // showed, a message
+            stepRecord(delta) {
+                const at = this.recordWalkAt;
+                if (at < 0) return false;
+                const url = recordWalk.target(this.recordWalk, at, delta, this.currentLinkPath);
+                if (!url) {
+                    const walk = this.recordWalk;
+                    // past the page: the list's page before or after, read as the terminal's model, and its first or last record
+                    const asked = recordWalk.otherPage(walk, delta, (path) => this.shellLoadPath(path));
+                    if (asked) {
+                        const from = walk.links[at];
+                        const path = this.currentLinkPath;
+                        moqui.request(asked.url).then((result) => {
+                            const next = recordWalk.fromModel(result && result.json, from, delta, asked,
+                                (href) => (this.basePath && href.indexOf(this.basePath + "/") === 0 ? this.linkBasePath + href.slice(this.basePath.length) : href));
+                            if (!next || this.recordWalk !== walk) {
+                                if (!next) this.addNotify(delta < 0 ? this.labels.recordFirstOfPage : this.labels.recordLastOfPage, "info");
+                                return;
+                            }
+                            this.recordWalk = next;
+                            recordWalk.save(next);
+                            this.setUrl(recordWalk.onSubscreen(from, next.links[next.at], path));
+                        }, () => this.addNotify(delta < 0 ? this.labels.recordFirstOfPage : this.labels.recordLastOfPage, "info"));
+                        return true;
+                    }
+                    const whole = delta < 0 ? walk.offset === 0 : walk.offset + walk.links.length >= walk.total;
+                    this.addNotify(delta < 0 ? (whole ? this.labels.recordFirst : this.labels.recordFirstOfPage) : (whole ? this.labels.recordLast : this.labels.recordLastOfPage), "info");
+                    return true;
+                }
+                this.recordWalk = Object.assign({}, this.recordWalk, { at: at + delta });
+                recordWalk.save(this.recordWalk);
+                this.setUrl(url);
+                return true;
+            },
+            // a click on a link in a list row (not with a modifier, which opens another tab) keeps that list's walk for [ and ]
+            onListLinkClick(event) {
+                if (!event || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                const link = event.target && event.target.closest ? event.target.closest("a[href]") : null;
+                if (!link || !link.closest(".tbody")) return;
+                const walk = recordWalk.fromLink(link, this.currentLinkUrl);
+                if (!walk) return;
+                this.recordWalk = walk;
+                recordWalk.save(walk);
             },
             // Esc: a Quasar dialog or menu closes itself; else the top back layer (moqui.back), else the tray closes
             closeTopmost() {
@@ -10852,6 +12110,8 @@
                 });
             },
             onShellKeydown(event) { keymap.handle(event); },
+            // a list row focused by a click or Tab is its list's current row: the one Tab comes back to (moqui.listKeys)
+            onListFocus(event) { listKeys.rove(event && event.target); },
 
             addPlugin(list, url) { moqui.loadComponent(this.appRootPath + url, (comp) => { list.push(comp); }); },
             addPluginsWait(list, urlList, urlIndex) {
@@ -11008,7 +12268,12 @@
                 const token = event.data;
                 if (token && token.length && this.moquiSessionToken !== token) this.setSessionToken(token, false);
             },
-            reLoginCheckShow() { this.reLoginShowDialog(); },
+            // a session that expired or that the server ended (a 401): the walk of [ and ] is dropped, as a sign-out drops it
+            reLoginCheckShow() {
+                this.recordWalk = null;
+                recordWalk.save(null);
+                this.reLoginShowDialog();
+            },
             reLoginShowDialog() {
                 // no MFA data, that would skip the login with the password
                 this.reLoginMfaData = null;
@@ -11051,6 +12316,14 @@
             qLayoutMinHeight(offset) { return { minHeight: offset ? "calc(100vh - " + offset + "px)" : "100vh" }; }
         },
         watch: {
+            // a screen with a record (its context) is kept as one the user last opened, for an app home's recent-records
+            screenRecord(record) { this.noteRecentRecord(record); },
+            // a screen neither in the walk of [ and ] nor its list as it was drops the walk (moqui.recordWalk)
+            currentLinkUrl() {
+                if (!recordWalk.stale(this.recordWalk, this.currentLinkPath, this.currentParameters)) return;
+                this.recordWalk = null;
+                recordWalk.save(null);
+            },
             // the bar at the top of the page while anything loads
             loading(count, before) {
                 if (!this.$q || !this.$q.loadingBar) return;
@@ -11145,6 +12418,9 @@
                 return item;
             },
             ScreenTitle() { return this.navMenuList.length > 0 ? this.navMenuList[this.navMenuList.length - 1].title : ""; },
+            // where the screen shown is in the list it was opened from (moqui.recordWalk): its index, -1 when it is not there; and "3 of 212"
+            recordWalkAt() { return recordWalk.where(this.recordWalk, this.currentLinkPath, this.currentParameters); },
+            recordWalkText() { return this.recordWalkAt < 0 ? "" : recordWalk.text(this.recordWalk, this.recordWalkAt, this.labels.recordOf); },
             // the density of the screen shown (handheld, from the density attribute of a screen on the path), over the preference
             screenDensity() { return moqui.screenDensity(this.navMenuList); },
             handheld() { return this.screenDensity === "handheld"; },
@@ -11329,9 +12605,15 @@
             paletteRecent() {
                 return this.navHistoryList.slice(1).map((item) => ({ title: item.title, url: item.pathWithParams, image: item.image, imageType: item.imageType }));
             },
+            // the help: the documents of each level of the path, as a screen's show on its subscreens (a detail screen's on
+            // each tab), each sent by its own screen's screenDoc; a title once, where a screen and its tab name one document
             documentMenuList() {
                 const docList = [];
-                this.navMenuList.forEach((item) => { if (item.screenDocList && item.screenDocList.length) item.screenDocList.forEach((doc) => docList.push(doc)); });
+                this.navMenuList.forEach((item) => {
+                    (item.screenDocList || []).forEach((doc) => {
+                        if (!docList.some((seen) => seen.title === doc.title)) docList.push({ ...doc, path: doc.path || item.path || this.currentPath });
+                    });
+                });
                 return docList;
             }
         },
@@ -11364,6 +12646,7 @@
             const keymapPref = config.preferences ? config.preferences.KEYMAP : null;
             if (!keymap.setOverrides(keymapPref)) console.info("The KEYMAP preference is not JSON of {scope: {action: keys}}, ignored");
             keymap.typedBlocked = () => !!(root.document && root.document.querySelector(".q-dialog"));
+            keymap.screenDoc = root.document;
         },
         mounted() {
             // the shell is hidden until Vue has compiled it
@@ -11404,6 +12687,8 @@
             this.loadShellData();
             this.shellKeysOff = keymap.registerScope("global", this.shellKeyBindings());
             root.document.addEventListener("keydown", this.onShellKeydown);
+            root.document.addEventListener("click", this.onListLinkClick, true);
+            root.document.addEventListener("focusin", this.onListFocus);
             // the desktop app's side panel (plans/archive/Autofill-Tools.md §3.3): beside a web tab this page is a column, where
             // the tray opens (on a count's tab when one was picked, else its last); the whole window again, a tray it
             // opened closes
@@ -11434,7 +12719,7 @@
             if (root.matchMedia && !(root.Quasar && root.Quasar.Platform.is.mobile)) {
                 this.phoneQuery = root.matchMedia("(max-width: 600px)");
                 // a reload of the target too when it is a cached (server-static) screen, whose data the _uiType selects
-                this.onPhoneWidth = () => { this.reloadTarget = true; this.reloadSubscreens(); };
+                this.onPhoneWidth = () => { this.reloadTarget = true; formFocus.reload(); this.reloadSubscreens(); };
                 if (this.phoneQuery.addEventListener) this.phoneQuery.addEventListener("change", this.onPhoneWidth);
                 else if (this.phoneQuery.addListener) this.phoneQuery.addListener(this.onPhoneWidth);
             }
@@ -11448,6 +12733,8 @@
             if (this.shellKeysOff) this.shellKeysOff();
             (this.providerKeysOff || []).forEach((off) => off());
             root.document.removeEventListener("keydown", this.onShellKeydown);
+            root.document.removeEventListener("click", this.onListLinkClick, true);
+            root.document.removeEventListener("focusin", this.onListFocus);
             root.removeEventListener("moqui-browse", this.onBrowse);
             root.removeEventListener("moqui-page-context", this.onPageContext);
             root.removeEventListener("moqui-assist-context", this.onAssistContext);
@@ -11566,6 +12853,8 @@
         doc.addEventListener("click", qvt.onConfirmClick, true);
         // bubbling, after the components: a plain anchor to a screen in rendered content stays in the shell
         doc.addEventListener("click", qvt.onScreenAnchorClick);
+        // a button-menu's arrow keys (ACC-UI-041)
+        doc.addEventListener("keydown", qvt.onButtonMenuKeydown);
         const options = rootOptions(config);
         Object.assign(options.methods, qvt.rootMethods);
         // the shell's render function when it is precompiled, else its template for the compiler build

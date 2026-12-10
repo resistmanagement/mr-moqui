@@ -23,6 +23,16 @@ test("startup sets the session token before mounting and history preserves fragm
     await started;
     assert.equal(mounted, true);
 
+    // start puts a button menu's arrow keys on the document (ACC-UI-041, qvt.onButtonMenuKeydown)
+    const menu = document.createElement("div");
+    menu.className = "q-menu m-button-menu";
+    menu.innerHTML = '<div class="q-item"><button id="menu-one">One</button></div><div class="q-item"><button id="menu-two">Two</button></div>';
+    document.body.appendChild(menu);
+    menu.querySelector("#menu-one").focus();
+    menu.querySelector("#menu-one").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    assert.equal(document.activeElement.id, "menu-two", "ArrowDown in a button menu moves to its next action");
+    menu.remove();
+
     const originalUrl = location.href;
     const fixture = document.createElement("div");
     fixture.innerHTML = '<input id="history-draft"><a id="history-jump" href="#history-end">Uses</a>' +
@@ -74,7 +84,7 @@ test("startup sets the session token before mounting and history preserves fragm
         // The menu shows /qapps/dev at its default subscreen, so the screen's link URL is not the address bar: history
         // compares the bar with the bar as last pushed, and a fragment link there still keeps the form.
         history.pushState(null, "", "/qapps/dev/");
-        vm.currentLinkUrl = "/qapps/dev/Home";
+        vm.currentLinkUrl = "/qapps/dev/Overview";
         vm.historyUrl = "/qapps/dev";
         fixture.querySelector("a").href = "#history-end";
         await move(() => fixture.querySelector("a").click());

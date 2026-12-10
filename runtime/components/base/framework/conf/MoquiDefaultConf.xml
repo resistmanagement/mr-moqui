@@ -332,12 +332,13 @@
         who join by one call link in a minute, whatever their client. -->
     <!-- Live captions (W6; docs/interfaces/WebRTC.md, Captions): off unless calls/captions@enabled is true. Someone in a call
         turns them on; its media node sends each speaker's audio, in chunks of at most calls/captions@chunk-seconds, to the
-        speech provider (the model bound to the transcribe feature; calls/captions@provider local is speech-local, not built
-        yet), at most calls/captions@workers at once, each within calls/captions@timeout-seconds; past calls/captions@queue
+        speech provider (the model bound to the transcribe-live feature, else to transcribe: an endpoint model or one on the
+        built-in engine's local endpoint), at most calls/captions@workers at once, each within calls/captions@timeout-seconds; past calls/captions@queue
         waiting chunks the oldest is dropped. calls/captions@language: an ISO 639-1 code, empty to let the model tell.
         calls/captions@store true keeps each caption as a CallTranscript (by default nothing is kept), for
         calls/captions@retention-days (the recording job removes older ones; 0 keeps them).
-        calls/captions@prompt-audio: a WAV file a phone leg hears after the captions tones (docs/interfaces/SIP.md, Notices). -->
+        calls/captions@prompt-audio: a WAV file a phone leg hears after the captions tones (docs/interfaces/SIP.md, Notices);
+        calls/captions@prompt-text: its text, spoken by the model bound to speak when prompt-audio is empty. -->
     <!-- ICE-TCP (W4): a TCP port on media-server@host for browsers that cannot reach the UDP one; off while empty. -->
     <!-- The embedded TURN server on the media node (W4; docs/interfaces/TURN.md), for browsers behind NAT and firewalls that
         block UDP: on while media-server/turn-server@enabled is true and call media runs (plans/archive/Runtime-Config.md 3.2), off
@@ -358,13 +359,28 @@
         queued from the media thread (a recorder further behind fails); calls/recording@segment-mb and
         calls/recording@segment-minutes, when a file is cut into the next segment; calls/recording@max-mb, a recording's
         total, where it stops. calls/recording@prompt-audio: a WAV file (any resource location) a phone leg hears after the
-        recording tone; under the ack policy it should ask the caller to press 1 (docs/interfaces/SIP.md, Notices). -->
+        recording tone; under the ack policy it should ask the caller to press 1 (docs/interfaces/SIP.md, Notices).
+        calls/recording@prompt-text: its text, spoken by the model bound to speak when prompt-audio is empty. -->
+    <!-- Transcripts of calls (plans/archive/Machine-Learning.md §2.9; docs/interfaces/Call-Recording.md, Transcripts): a host turns
+        on "Keep a transcript" in a call (or a room's own setting does when its call starts), which runs the captions
+        and keeps them as CallTranscript rows; every leg gets the notice of who keeps it, logged per leg, as the
+        recording's (D7). calls/transcript@ack-required: each leg must acknowledge it, and nothing is kept while a
+        current leg has not (or after one withdraws); a phone acknowledges by pressing 1. calls/transcript@prompt-audio: a
+        WAV file a phone leg hears after the transcript tone (under the ack policy it should ask the caller to press 1);
+        calls/transcript@prompt-text: its text, spoken by the model bound to speak when prompt-audio is empty. The rows
+        expire by calls/captions@retention-days. calls/transcript@max-file-mb: the most of a file or a recording's
+        segment that speech to text reads into memory at once (a larger WAV or Ogg Opus file goes through the media
+        helper, cut to fit, else it is refused). calls/transcript@workers: the recordings transcribed at once by the
+        transcripts' drain (transcribe#Recording), and as many files (transcribe#File). calls/transcript@file-job-days: how
+        long a file's transcript, made and not saved, is kept for its requester before it is deleted. -->
 
     <!-- Voicemail (V2; plans/archive/Comms-Framework.md §5.3, docs/interfaces/Voicemail.md): an inbound call to a user goes to their
         box after its rings (calls@ring-seconds by default), when they are in another call, or when they decline it.
         voicemail@max-seconds: the longest message (10 to 600). voicemail@prompt-location: a folder (any resource location)
         with the recorded speech played after the prompts' tones: greeting.wav (the default greeting), enter-box.wav,
         enter-pin.wav, pin-refused.wav, menu.wav, no-messages.wav, goodbye.wav (16-bit PCM WAV); empty plays tones only.
+        voicemail@greeting-text: the default greeting as text, spoken by the model bound to speak when there is no
+        greeting.wav (a box's own recording or greetingText comes first).
         voicemail@trash-days: messages in a trash are deleted after this many days (0 keeps them).
         voicemail@transcribe: true sends each message to the speech provider (the model bound to transcribe) for a
         transcript; off by default, as the deployment's recording and transcription policy decides it.
@@ -376,14 +392,23 @@
         transfer's target rings before the caller goes to their voicemail (10 to 120); calls@hold-music-location, hold music
         for calls on hold and in queues without their own (WAV or Ogg Opus, any resource location; empty: a tone pattern;
         use only audio the deployment may use); calls/queue@prompt-location, a folder with 0.wav to 9.wav that speaks a
-        queue caller's place (empty: pips). -->
-    <!-- Voice agents in calls (docs/interfaces/Call-Agent.md): calls/agent@url, the speech worker's ws:// URL (empty: no
-        agent joins a call); calls/agent@token, its bearer token (a secret), or calls/agent@token-file, a file with it;
+        queue caller's place (empty: pips). calls@prompt-voice: the voice every prompt given as text is spoken in (a menu's,
+        an option's, a queue's, a greeting's, a notice's; plans/archive/Machine-Learning.md §2.6), one of the speak model's voices;
+        empty is the model's default. Spoken prompts are kept under runtime/tmp/speech-prompts by text, voice and model, at
+        most calls@prompt-cache-mb (the oldest played go first; 0: no limit). calls@prompt-speak-seconds: how long a call
+        waits for a text to be spoken before it plays the recording or tones instead (a text is spoken ahead when it is
+        saved, so a call normally finds it ready). -->
+    <!-- Voice agents in calls (docs/interfaces/Call-Agent.md): calls/agent@url, the speech worker: local: for the built-in
+        one on the speak and transcribe-live bindings (options as a query, local:?hear=barge), or an external worker's
+        ws:// URL (empty: no agent joins a call); calls/agent@token, its bearer token (a secret), or
+        calls/agent@token-file, a file with it; calls/agent@local-legs, the most local: agent legs one node runs at once
+        (a further one is refused busy: each holds its speech models' compute for the call);
         calls/agent@services, a comma list of the services an agent user's moqui.call.agentService preference may name
         (empty: no agent is asked to join a call). -->
     <calls ring-seconds="45" guest-joins-per-minute="20" transfer-ring-seconds="30" hold-music-location=""
-            direct-path="true" forward-ring-seconds="30" forward-max-hops="5">
-        <agent url="" token="" token-file="" services=""/>
+            direct-path="true" forward-ring-seconds="30" forward-max-hops="5" prompt-voice="" prompt-speak-seconds="15"
+            prompt-cache-mb="256">
+        <agent url="" token="" token-file="" services="" local-legs="1"/>
         <!-- The Assist presenter (plans/archive/Assist-Presenter.md): enabled lets hosts start one; worker-urls, a comma list of
             browser workers' ws:// URLs this node dials with token (a secret) or token-file; empty starts a child worker
             on this machine (development: it runs as this node's user). server-url is the origin the worker's browser
@@ -391,11 +416,19 @@
         <presenter enabled="false" worker-urls="" token="" token-file="" server-url="" max-sessions="2"
                 act-preview-ms="600" no-host-minutes="5" idle-minutes="30" max-minutes="240" failure-limit="3"
                 external-allow="" external-block=""/>
-        <captions enabled="false" provider="llm" chunk-seconds="5" queue="6" workers="2" timeout-seconds="20"
-                language="" store="false" retention-days="30" prompt-audio=""/>
+        <captions enabled="false" chunk-seconds="5" queue="6" workers="2" timeout-seconds="20"
+                language="" store="false" retention-days="30" prompt-audio="" prompt-text=""/>
         <queue tick-seconds="5" prompt-location=""/>
         <recording enabled="false" ack-required="false" policy-revision="1" retention-days="90" queue-frames="4096"
-                segment-mb="64" segment-minutes="30" max-mb="2048" prompt-audio=""/>
+                segment-mb="64" segment-minutes="30" max-mb="2048" prompt-audio="" prompt-text=""/>
+        <transcript ack-required="false" prompt-audio="" prompt-text="" max-file-mb="256" workers="1" file-job-days="7"/>
+        <!-- Assist in calls (plans/archive/Machine-Learning.md §2.8; docs/ai/Assist.md, Assist in calls): what a phone leg hears
+            when Assist starts listening in its call, and when it joins a call where Assist listens, after the Assist
+            tones (three rising): calls/assist@prompt-audio, a WAV file (any resource location); calls/assist@prompt-text,
+            its text, localized (a LocalizedMessage in the server's default locale, as the browser's notice is in the
+            user's) and spoken by the model bound to speak when prompt-audio is empty (empty too, or nothing bound to
+            speak: the tones alone). The default is the browser notice's own words. -->
+        <assist prompt-audio="" prompt-text="Assist is listening: the hosts, and the members they choose, can ask it by name"/>
     </calls>
     <media-server enabled="false" port="10000" host="127.0.0.1" tcp-port="" public-address="" cascade-enabled="false">
         <turn-server enabled="false" port="3478" tls-port="" tls443-host="" host="" public-host="" relay-ports="49152-65535"
@@ -403,7 +436,7 @@
                 auth-secret="CHANGEME"/>
     </media-server>
     <voicemail max-seconds="120" prompt-location="" trash-days="30" transcribe="false" transcribe-language=""
-            pin-min-digits="6"/>
+            pin-min-digits="6" greeting-text=""/>
 
     <!-- The PASS authority (mr-pass's deployments, docs in that component): grpc-enabled turns on its gRPC service, over
         HTTP/2 on the HTTPS listener, and on the webroot grpc-listen-bind and grpc-listen-port (4317) too when
@@ -518,6 +551,11 @@
 
         <!-- this is a count of all artifact hits, expire once idle for over 15 minutes -->
         <cache name="artifact.tarpit.hits" expire-time-idle="900" max-elements="10000" value-type="ArrayList"/>
+        <!-- an app home's pins and recent records (org.moqui.ui.HomeServices): a user's pin counts, the screen paths under a
+            root, and whether a recent record's screen still shows it to a user; each bounded and idle-expired -->
+        <cache name="moqui.home.pin.counts" expire-time-idle="300" max-elements="20000" value-type="Map"/>
+        <cache name="moqui.home.pin.paths" expire-time-idle="1800" max-elements="200" value-type="Map"/>
+        <cache name="moqui.home.recent.visible" expire-time-idle="300" max-elements="20000" value-type="Map"/>
         <!-- Its live time bounds a chat bridge webhook's replay window and how long its key is held; the replay keys of
             signed requests are kept in moqui.security.SignatureReplay, which every cluster member sees (SEC-DAT-90). -->
         <cache name="moqui.security.hmac.replay" type="distributed" expire-time-live="300" max-elements="10000" value-type="Boolean"/>
@@ -914,7 +952,7 @@
             to either list with authz child elements, privileged-group and sealed-permission, never by repeating the
             attribute, which would replace these defaults. -->
         <authz privileged-groups="ADMIN,ADMIN_ADV,SYSMSG_RECEIVE"
-                sealed-permissions="GROOVY_SHELL_WEB,SQL_RUNNER_WEB,SSH_SHELL,TERMINAL_HOST,LOAD_RUNNER,INSTANCE_ADMIN,ADMIN_LOGIN_AS,ADMIN_PASSWORD,SearchRemote,DashboardRemote,REST_SCHEMA,LlmGatewayUse,COMPONENT_DEPLOY,CONF_EDIT,LISTENER_CONTROL,DATABASE_ADMIN,DATABASE_EXTERNAL,ADMIN_CONSTITUTION_GLOBAL,ADMIN_IDENTITY_GLOBAL,ADMIN_ACCESS_MANAGE,ADMIN_BACKUP_DOWNLOAD,GIT_CI_ADMIN,REPORT_SAVE_LOCATION,ENCRYPTION_REWRAP,KEY_ROTATE,VAULT_ADMIN,VAULT_RECOVERY,AgentCodeHost,AgentCodeAdmin,MESH_ADMIN,MESH_ADMIN_TRUST,MESH_RADIO_KEY"/>
+                sealed-permissions="GROOVY_SHELL_WEB,SQL_RUNNER_WEB,SSH_SHELL,TERMINAL_HOST,LOAD_RUNNER,INSTANCE_ADMIN,ADMIN_LOGIN_AS,ADMIN_PASSWORD,SearchRemote,DashboardRemote,REST_SCHEMA,LlmGatewayUse,COMPONENT_DEPLOY,CONF_EDIT,LISTENER_CONTROL,DATABASE_ADMIN,DATABASE_EXTERNAL,ADMIN_CONSTITUTION_GLOBAL,ADMIN_IDENTITY_GLOBAL,ADMIN_ACCESS_MANAGE,ADMIN_BACKUP_DOWNLOAD,GIT_CI_ADMIN,REPORT_SAVE_LOCATION,ENCRYPTION_REWRAP,KEY_ROTATE,VAULT_ADMIN,VAULT_RECOVERY,AgentCodeHost,AgentCodeAdmin,MESH_ADMIN,MESH_ADMIN_TRUST,MESH_RADIO_KEY,ML_MODEL_ADMIN"/>
     </user-facade>
 
     <!-- use-transaction-cache: the transaction cache (services marked transaction="cache" or "force-cache" hold their
@@ -947,7 +985,10 @@
         ec.resource.script loads whose top level only declares (functions, constants, other modules) gives the same value
         for the rest of the outermost script run, made once; false makes it again at each load. script-recheck: true
         has a production server check its script files' modified times as a development one does, so a deploy of script
-        files only needs no restart; false (the default) reads each file once. drive-root: the location
+        files only needs no restart; false (the default) reads each file once. script-heap-cap-mib: each thread's
+        script runtime's heap cap, a whole number of MiB from 1 to 65536 (a bad value is logged and the cap stays 64),
+        read once; a test run can set it lower to find a script that holds too much (moqui.script.heap_peak gives each
+        ServiceJob run's peak). drive-root: the location
         under which a new personal drive (personal/userId) and a new shared folder drive (shared/driveId) are made
         (FileServices ensure#PersonalDrive, create#Drive); a setting, not a user's preference, so a user does not choose
         where their drive is. sftp-max-read: the largest file the SFTP client (SftpClient getText and getBinary, the
@@ -955,10 +996,12 @@
         the default, 64 MiB; there is no setting for no limit). pinned-max-age: seconds a browser keeps a file sent at a
         pinned revision (ec.web.sendPinnedResourceResponse, a map archive's ranges) without asking again, private to
         that browser; after access is taken away the ranges it already has stay readable there until then, and any
-        other is refused at once; 0 asks each time. -->
+        other is refused at once; 0 asks each time. trash-days: how many days a dbresource file or folder a user deleted
+        stays in the trash (dbresource://.trash, or its drive's .trash) before purge#Trash deletes it for good; 0 keeps
+        it until the trash is emptied. -->
     <resource-facade xml-actions-template-location="component://framework/template/XmlActions.groovy.ftl"
-            blob-chunk-size="1048576" blob-gc-prune-days="14" dbresource-blob-threshold="65536"
-            image-max-concurrent="2" script-timeout="" script-module-cache="true" script-recheck="false"
+            blob-chunk-size="1048576" blob-gc-prune-days="14" dbresource-blob-threshold="65536" trash-days="30"
+            image-max-concurrent="2" script-timeout="" script-module-cache="true" script-recheck="false" script-heap-cap-mib="64"
             drive-root="dbresource://drive"
             collab-max-state-bytes="8388608" sftp-max-read="67108864" pinned-max-age="86400">
         <!-- A drive's share links (FileServices download#PublicShare and upload#PublicShare; SEC-BOS-83, SEC-FIL-06), per
@@ -1086,7 +1129,7 @@
         tx-cache: a service whose definition has no transaction attribute begins its transaction (when it begins one) with
         the transaction cache, as one marked transaction="cache" does: a service of XML actions or a script, called with
         no new transaction asked for (a Rust, native or entity-auto service does not); false begins it as
-        transaction="use" (plans/Profiling3.md S1, D3). -->
+        transaction="use" (plans/archive/Profiling3.md S1, D3). -->
     <service-facade distributed-factory="" scheduled-job-check-time="60" tx-cache="true"
             job-queue-max="0" job-pool-core="2" job-pool-max="8" job-pool-alive="120">
         <!-- runner-class needs to implement the ServiceRunner interface -->
@@ -1143,9 +1186,14 @@
         (moqui_conf__llm_facade__model__DEFAULT__name), and a feature bound to it answers that the model is not
         configured. default-model is the model of a bind that names none (moqui_conf__llm_facade__default_model to move
         every such feature to another model). content-log enabled keeps the content of calls in LlmCall, redacted.
-        A2A, the MCP server and the gateway are off by default. -->
+        A2A, the MCP server and the gateway are off by default.
+        The local endpoint is the built-in engine (protocol local, no url; plans/archive/Machine-Learning.md §2.2): a model on it
+        is answered in this process, and no model is on it or bound to a feature by default. Its name is the installed
+        model's id; a name of fake or fake:(anything) is the fake engine of the tests. A build without the ml feature
+        answers notBuiltIn for any other. -->
     <llm-facade enabled="true" default-model="default">
         <endpoint id="default" protocol="chat-completions" url="https://api.openai.com" api-key=""/>
+        <endpoint id="local" protocol="local" local="true"/>
         <model id="default" endpoint="default" name="" tier="balanced"/>
         <bind feature="assist" reasoning="low"/>
         <bind feature="title" reasoning="none"/>
@@ -1291,6 +1339,77 @@
         </model>
         -->
     </llm-facade>
+
+    <!-- The built-in engine (plans/archive/Machine-Learning.md §2.1.4, §2.3; docs/ai/Built-In-Models.md), the models of
+        the local endpoint: each a catalog model of a component's ml/catalog.json, run in a helper process the server
+        starts at the first use and supervises (moqui-ml-helper, plans/ML-Helper.md §2.1). Read once at
+        boot. enabled false answers notBuiltIn for every local model. models-location is the store (relative to the
+        runtime), model-roots a comma list of other directories a model may be added from by hand, which should hold
+        model files and nothing else (an admin of the Built-in page sees the files there, and a model's script reads its
+        directory). download is ask (an administrator fetches a model: moqui models fetch), auto (fetched at first use,
+        in the background) or never (air-gapped: copy the files in). threads is the compute threads (0: candle's own
+        count, RAYON_NUM_THREADS else the physical or performance cores, when that leaves at least two logical cores
+        free, else half the logical cores; a number set here works best at candle's count or a divisor of it; candle's
+        element-wise operations run on threads of its own, sized by CANDLE_NUM_THREADS else RAYON_NUM_THREADS else the
+        physical cores, so to leave cores free set both in the server's environment), max-concurrent the
+        session threads, max-memory-mb what loaded models may hold in all (0: no cap beyond the free memory),
+        idle-unload-minutes how long a model with no caller stays loaded (0: unloaded at once). engine is the tensor
+        engine, candle or burn (plans/ML-Burn-Engine.md; burn needs a build with the burn feature, and burn-cuda or
+        burn-vulkan for its GPUs). device is cpu, metal, cuda, vulkan or auto: auto by default, the best the build has
+        (CUDA in a cuda build, else Metal, which every macOS build has, else the CPU, as in the Linux packages; on Burn
+        CUDA, then Vulkan's discrete GPU, then Flex); cpu keeps the models off a GPU. metal is candle's, vulkan Burn's,
+        and on Burn cpu is its Flex backend. isolation is
+        in-process (within the helper's process; worker, a child process of the helper, is later). helper is the helper
+        program: auto takes moqui-ml-helper-cuda, then moqui-ml-helper-vulkan, when one is installed (beside the
+        server's binary, else on the PATH) and reports a working GPU of its kind, else moqui-ml-helper (the CPU, Metal on
+        a Mac); any other value is a program's name on the PATH or a path. helper-idle-exit-minutes is how long the
+        helper runs with no session open and no call before it is stopped, giving its memory back (0: never); it starts
+        again at the next use. -->
+    <ml enabled="true" models-location="models" model-roots="" download="ask" threads="0" max-concurrent="4"
+            max-memory-mb="0" idle-unload-minutes="30" engine="candle" device="auto" isolation="in-process"
+            helper="auto" helper-idle-exit-minutes="30"/>
+
+    <!-- Media processing (plans/Media.md §2.2, §2.3; docs/interfaces/Media-Helper.md): video and audio probed,
+        thumbnailed and transcoded by the media helper, `mr-gpl-helper media`, a separate GPL-3.0 program that links FFmpeg
+        (never linked into moqui), through org.moqui.media.MediaServices. Read on each job: a change applies to the next
+        one, the helpers started again when what they run with changed. The media build feature (Maximal and Enterprise,
+        not Lite); without it, without a helper, or with enabled false, the services answer notAvailable and everything
+        else works as it does without media.
+        enabled: whether the helpers start; with it on and no helper found, a readiness check under Needs attention says so.
+        helper-command: the helper's program, by default mr-gpl-helper beside the server's own executable (where
+        ./moq build puts it), else on the PATH; any other value is used as it is, a name on the PATH or a path (a program
+        alone: no arguments are read from it).
+        workers: the helpers, each a long-running process that runs one job at a time.
+        threads: the threads a job may use (0: FFmpeg's own count).
+        queue: the jobs that may wait for a helper; past it a job is refused busy.
+        job-timeout-seconds: a job's time limit, and the longest a job waits in the queue; past it the helper is ended and
+        started again. A job that sends no progress for a minute is ended the same way.
+        memory-limit-mb: a helper's memory limit, which it sets on itself where the system enforces one (setrlimit on
+        Linux); elsewhere (macOS) the server reads the helper's resident memory and ends it past the limit.
+        max-input-mb: the most a source may be; every source is copied into the job's directory under the root of the helper
+        that runs it, runtime/tmp/media/w<N>, the one directory that helper may reach (held by Landlock on Linux).
+        hwaccel: the hardware video the helper may use: none, auto (vaapi, cuda, videotoolbox), or a comma list of them,
+        each only where the device answers.
+        web-format: what web-video and web-audio are made as: webm (VP9 and Opus; MP3 for audio, royalty-free, what the
+        shipped helper makes), or mp4 (H.264 and AAC; M4A), taken only where the helper was built with them.
+        variant-location: where variants and thumbnails are kept, by a hash of their source's location and version and of
+        what was made; a derived cache on this server's disk like get#Preview's runtime://tmp/preview, but in a folder of
+        its own that the daily drive temp sweep leaves alone. variant-days: how long one is kept from when it was made
+        (expire#MediaVariants, daily).
+        variants-at-upload: make a drive file's web-video or web-audio variant when it is uploaded, if a browser may not play
+        it, rather than when first played; on a service worker once the upload commits (FileServices make#DriveMediaVariant, M3).
+        stream-sessions: the streaming sessions at once (M10).
+        An admin's own preset (a preset child) is FFmpeg's options set here only, never from a request, a screen or a
+        row: name (letters, digits, - and _; a request names it as name or admin:name), container (the muxer), video-codec,
+        audio-codec, options (name=value pairs apart by spaces, applied through FFmpeg's typed option calls) and filter (a
+        filter graph, held to the job's directories). It names no input or output, and is held to the codecs the helper
+        was built with. For example:
+        <preset name="small-webm" container="webm" video-codec="libvpx-vp9" audio-codec="libopus"
+                options="crf=40 b:v=0 deadline=good" filter="scale=-2:480"/> -->
+    <media enabled="true" helper-command="mr-gpl-helper" workers="2" threads="0" queue="32" job-timeout-seconds="1800"
+            memory-limit-mb="4096" max-input-mb="4096" hwaccel="none" web-format="webm"
+            variant-location="runtime://tmp/media-variant" variant-days="30" variants-at-upload="false"
+            stream-sessions="4"/>
 
     <!--
         The mail client (org.moqui.mail.EmailClientServices).
@@ -1709,6 +1828,7 @@
         <delegate service="org.moqui.call.CallCaptionServices.get#CaptionSpeaker"/>
         <delegate service="org.moqui.call.CallCaptionServices.store#CallTranscript"/>
         <delegate service="org.moqui.call.CallCaptionServices.transcribe#CaptionAudio"/>
+        <delegate service="org.moqui.call.CallCaptionServices.hear#CallAssist"/>
         <queue-kind name="callRecording" service="org.moqui.call.CallRecordingServices.receive#EdgeRecording"/>
         <!-- SIP on the edge node (E8): its engine's routing, registrar, IVR and voicemail decisions run on the local
             node, which has the numbers, the users and the boxes. Routing waits less than the user agent does for a
@@ -1992,6 +2112,8 @@
         <load-data location="component://framework/data/EdgeSetupData.xml"/>
         <load-data location="component://framework/data/DatabaseSetupData.xml"/>
         <load-data location="component://framework/data/SftpDemoData.xml"/>
+        <load-data location="component://framework/data/WikiPlansDemoData.xml"/>
+        <load-data location="component://framework/data/WikiDocsDemoData.xml"/>
         <load-data location="component://framework/data/AdminConfigurationData.xml"/>
         <load-data location="component://framework/data/AdminAuditData.xml"/>
         <load-data location="component://framework/data/TerminalTypeData.xml"/>

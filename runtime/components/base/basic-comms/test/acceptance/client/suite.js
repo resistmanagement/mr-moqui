@@ -6,12 +6,16 @@
 // is the direct path (peer to peer); CallNetwork, the calls on shaped networks, runs only under sudo
 // scripts/call-network.sh and skips here, saying why. Chat's walks on the web with the users and number of
 // test/acceptance/ChatWalkFixtures: Send later and Remind me (ChatSendLater), the invite links and the join page
-// (ChatInvites), Add by phone number and a new chat with a number (ChatPhoneNumbers), and Spam & blocked (ChatSpam).
+// (ChatInvites), Add by phone number and a new chat with a number (ChatPhoneNumbers), and Spam & blocked (ChatSpam); and a
+// Compose draft left by browser Back to another document (ComposeBack), on chat.walk.a's mail account.
 // Mesh's settings and admin screens (MeshWalk) on the radio, address and follow of test/acceptance/MeshWalkFixtures.
 // The Assist presenter in a call (PresenterFlow) on the presenter profile of test/acceptance/PresenterWalkFixtures: the
-// server turns the presenter on, with a browser worker of its own as a child.
+// server turns the presenter on, with a browser worker of its own as a child. A call recording exported as one video by
+// the real media helper and played in Chromium (RecordingExportWalk) on the recording of
+// test/acceptance/RecordingExportFixtures.
 suite(["CallFlow", "CallGuestFlow", "MeetingBoards", "ChatLabels", "EncryptedCallFlow", "EncryptedChatFlow", "PhoneChat", "PhoneReactions", "ChatDetails", "ChatDesktop",
-    "ChatPalette", "ChatSendLater", "ChatInvites", "ChatPhoneNumbers", "ChatSpam", "PresenterFlow", "MeshWalk", "CallDirect", "CallNetwork"], {
-    server: { components: ["basic-comms"], specs: ["CallClientFixtures", "CryptoClientFixtures", "ChatWalkFixtures", "PresenterWalkFixtures", "MeshWalkFixtures"],
+    "ChatPalette", "ChatSendLater", "ChatInvites", "ChatPhoneNumbers", "ChatSpam", "ComposeBack", "PresenterFlow", "MeshWalk", "RecordingExportWalk", "CallDirect", "CallNetwork"], {
+    server: { components: ["basic-comms"], specs: ["CallClientFixtures", "CryptoClientFixtures", "ChatWalkFixtures", "PresenterWalkFixtures", "MeshWalkFixtures",
+        "RecordingExportFixtures"],
         properties: { moqui_conf__calls__presenter__enabled: "true" } },
 })

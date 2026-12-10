@@ -45,6 +45,7 @@ Each component is its own git repository. Commit in each repository that a chang
 | `test/*.spec.js` | Server specs, run by `moqui test` inside the server's script engine. |
 | `test/client/*.spec.js`, `test/client/suite.js` | Client specs (HTTP, WebSocket, headless Chromium), run by `moqui test-client`; `suite.js` orders them and names the server specs that load their fixtures. |
 | `plan/`, `docs/` | In mr-boss: research, design and implementation plans per app, the style guide; reference notes for built apps. |
+| `hemp/` | The component's HEMP set (plans/Dev-HEMP.md §3, the book in `runtime/components/dev/dev-aide/book/`): stories, actors, requirements, screen outlines, data statements and the other designs as XML in `mr-hemp.xsd`, each item with an id and its links. What is built from a design carries a tag naming it, a comment on its own line directly before the element (`<!-- hemp: my-site:outline/Pack#e3m9 -->`, `// hemp: ...` in Rust, `.qvue` and client JavaScript), written with the design's link to it in the same change. `moqui refs <file> --hemp` traces code to its designs and activities, and a design to its code. `runtime/components/dev/example/hemp/` is a complete set, with its prototype screen. |
 
 ### Languages and render modes
 
@@ -377,9 +378,13 @@ References: [JS-Screen-Scripts](JS-Screen-Scripts.md) (actions, transitions and 
   which does not post a row-selection's checked rows. A row-selection action that opens another screen with the
   selection needs at least one action in its transition (Products' `bulkPrice` normalizes the id list).
 - **Open a dialog after a reload** with the `_openDialog=<dialog id>` parameter, for "edit this row" links that reload
-  the page with the row selected.
+  the page with the row selected, and for a "Review" transition whose answer (`url="."` with `_openDialog` in its
+  `parameter-map`) hands back what to review: both clients open it, a server-static screen too.
 - **Links:** `target-window="_blank"`, not `target`. Other screens of the app through `sharedLinks`, not literal
   paths.
+- **A `conditional-default` reads only parameters and permissions**, never a value an app root's `always-actions` set
+  (`appRoot`): the browser shell's menu walk chooses the default subscreen before any actions run. A link to such a screen
+  names the tab (`Customer360/ServiceOverview`) or carries the parameter.
 
 ### A framework screen under an app's root
 
@@ -445,6 +450,12 @@ Follow the style guide's archetype for each screen, as the Projects app does. In
   would crowd every row or the menu, phone and terminal-only compact screens, and links into an app the user does not have.
 - **Ends and deletes** use `btn-type="danger"` and a `confirmation` that names the record. Activate, publish and generate
   confirm too.
+- **Action keys** (`shortcut="h"` on a `link`, a dialog or a `submit`) are for apps whose users work from the keyboard:
+  one letter an action, the same letter for the same action on every screen of the app, never a key the clients keep
+  (`moqui lint --screens` reports one). The browser shows the key in the button and the terminal on its key line
+  ([TUI, Keys](../ui/TUI.md#keys)). A `status-bar`'s status moves take theirs in `shortcuts="OrderApproved:a,
+  OrderCompleted:F"`. An entry row is a `form-single` with `focus-field` posting to a transition that answers `url="."`:
+  the cursor comes back to that field after each save, in both clients.
 - **Landing** screens use `number-card`s in a `dashboard`, each linking to a filtered list, shortcut buttons with one
   primary, and an empty state that offers the first steps (Create, Import). The screens an app home features are
   `nav-card`s in a `dashboard`: an icon, a title, one line of text and up to three child `link`s.

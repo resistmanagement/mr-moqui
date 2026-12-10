@@ -67,6 +67,8 @@ pub(crate) fn register(map: &mut BTreeMap<&'static str, RustServiceFn>) -> Resul
     super::remote::register(map)?;
     super::constitution::services::register(map)?;
     super::approval::steps::register(map)?;
+    super::local::readiness::register(map)?;
+    super::local::admin::register(map)?;
     super::skills::services::register(map)
 }
 
@@ -723,7 +725,12 @@ fn probe_model(parameters: &Parameters, facade: &EntityFacade) -> Out {
     );
     let mut result = out([("capabilityList", Value::List(list))]);
     // the context the server runs the model with (plan AS6): a configured window larger than it overflows there
-    if let Some(reported) = super::provider::reported::read(&target.endpoint, &target.model.name) {
+    let reported = if target.endpoint.protocol == super::conf::ProtocolId::Local {
+        super::provider::reported::read_local(&target.model)
+    } else {
+        super::provider::reported::read(&target.endpoint, &target.model.name)
+    };
+    if let Some(reported) = reported {
         let configured = target.model.context_window.map(u64::from);
         let larger = configured.is_some_and(|window| window > reported.tokens);
         let what = if reported.running {
@@ -1155,6 +1162,11 @@ fn get_prompt_preview(parameters: &Parameters, facade: &EntityFacade) -> Out {
             .or_else(|| fact("username"))
             .unwrap_or_else(|| "the user".to_string()),
         language_name: prompt::language_name(fact("locale").as_deref()),
+        agent_name: if user_id.is_empty() {
+            crate::name::DEFAULT_NAME.to_string()
+        } else {
+            crate::name::assistant_name(&agent_id, &user_id, surface)
+        },
         ..PromptVars::default()
     };
     // another user's memory is their content: it is shown only for the viewer's own user

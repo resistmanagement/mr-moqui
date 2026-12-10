@@ -61,50 +61,53 @@
     // whatever assistReach lists.
     const SELF = "[data-assist-self]";
     const MAX_CHIPS = 5;
+    // how often the drawer asks the device again for its speech to text model (a download in the shell's Speech dialog)
+    const DEVICE_RECHECK_MS = 5000;
 
     const assist = {
-        labels: { assist: "Assist", askAssist: "Ask Assist", newConversation: "New conversation", history: "History", tasks: "Tasks",
-            send: "Send", stop: "Stop", close: "Close", undock: "Undock", placeholder: "Ask Assist — / for commands, @ for records", approve: "Approve",
-            editInScreen: "Edit in screen", acceptAll: "Accept all", reviewInEditor: "Review", reject: "Reject", rejectWith: "Reject with feedback", feedback: "What should Assist do instead?",
+        labels: { assist: "Assist", askAssist: "Ask {name}", newConversation: "New conversation", history: "History", tasks: "Tasks",
+            send: "Send", stop: "Stop", close: "Close", undock: "Undock", placeholder: "Ask {name} — / for commands, @ for records", approve: "Approve",
+            editInScreen: "Edit in screen", acceptAll: "Accept all", reviewInEditor: "Review", reject: "Reject", rejectWith: "Reject with feedback", feedback: "What should {name} do instead?",
             preview: "Preview effects", previewNote: "a slower simulation", risk: "Risk", riskFrom: "says skill", previewHidden: "(hidden)", arguments: "Arguments",
             editArguments: "Edit arguments", approveEdited: "Approve as edited", queued: "Queued", sending: "Sending", notSent: "Not sent",
             retry: "Retry", followHere: "Follow here", followingElsewhere: "Following in another tab", followOn: "Follow on this page",
-            skip: "Skip", handoff: "Assist filled the form. Review it, then Save.", handoffSaved: "Saved", handoffFailed: "The save was refused; fix it and Save again",
-            letAssistSave: "Let Assist save it", returnEdited: "Assist saves what it proposed; Save the form yourself to keep your edits.", saveAnyway: "Assist saves its values",
+            skip: "Skip", handoff: "{name} filled the form. Review it, then Save.", handoffSaved: "Saved", handoffFailed: "The save was refused; fix it and Save again",
+            letAssistSave: "Let {name} save it", returnEdited: "{name} saves what it proposed; Save the form yourself to keep your edits.", saveAnyway: "{name} saves its values",
             working: "Working", waitingApproval: "Waiting for your approval", waitingAnswer: "Waiting for your answer", waitingHandoff: "Waiting for your save", waitingWorker: "Waiting for a worker agent",
             thought: "Thought", step: "step", steps: "steps", tokens: "tokens", seconds: "s", cost: "cost", conflict: "changed since this was proposed",
-            reviewAgain: "Review again", show: "Show", opened: "Assist opened", filled: "Assist filled", noConversations: "No conversations",
+            reviewAgain: "Review again", show: "Show", opened: "{name} opened", filled: "{name} filled", noConversations: "No conversations",
             searchConversations: "Search conversations", archive: "Archive", restore: "Restore", archived: "Archived", waiting: "Waiting for you", running: "Running", failed: "Failed", recentlyDone: "Recently done",
             open: "Open", answer: "Answer", continueRun: "Continue", stopRun: "Stop", copy: "Copy", image: "Image", unavailable: "Assist is not available",
-            empty: "Ask about this page, or tell Assist what to do.", earlier: "Earlier messages", recommended: "recommended", other: "Other",
+            empty: "Ask about this page, or tell {name} what to do.", earlier: "Earlier messages", recommended: "recommended", other: "Other",
             commands: "Commands", help: "/new starts a conversation, /tier fast|balanced|thorough picks the tier, /skill <name> asks for a skill, /help shows this.",
             adminHelp: "Admin: /prompt, /tools, /skills, /context, /usage.", tier: "Thinking", agent: "Agent", menu: "More", expired: "Expired",
             approved: "Approved", rejected: "Rejected", executed: "Done", executing: "Running", unknownOutcome: "Outcome unknown", reverted: "Reverted", handedOff: "Handed to you", decided: "Decided",
             errorTitle: "Something went wrong", nothingWaiting: "Nothing waiting", up: "Helpful", down: "Not helpful",
             canvas: "Canvas", backToPage: "Back to the page", showCanvas: "Show canvas", closeCanvas: "Close the canvas", loading: "Loading",
-            adjust: "Ask Assist to change this canvas", adjustSend: "Adjust", canvasProblems: "The canvas reported", canvasUpdating: "Updating the canvas",
+            adjust: "Ask {name} to change this canvas", adjustSend: "Adjust", canvasProblems: "The canvas reported", canvasUpdating: "Updating the canvas",
             canvasFailed: "The canvas could not be loaded", canvasWriteCanceled: "Not saved: the write was not confirmed",
             canvasWriteTitle: "Save with {transition}?", canvasWriteNone: "No parameters",
             externalTitle: "Open this link?", externalNote: "The answer's link carries data in its address, which goes to {host}:", externalOpen: "Open",
             attach: "Attach a file", remove: "Remove", attachTooMany: "At most {n} files", attachTooBig: "{name} is larger than {size}",
             attachType: "{name}: this kind of file cannot be attached", attachFailed: "{name} was not attached", uploading: "Uploading",
             waitUploads: "Wait for the files to upload", dictate: "Dictate", stopDictation: "Stop dictation", transcribing: "Transcribing",
-            dictationFailed: "The dictation did not work", edit: "Edit", cancel: "Cancel", save: "Save", canceled: "Canceled",
+            dictationFailed: "The dictation did not work", readAloud: "Read aloud", stopReading: "Stop reading", readFailed: "The answer could not be read aloud", edit: "Edit", cancel: "Cancel", save: "Save", canceled: "Canceled",
             contextUsed: "Context used", estimated: "estimated", suggested: "Suggested", download: "Download as Markdown",
             summarizeEarlier: "Summarize earlier messages", summarizeNext: "Earlier messages will be summarized with your next message.",
             undo: "Undo",
             saveSkill: "Save as skill", skill: "Skill", skillSaved: "Saved", drafting: "Drafting", back: "Back", memory: "Memory",
-            mySkills: "My skills", constitution: "Constitution / Rules", remember: "Assist may remember what I ask", onlyConversation: "Only for this conversation",
-            memoryNote: "Assist still uses what it remembers when this is off.", addMemory: "Add a memory", memoryText: "Remember…",
+            mySkills: "My skills", constitution: "Constitution / Rules", remember: "{name} may remember what I ask", onlyConversation: "Only for this conversation",
+            memoryNote: "{name} still uses what it remembers when this is off.", addMemory: "Add a memory", memoryText: "Remember…",
             memoryDays: "Days (empty: always)", forget: "Forget", remembered: "Remembered", forgotten: "Forgotten", lessonKept: "Lesson kept for", until: "until", lessons: "Lessons", noMemories: "Nothing remembered",
             noSkills: "No skills of your own", retire: "Retire", share: "Share for review", shared: "Shared", noLessons: "No lessons",
             deleteLesson: "Delete", textActions: "Assist", rewrite: "Rewrite", shorten: "Shorten", translate: "Translate", grammar: "Fix grammar",
             replace: "Replace", insertBelow: "Insert below", discard: "Discard", language: "Language", translateAgain: "Translate again",
             filterAll: "All", thisRecord: "This record", filterRunning: "Running", filterWaiting: "Waiting", rename: "Rename",
             attachRecord: "Attach to this record", detachRecord: "Detach from its record", exportMarkdown: "Export as Markdown",
-            showMore: "Show more", aboutRecord: "About a record", chat: "Chat", openInPage: "Open in page", backToChat: "Back to chat", proposing: "Assist is writing", textEmpty: "No text to work on",
+            showMore: "Show more", aboutRecord: "About a record", chat: "Chat", openInPage: "Open in page", backToChat: "Back to chat", proposing: "{name} is writing", textEmpty: "No text to work on",
             textTooLong: "At most {n} characters", learned: "learned",
             settings: "Settings…", settingsTitle: "Assist settings",
+            settingsName: "Your assistant's name", settingsNameNote: "What you call your assistant. Its replies use it from your next conversation.",
             settingsNote: "Applies to Assist in the browser and the terminal from the next message. Tools turned off leave the tool list at the next conversation. An authorization turned off is that one grant: what another of your grants opens (such as the same screens in another app) stays open. MCP, A2A and chat agents keep your full access.",
             settingsGeneral: "General", settingsTools: "Tools", settingsPermissions: "Permissions", settingsAuthorizations: "Authorizations",
             settingsFilter: "Filter", settingsCount: "{on} on · {off} off", settingsAllOn: "Turn all on", settingsAllOff: "Turn all off",
@@ -936,7 +939,7 @@
                 rows.push({ key: "done:" + runId, kind: "done", runId, state: run.state, steps: Number(run.stepCount) || 0, tokens,
                     seconds: Number(run.activeSeconds) || 0, cost: run.cost === null || run.cost === undefined ? null : run.cost,
                     errorCode: run.errorCode || (run.done && run.done.errorCode) || null, errorText: run.errorText || null,
-                    failed: run.state === "TASK_STATE_FAILED" || run.state === "TASK_STATE_CANCELED", completed: run.state === "TASK_STATE_COMPLETED" });
+                    failed: run.state === "TASK_STATE_FAILED", completed: run.state === "TASK_STATE_COMPLETED" });
             };
             state.items.forEach((item, index) => {
                 const key = item.messageId || "local:" + item.clientMessageId;
@@ -1000,6 +1003,7 @@
         doneText(row) {
             const labels = assist.labels;
             const parts = [];
+            if (row.state === "TASK_STATE_CANCELED") parts.push(labels.canceled);
             if (row.steps) parts.push(row.steps + " " + (row.steps === 1 ? labels.step : labels.steps));
             if (row.tokens) parts.push(row.tokens.toLocaleString ? row.tokens.toLocaleString() + " " + labels.tokens : row.tokens + " " + labels.tokens);
             if (row.seconds) parts.push(row.seconds + labels.seconds);
@@ -1255,13 +1259,31 @@
             if (ids.length) params.attachments = ids;
             return params;
         },
-        // How the composer dictates: "transcribe" (recorded and sent to the server's model), "browser" (the browser's speech API,
-        // only when the admin allows it and there is no transcription model), or null (no button).
+        // How the composer dictates, in the order of plans/archive/Machine-Learning.md §2.10: "device" (recorded and transcribed by this
+        // device's own model, moqui.speech, where the app has one downloaded), "transcribe" (recorded and sent to the server's
+        // model), "browser" (the browser's speech API, only when the admin allows it and there is no transcription model), or
+        // null (no button).
         dictationMode(features, env) {
             const f = features || {};
             const e = env || {};
+            if (e.device && e.mediaRecorder) return "device";
             if (f.transcribe) return e.mediaRecorder ? "transcribe" : null;
             return f.browserDictation && e.speech ? "browser" : null;
+        },
+        // An answer's markdown as text to read aloud: code blocks, images, links' targets and the marks left out, each line
+        // (a heading, an item) a sentence of its own.
+        speakableText(markdown) {
+            const lines = String(markdown || "")
+                .replace(/```[\s\S]*?(```|$)/g, "\n")
+                .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+                .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+                .replace(/`([^`]*)`/g, "$1")
+                .replace(/^\s*([-*_]\s*){3,}$/gm, "")
+                .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
+                .replace(/\*+|~~/g, "")
+                .replace(/(^|[^\w])_+|_+(?=[^\w]|$)/g, "$1")
+                .split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter((line) => line);
+            return lines.map((line) => (/[.!?:;。！？]$/.test(line) ? line : line + ".")).join(" ");
         },
         // the dictated text after the draft, never sent by itself
         insertDictation(draft, text) {
@@ -1562,13 +1584,24 @@
         webContext: null,
         memoryPane: { memories: [], lessons: [], loading: false, error: "" }, skillsPane: { list: [], loading: false, error: "" }, skillEditor: null,
         // the Settings dialog: its tab, the lists GET settings answered, each list's filter, and the error of the last change
-        settings: { open: false, tab: "tools", loading: false, error: "", data: null, filter: { tools: "", permissions: "", authorizations: "" },
+        settings: { open: false, tab: "tools", loading: false, error: "", nameError: "", data: null, filter: { tools: "", permissions: "", authorizations: "" },
             seq: 0, posting: 0, raced: false },
         // the page's modal dialogs open (m-dialog counts them): Assist stays usable beside them (issue 206, beside())
         pageModals: 0 });
 
     const S = () => assist.state;
-    const labelsOf = (vm) => Object.assign({}, assist.labels, vm && vm.$root && vm.$root.labels ? pick(vm.$root.labels) : null);
+    // a label with the agent's name in place of {name}: the user's own name for Assist (docs/ai/Assist.md "The assistant's
+    // name"), or the agent picked
+    const named = (labels, name) => {
+        const out = {};
+        Object.keys(labels).forEach((key) => {
+            const text = labels[key];
+            out[key] = typeof text === "string" && text.indexOf("{name}") >= 0 ? text.split("{name}").join(name) : text;
+        });
+        return out;
+    };
+    // a component's labels: Assist's and the page's, named; reading the agent's name makes a computed follow it
+    const labelsOf = (vm) => named(Object.assign({}, assist.labels, vm && vm.$root && vm.$root.labels ? pick(vm.$root.labels) : null), assist.agentName());
     // the page's labels Assist takes (qapps.xml localizes assist and askAssist; the others are moqui.assist.labels)
     const pick = (labels) => {
         const out = {};
@@ -1604,6 +1637,19 @@
                 throw { status: err ? err.status : 0, json, errors: json && json.errors ? String(json.errors) : (err && err.status ? "HTTP " + err.status : "network") };
             });
         },
+        // The agent's name as the user knows it: the picked agent's from the bootstrap (for assist the user's own name for
+        // it, ASSIST_NAME), else before the bootstrap the user's preference, else the label
+        agentName() {
+            const boot = S().bootstrap;
+            const agents = boot && Array.isArray(boot.agents) ? boot.agents : [];
+            const agent = agents.find((one) => one.agentId === ((S().convo && S().convo.agentId) || S().agentId));
+            if (agent && agent.name) return agent.name;
+            const preferences = (moqui.config && moqui.config.preferences) || {};
+            const preferred = typeof preferences.ASSIST_NAME === "string" ? preferences.ASSIST_NAME.trim() : "";
+            return preferred && preferred.length <= 32 ? preferred : assist.labels.assist;
+        },
+        // assist.labels with the agent's name in place of {name}, for code outside the drawer's components (m-rich-text)
+        namedLabels() { return named(assist.labels, assist.agentName()); },
         secretFields() { return (S().bootstrap && S().bootstrap.secretFields) || DEFAULT_SECRETS; },
         limits() { return Object.assign({}, DEFAULT_LIMITS, S().bootstrap && S().bootstrap.limits); },
         isAdmin() { return !!(S().bootstrap && S().bootstrap.features && S().bootstrap.features.admin); },
@@ -1719,6 +1765,7 @@
                 keep("sessionStorage", "moqui.assist.open", "true");
             }
             assist.schedulePrompts();
+            assist.checkDeviceDictation();
             if (focus) assist.focusComposer();
         },
         closeDrawer() { S().open = false; S().folded = false; S().canvasPage = false; keep("sessionStorage", "moqui.assist.open", "false"); },
@@ -2800,26 +2847,47 @@
             if (assist.pageAiOff(root.document)) return null;
             const features = S().available ? assist.features() : {};
             const nav = root.navigator;
+            // whether this device has its own speech to text model (moqui.speech, the apps' shell): asked here first, again as
+            // the drawer opens and at each Dictate (checkDeviceDictation)
+            if (S().deviceDictation === undefined) assist.checkDeviceDictation();
             return assist.dictationMode(Object.assign({}, features, { transcribe: features.transcribe && !S().off.transcribe }),
-                { mediaRecorder: !!(root.MediaRecorder && nav && nav.mediaDevices && nav.mediaDevices.getUserMedia), speech: !!(root.SpeechRecognition || root.webkitSpeechRecognition) });
+                { mediaRecorder: !!(root.MediaRecorder && nav && nav.mediaDevices && nav.mediaDevices.getUserMedia), speech: !!(root.SpeechRecognition || root.webkitSpeechRecognition),
+                    device: !!S().deviceDictation });
         },
         // the page's language ("en"), for transcribe and the browser's recognizer
         language() {
             const doc = root.document;
             return String((doc && doc.documentElement && doc.documentElement.lang) || (root.navigator && root.navigator.language) || "");
         },
+        // Ask the device again whether it has a speech to text model (a download in the shell, or a removal, since the last
+        // ask), at most every DEVICE_RECHECK_MS: the answer is S().deviceDictation, false until it comes and without the app.
+        checkDeviceDictation() {
+            const speech = moqui.speech;
+            if (S().deviceDictation === undefined) S().deviceDictation = false;
+            if (!speech || !speech.onDevice || !speech.onDevice()) return Promise.resolve(false);
+            const now = Date.now();
+            if (assist.deviceCheckedAt && now - assist.deviceCheckedAt < DEVICE_RECHECK_MS) return Promise.resolve(S().deviceDictation);
+            assist.deviceCheckedAt = now;
+            return Promise.resolve(speech.models(true)).then(() => speech.how("transcribe"))
+                .then((way) => { S().deviceDictation = way === "device"; return S().deviceDictation; }, () => S().deviceDictation);
+        },
         toggleDictation() {
             if (S().dictation.recording) { assist.stopDictation(); return; }
+            assist.checkDeviceDictation();
             const mode = assist.dictationNow();
-            if (mode === "transcribe") assist.record();
+            if (mode === "transcribe" || mode === "device") assist.record(mode);
             else if (mode === "browser") assist.listen();
         },
-        // the microphone recorded until Stop (or maxAudioBytes), then POST transcribe; the text goes into the draft
-        record() {
+        // the microphone recorded until Stop (or maxAudioBytes), then POST transcribe (or this device's model); the text goes
+        // into the draft
+        record(mode) {
             const dictation = S().dictation;
             const max = assist.limits().maxAudioBytes;
             root.navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
                 const recorder = new root.MediaRecorder(stream);
+                // the device's model takes at most moqui.speech.maxDictationMs: the recording stops there and is transcribed
+                const longest = mode === "device" ? Number(moqui.speech && moqui.speech.maxDictationMs) || 0 : 0;
+                const timer = longest ? root.setTimeout(() => { if (recorder.state !== "inactive") recorder.stop(); }, longest) : null;
                 const chunks = [];
                 let bytes = 0;
                 recorder.ondataavailable = (event) => {
@@ -2830,11 +2898,14 @@
                     bytes += event.data.size;
                 };
                 recorder.onstop = () => {
+                    if (timer) root.clearTimeout(timer);
                     stream.getTracks().forEach((track) => track.stop());
                     dictation.recording = false;
                     assist.recorder = null;
                     const type = String(recorder.mimeType || "audio/webm").split(";")[0];
-                    if (chunks.length) assist.transcribe(new root.Blob(chunks, { type }), type);
+                    if (!chunks.length) return;
+                    if (mode === "device") assist.transcribeOnDevice(new root.Blob(chunks, { type }));
+                    else assist.transcribe(new root.Blob(chunks, { type }), type);
                 };
                 assist.recorder = recorder;
                 dictation.recording = true;
@@ -2856,6 +2927,22 @@
             }, (err) => {
                 dictation.busy = false;
                 if (!assist.turnOff("transcribe", err)) S().error = assist.labels.dictationFailed + (err.errors ? ": " + err.errors : "");
+            });
+        },
+        // a recording's text by this device's own model (moqui.speech); one that fails turns the device off for the drawer, so
+        // the next dictation goes to the server, until the device is asked again (checkDeviceDictation)
+        transcribeOnDevice(blob) {
+            const dictation = S().dictation;
+            dictation.busy = true;
+            const language = assist.language().split(/[-_]/)[0].toLowerCase();
+            return moqui.speech.transcribe(blob, { language: language || null }).then((heard) => {
+                dictation.busy = false;
+                S().draft = assist.insertDictation(S().draft, heard.text);
+                assist.focusComposer();
+            }, (err) => {
+                dictation.busy = false;
+                S().deviceDictation = false;
+                S().error = assist.labels.dictationFailed + (err && err.message ? ": " + err.message : "");
             });
         },
         // the browser's speech API (sends the audio to the browser's vendor; only when the admin allows it)
@@ -2941,6 +3028,7 @@
         openSettings() {
             S().settings.open = true;
             S().settings.error = "";
+            S().settings.nameError = "";
             return assist.loadSettings();
         },
         // GET settings: only the newest read is taken, and none while a change is in flight (its answer or a read after
@@ -2995,6 +3083,24 @@
                 settled();
                 return false;
             }));
+        },
+        // the General tab: the user's name for Assist (POST settings kind=name, which checks it; empty clears it). The answer
+        // names the assist agent at once; a refusal is the field's error.
+        setName(value) {
+            const settings = S().settings;
+            settings.nameError = "";
+            const params = { kind: "name", value: String(value || "").trim(), agentId: settings.data ? settings.data.agentId : S().agentId };
+            return assist.busy("settings", assist.call("settings", params, "POST").then((json) => {
+                settings.data = json;
+                assist.applyName(json.general && json.general.name);
+                return true;
+            }, (err) => { settings.nameError = err.errors; return false; }));
+        },
+        // the settings answer's name ({value, default}) as the assist agent's in the bootstrap
+        applyName(name) {
+            const boot = S().bootstrap;
+            if (!boot || !Array.isArray(boot.agents) || !name) return;
+            boot.agents = boot.agents.map((agent) => (agent.agentId === "assist" ? Object.assign({}, agent, { name: name.value || name.default }) : agent));
         },
         // the General tab: memory (the user's preference) and other sites in canvases (ASSIST_CANVAS_EXTERNAL)
         setCanvasExternal(on) {
@@ -3415,9 +3521,11 @@
     // place of their step, and the empty state.
     components["m-assist-thread"] = {
         name: "mAssistThread",
-        data() { return { openSteps: {}, pinned: true, editing: null, editText: "" }; },
+        data() { return { openSteps: {}, pinned: true, editing: null, editText: "", reading: null }; },
         computed: {
             labels() { return labelsOf(this); },
+            // reading an answer aloud where the page has moqui.speech (the apps' shell, plans/archive/Machine-Learning.md §2.10)
+            canRead() { return !!(moqui.speech && moqui.speech.speak); },
             convo() { return st().convo; },
             rows() { return assist.threadRows(this.convo); },
             prompts() { return st().prompts.list; },
@@ -3511,6 +3619,17 @@
             drop(row) { assist.dropLocal(row.clientMessageId); },
             retry() { assist.retry(); },
             copy(text) { if (root.navigator && root.navigator.clipboard) root.navigator.clipboard.writeText(text); },
+            // Read aloud an answer (moqui.speech: this device's model, the server's, or the browser's where allowed); again
+            // stops it
+            readAloud(row) {
+                if (this.reading && this.reading.key === row.key) { this.reading.handle.stop(); return; }
+                const text = assist.speakableText(row.text);
+                if (!text || !moqui.speech) return;
+                const handle = moqui.speech.speak(text, { language: assist.language() || undefined });
+                const reading = this.reading = { key: row.key, handle };
+                handle.done.catch((err) => { st().error = this.labels.readFailed + (err && err.message ? ": " + err.message : ""); })
+                    .finally(() => { if (this.reading === reading) this.reading = null; });
+            },
             rate(row, rating) { assist.feedback(row.messageId, row.feedback && row.feedback.rating === rating ? "" : rating); },
             doneText(row) { return assist.doneText(row); },
             earlier() { assist.loadEarlier(); },
@@ -3556,6 +3675,8 @@
                         '<m-assist-markdown :text="row.text" :invented="row.invented" :chips="row.chips" :streaming="row.streaming" :run-id="row.runId ? String(row.runId) : null"></m-assist-markdown>' +
                         '<div v-if="!row.streaming && row.messageId && row.text" class="row items-center no-wrap m-assist-actions">' +
                             '<q-btn flat round dense size="xs" icon="sym_o_content_copy" :aria-label="labels.copy" @click="copy(row.text)"></q-btn>' +
+                            '<q-btn v-if="canRead" flat round dense size="xs" :icon="reading && reading.key === row.key ? \'sym_o_stop_circle\' : \'sym_o_volume_up\'" data-assist-action="read-aloud"' +
+                                ' :aria-label="reading && reading.key === row.key ? labels.stopReading : labels.readAloud" @click="readAloud(row)"><q-tooltip>{{reading && reading.key === row.key ? labels.stopReading : labels.readAloud}}</q-tooltip></q-btn>' +
                             '<q-btn flat round dense size="xs" icon="sym_o_thumb_up" :color="row.feedback && row.feedback.rating === \'up\' ? \'primary\' : undefined" :aria-label="labels.up" @click="rate(row, \'up\')"></q-btn>' +
                             '<q-btn flat round dense size="xs" icon="sym_o_thumb_down" :color="row.feedback && row.feedback.rating === \'down\' ? \'negative\' : undefined" :aria-label="labels.down" @click="rate(row, \'down\')"></q-btn>' +
                             '<q-btn v-for="action in responseActions" :key="action.key" flat round dense size="xs" :icon="action.icon || \'sym_o_bolt\'" :aria-label="action.label"' +
@@ -4177,7 +4298,8 @@
     // members. A change shows at once and goes back with the reason when the server refuses it.
     components["m-assist-settings"] = {
         name: "mAssistSettings",
-        data() { return { expanded: {} }; },
+        // nameDraft: the name field while it is being edited (null: the saved name shows)
+        data() { return { expanded: {}, nameDraft: null }; },
         computed: {
             labels() { return labelsOf(this); },
             st() { return st().settings; },
@@ -4197,6 +4319,8 @@
             memoryOn() { return assist.featureOn("memory"); },
             memory() { return assist.memoryGate(); },
             canvasOn() { return assist.featureOn("canvas"); },
+            nameInfo() { return (this.data.general && this.data.general.name) || null; },
+            nameValue() { return this.nameDraft !== null ? this.nameDraft : (this.nameInfo && this.nameInfo.value) || ""; },
             canvasExternal() { return !!(this.data.general ? this.data.general.canvasExternal : assist.features().canvasExternal); },
             surfaces() { const names = { drawer: this.labels.settingsSurfaceDrawer, tui: this.labels.settingsSurfaceTui };
                 return ((this.data.general && this.data.general.surfaces) || []).map((surface) => names[surface] || surface).join(", "); }
@@ -4224,7 +4348,15 @@
                 return parts.filter(Boolean).join(" · ");
             },
             setMemory(on) { assist.setMemory(on, "always"); },
-            setCanvasExternal(on) { assist.setCanvasExternal(on); }
+            setCanvasExternal(on) { assist.setCanvasExternal(on); },
+            editName(text) { this.nameDraft = text || ""; st().settings.nameError = ""; },
+            // saved when it is left or Enter is pressed, if it changed
+            saveName() {
+                if (this.nameDraft === null) return;
+                const saved = (this.nameInfo && this.nameInfo.value) || "";
+                if (this.nameDraft.trim() === saved) { this.nameDraft = null; return; }
+                assist.setName(this.nameDraft).then((ok) => { if (ok) this.nameDraft = null; });
+            }
         },
         template:
             '<q-dialog :model-value="st.open" @update:model-value="setOpen" :maximized="narrow" id="m-assist-settings" data-assist-self="assist">' +
@@ -4245,6 +4377,11 @@
                         '<div class="col column no-wrap q-pa-sm" style="min-height:0;min-width:0;">' +
                             '<div v-if="st.loading && !st.data" class="q-pa-md m-muted row items-center"><q-spinner-dots size="18px" class="q-mr-xs"></q-spinner-dots>{{labels.loading}}</div>' +
                             '<div v-else-if="!isList" class="q-pa-sm" id="m-assist-settings-general">' +
+                                '<div v-if="nameInfo" class="q-mb-md" style="max-width:360px;">' +
+                                    '<q-input dense outlined :model-value="nameValue" @update:model-value="editName" @blur="saveName" @keydown.enter.prevent="saveName"' +
+                                        ' :label="labels.settingsName" :placeholder="nameInfo.default" maxlength="32" for="m-assist-settings-name"' +
+                                        ' :error="!!st.nameError" :error-message="st.nameError"></q-input>' +
+                                    '<div class="text-caption m-muted">{{labels.settingsNameNote}}</div></div>' +
                                 '<div v-if="memoryOn"><q-toggle :model-value="memory.preference" :label="labels.remember" id="m-assist-settings-memory" @update:model-value="setMemory"></q-toggle></div>' +
                                 '<div class="text-caption m-muted q-ml-xl q-mb-sm">{{labels.memoryNote}}</div>' +
                                 '<div v-if="canvasOn"><q-toggle :model-value="canvasExternal" :label="labels.settingsCanvasExternal" id="m-assist-settings-canvas-external" @update:model-value="setCanvasExternal"></q-toggle></div>' +

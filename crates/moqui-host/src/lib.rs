@@ -74,6 +74,8 @@ pub use moqui_drivers as db;
 #[cfg(feature = "git")]
 mod ci_run;
 mod conf_cmd;
+// `moqui models`: the built-in engine's catalog, store and hardware report (plans/archive/Machine-Learning.md §2.3)
+mod models_cmd;
 mod detach;
 mod devtools_cmd;
 #[cfg(feature = "tui")]
@@ -112,6 +114,9 @@ mod manage_link;
 // (plans/archive/Sealed-Secrets.md §3.3).
 #[cfg(unix)]
 pub mod operator;
+// The seal of a node the program that started it opens: the desktop app's (plans/archive/Sealed-Secrets.md §3.3).
+#[cfg(all(feature = "axum", any(feature = "postgres", feature = "mysql")))]
+pub mod parent_seal;
 // gRPC clients on HTTP/2 connections of our own: the cluster's, the PASS authority's and the edge link's.
 #[cfg(feature = "grpc")]
 mod grpc_client;
@@ -130,7 +135,20 @@ pub mod logging;
 #[cfg(all(feature = "devtools", feature = "tui"))]
 #[doc(hidden)]
 pub mod lsp;
+// Media jobs (plans/Media.md §2.3): the media helpers and org.moqui.media.MediaServices; without the media feature the
+// services answer not available.
+#[cfg(feature = "media")]
+pub mod media;
+#[cfg(not(feature = "media"))]
+#[path = "media_off.rs"]
+pub mod media;
+// The media of chat files (plans/Media.md §2.5 "Chat"): ChatServices make#AttachmentMedia, in every build; what it does
+// in process needs the rtc feature's moqui-audio, the rest the media helper.
+mod chat_media;
 mod monitor;
+// A file's audio for a transcript (plans/archive/Machine-Learning.md §2.9): WAV and Ogg Opus in process, the rest
+// through the media helper; in every build.
+mod speech_audio;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 // The PASS authority over gRPC (plans/archive/Edge-Node.md §5.5): direct on the gRPC listener and on the edge link, and the
@@ -235,8 +253,6 @@ mod sip;
 mod sip;
 #[cfg(feature = "axum")]
 mod source_body;
-#[cfg(feature = "rtc")]
-mod speech_local;
 #[cfg(any(feature = "axum", all(feature = "git", feature = "ssh")))]
 mod stall;
 // the one block a server logs when it is ready
@@ -277,6 +293,9 @@ fn run_server(detached: bool) -> Result<(), moqui_lib::error::Error> {
         let cluster = runtime.join("db/embedded");
         if detached {
             logging::install_without_console();
+            // its terminal is not its own: the operator socket alone opens its seal
+            #[cfg(unix)]
+            operator::terminal::uninstall();
         } else {
             logging::install();
         }
@@ -853,6 +872,9 @@ pub fn main() {
     if let Some(status) = terminal_helper(&args) {
         std::process::exit(status);
     }
+    // at a terminal, a boot asks there for what the seal needs instead of stopping (plans/archive/Sealed-Secrets.md §3.3)
+    #[cfg(unix)]
+    operator::terminal::install();
     match dispatch(args) {
         Ok(Some(line)) => println!("{line}"),
         Ok(None) => {}
@@ -979,6 +1001,23 @@ where
         }
         moqui_lib::env::set_property("MOQUI_INSTALLED_RUNTIME", runtime.to_string_lossy());
     }
+    // the desktop app's sidecar node and its backups: stdin is the app's socket, which opens the seal (parent_seal)
+    #[cfg(all(unix, feature = "axum", any(feature = "postgres", feature = "mysql")))]
+    if args.first().is_some_and(|arg| arg == parent_seal::FLAG) {
+        let rest = args.split_off(1);
+        parent_seal::from_stdin()?;
+        match rest.first().map(String::as_str) {
+            Some("save-db" | "load-save") => parent_seal::open_for_tool(&runtime_framework_dirs().0)?,
+            _ if usage::is_server_invocation(&rest) => {}
+            _ => {
+                return Err(moqui_lib::error::Error::new(format!(
+                    "{} goes before a server's arguments, save-db or load-save",
+                    parent_seal::FLAG
+                )))
+            }
+        }
+        return dispatch(rest);
+    }
     if let Some(help) = usage::help_request(&args) {
         return help.map(Some);
     }
@@ -1100,6 +1139,10 @@ where
         }
         [command, rest @ ..] if command == "conf" => {
             conf_cmd::dispatch(rest)?;
+            Ok(None)
+        }
+        [command, rest @ ..] if command == "models" => {
+            models_cmd::dispatch(rest)?;
             Ok(None)
         }
         [command, rest @ ..] if command == "operator" => {
@@ -2146,14 +2189,17 @@ fn boot_server_factory(
             Listeners::None => None,
         },
         test_confs: TEST_CONFS.load(std::sync::atomic::Ordering::Relaxed),
-        // the operator gate of the moqui binary's server, before the database and every listener
-        // (plans/archive/Sealed-Secrets.md §3.3); none boots unattended
+        // the gate before the database and every listener (plans/archive/Sealed-Secrets.md §3.3): the app that started
+        // this node opens its seal (parent_seal), else the operator gate of the moqui binary's server; none boots
+        // unattended
         #[cfg(unix)]
-        unseal: operator::hook(),
+        unseal: parent_seal::hook().or_else(operator::hook),
         #[cfg(not(unix))]
-        unseal: NO_SOCKET_GATE
-            .load(std::sync::atomic::Ordering::SeqCst)
-            .then(|| std::sync::Arc::new(moqui_core::seal::open_without_socket) as moqui_core::seal::UnsealHook),
+        unseal: parent_seal::hook().or_else(|| {
+            NO_SOCKET_GATE
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .then(|| std::sync::Arc::new(moqui_core::seal::open_without_socket) as moqui_core::seal::UnsealHook)
+        }),
         ..moqui_core::context::BootOptions::default()
     };
     let factory =
@@ -2337,6 +2383,8 @@ fn boot_server_factory(
     // the data of a component a load left for this start (System › Components, plans/archive/Component-Deploy.md), as the
     // seed data is loaded before the cluster starts
     moqui_devkit::deploy::load::load_pending(&factory);
+    // a purpose component new to this database (the dev components after a switch to dev): its data on a dev instance
+    moqui_devkit::deploy::load::load_new_purpose_components(&factory);
     // the deploys and updates of components kept in the database that other cluster members make
     moqui_devkit::deploy::git::install(&factory);
     // this member's own edge key on its row from the row's first write, so its edge node never reads it live without one
@@ -2398,6 +2446,8 @@ fn boot_server_factory(
     // the Assist presenter's browser tool and its workers (calls/presenter@enabled)
     #[cfg(feature = "presenter")]
     presenter::install(&factory);
+    // the media helpers (media@enabled), so System › Monitor › Media and the readiness check know whether one answers
+    media::install(&factory);
     #[cfg(feature = "print")]
     ipp::install();
     // call media (media-server@enabled), after the cluster so the node registers under its instance id; phone calls
@@ -2494,6 +2544,8 @@ impl Drop for ServeProcess {
         if let Some(factory) = &self.factory {
             factory.shutdown();
         }
+        // the media helpers: their input closed, each killed after its grace
+        media::stop();
         self.pass_sender.take();
         self.pdf.take();
         if let Some(listeners) = self.listeners.take() {
@@ -2602,8 +2654,9 @@ pub fn build_features() -> Vec<&'static str> {
         ("test-client", cfg!(feature = "test-client")),
         ("devtools", cfg!(feature = "devtools")),
         ("rtc", cfg!(feature = "rtc")),
-        ("speech-local", cfg!(feature = "speech-local")),
+        ("ml", cfg!(feature = "ml")),
         ("presenter", cfg!(feature = "presenter")),
+        ("media", cfg!(feature = "media")),
         ("sip", cfg!(feature = "sip")),
         ("xmpp", cfg!(feature = "xmpp")),
         ("edge", cfg!(feature = "edge")),

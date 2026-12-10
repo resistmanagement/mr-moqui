@@ -88,6 +88,20 @@ pub enum MenuAct {
     Assist(crate::assist::Act),
     /// Use this key scheme, and keep it as the user's `TUI_KEYS`.
     KeyScheme(KeyScheme),
+    /// Submit the form of a submit button, by its field id.
+    Submit(String),
+    /// A screen action with its key (`shortcut`): the menu shows the key beside the label, and the key picks it.
+    Key(char, Box<MenuAct>),
+}
+
+impl MenuAct {
+    /// The key a menu shows beside the entry, and picks it with.
+    pub fn key(&self) -> Option<char> {
+        match self {
+            Self::Key(key, _) => Some(*key),
+            _ => None,
+        }
+    }
 }
 
 /// The palette: what is typed, the highlighted row, and whether it is `g`'s go to.
@@ -154,11 +168,13 @@ pub enum PromptThen {
     AssistConfirm,
     /// The code of the user's second factor after that password (kept until it is sent with the code).
     AssistCode(crate::assist::Secret),
+    /// The user's name for Assist (Settings › General): `POST settings` with `kind` `name`; empty clears it.
+    AssistName,
 }
 
 /// The shared shell publishes browser links; terminal screens live under the matching apps mount.
 /// Only the local Material root changes, leaving other mounts, relative links and outside addresses intact.
-pub(super) fn terminal_url(url: &str) -> String {
+pub(crate) fn terminal_url(url: &str) -> String {
     match url.strip_prefix("/qapps") {
         Some(rest) if rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#') => {
             format!("/apps{rest}")
@@ -198,13 +214,115 @@ impl Session {
         &self.counts
     }
 
+    /// The title line's chips: the `shell-indicator` providers' answer for the user (Marble's organization).
+    pub fn indicators(&self) -> &[crate::link::Indicator] {
+        &self.indicators
+    }
+
+    /// The screen's record: the last `context` of the levels shown, the leaf's after its parents', as (entity, id,
+    /// title). Quick create sends it, and offers the kinds that need one only while there is one.
+    pub fn screen_record(&self) -> Option<(String, String, String)> {
+        let mut found = None;
+        for model in self.nav.models() {
+            crate::model::walk(&model.c, &mut |node| {
+                if let Node::Context {
+                    entity, record, title, ..
+                } = node
+                {
+                    if !entity.is_empty() && !record.is_empty() {
+                        found = Some((entity.clone(), record.clone(), title.clone()));
+                    }
+                }
+            });
+        }
+        found
+    }
+
+    /// The record of the screen shown is posted once for each record and screen (`/apps/recentRecord`, which keeps it for an
+    /// app home's `recent-records`, as the browser's shell posts it): the screen's path under the apps root and its
+    /// parameters, the client's own state left out.
+    pub(super) fn note_recent_record(&mut self) {
+        let Some((entity, id, title)) = self.screen_record() else {
+            return;
+        };
+        let path = self.path().trim_start_matches('/');
+        let under = path.strip_prefix("apps/").unwrap_or(path).to_string();
+        let key = format!("{entity}\u{1}{id}\u{1}{under}");
+        if under.is_empty() || key == self.recent_key {
+            return;
+        }
+        self.recent_key = key;
+        let parameters: serde_json::Map<String, serde_json::Value> = self
+            .parameters()
+            .iter()
+            .filter(|(name, _)| !["peekId", "treeLevel", "_openDialog", "pageIndex"].contains(&name.as_str()))
+            .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
+            .collect();
+        self.lanes.push(
+            Purpose::RecentRecord,
+            LinkCall::Json {
+                url: "/apps/recentRecord".to_string(),
+                method: "post".to_string(),
+                parameters: BTreeMap::from([
+                    ("recordEntity".to_string(), entity),
+                    ("recordId".to_string(), id),
+                    ("recordTitle".to_string(), title),
+                    ("screenPath".to_string(), under),
+                    (
+                        "screenParameters".to_string(),
+                        serde_json::Value::Object(parameters).to_string(),
+                    ),
+                ]),
+            },
+        );
+    }
+
+    /// The quick create kinds on now: every app's, but one that needs a record while the screen has none.
+    pub(super) fn quick_create_items(&self) -> Vec<crate::link::ShellAction> {
+        let record = self.screen_record().is_some();
+        self.shell
+            .quick_create
+            .iter()
+            .filter(|action| record || !action.requires_record)
+            .cloned()
+            .collect()
+    }
+
+    /// A quick create kind's url with the screen's record as the browser's + menu sends it (`recordEntity`, `recordId`,
+    /// `recordTitle`), so its form starts from the record.
+    pub(super) fn quick_create_url(&self, url: &str) -> String {
+        let Some((entity, id, title)) = self.screen_record() else {
+            return url.to_string();
+        };
+        let mut query = vec![
+            format!("recordEntity={}", encode(&entity)),
+            format!("recordId={}", encode(&id)),
+        ];
+        if !title.is_empty() {
+            query.push(format!("recordTitle={}", encode(&title)));
+        }
+        let (path, fragment) = url
+            .split_once('#')
+            .map_or((url, ""), |(path, fragment)| (path, fragment));
+        let joined = format!(
+            "{path}{}{}",
+            if path.contains('?') { "&" } else { "?" },
+            query.join("&")
+        );
+        if fragment.is_empty() {
+            joined
+        } else {
+            format!("{joined}#{fragment}")
+        }
+    }
+
     /// The last messages, oldest first.
     pub fn history(&self) -> &VecDeque<Message> {
         &self.history
     }
 
-    /// The screen's documents, title and index.
-    pub fn docs(&self) -> &[(String, String)] {
+    /// The documents of the screen and the screens above it: title, index and the path of the screen that sends it.
+    pub fn docs(&self) -> &[(String, String, String)] {
         &self.docs
     }
 
@@ -280,7 +398,14 @@ impl Session {
                 rows.push(row("Recent", &location.path, &url, MenuAct::Url(url.clone())));
             }
         }
-        for action in self.shell.actions.iter().chain(&self.shell.quick_create) {
+        let creates = self.quick_create_items();
+        for (action, create) in self
+            .shell
+            .actions
+            .iter()
+            .map(|action| (action, false))
+            .chain(creates.iter().map(|action| (action, true)))
+        {
             if hit(&action.label) {
                 rows.push(row(
                     "Actions",
@@ -288,9 +413,25 @@ impl Session {
                     &action.app,
                     MenuAct::Load {
                         title: action.label.clone(),
-                        url: action.url.clone(),
+                        url: if create {
+                            self.quick_create_url(&action.url)
+                        } else {
+                            action.url.clone()
+                        },
                     },
                 ));
+            }
+        }
+        // the title line's chips, each to its screen
+        for chip in &self.indicators {
+            let text = if chip.title.is_empty() {
+                &chip.label
+            } else {
+                &chip.title
+            };
+            if !chip.url.is_empty() && hit(text) {
+                let url = terminal_url(&chip.url);
+                rows.push(row("Actions", text, &chip.label, MenuAct::Url(url)));
             }
         }
         // The client's own action, after the apps': the other key scheme.
@@ -463,14 +604,17 @@ impl Session {
                 }
                 return;
             }
-            // The first letter of an entry picks it.
+            // An entry's key (`shortcut`) picks it; else the first letter of an entry.
             Key::Char(ch) if press.is_plain() => {
-                let found = menu.items.iter().position(|entry| {
-                    entry
-                        .label
-                        .chars()
-                        .next()
-                        .is_some_and(|first| first.eq_ignore_ascii_case(ch))
+                let keyed = menu.items.iter().position(|entry| entry.act.key() == Some(*ch));
+                let found = keyed.or_else(|| {
+                    menu.items.iter().position(|entry| {
+                        entry
+                            .label
+                            .chars()
+                            .next()
+                            .is_some_and(|first| first.eq_ignore_ascii_case(ch))
+                    })
                 });
                 if let Some(at) = found {
                     let act = menu.items[at].act.clone();
@@ -486,6 +630,8 @@ impl Session {
     pub(super) fn run_menu(&mut self, act: MenuAct) {
         match act {
             MenuAct::Link(id) => self.follow_link(&id),
+            MenuAct::Submit(id) => self.submit_form_of(&id, None, false),
+            MenuAct::Key(_, act) => self.run_menu(*act),
             MenuAct::Url(url) => self.follow_url(&terminal_url(&url)),
             MenuAct::Dialog(id) => self.open_dialog(&id),
             MenuAct::Load { title, url } => self.open_extra(QUICK, &title, &url),
@@ -543,19 +689,26 @@ impl Session {
             .filter(|link| !link.disabled)
             .map(|link| MenuEntry {
                 label: link.text.clone(),
-                act: MenuAct::Link(link.id.clone()),
+                act: self.keyed(MenuAct::Link(link.id.clone()), &link.id),
             })
-            .chain(menu.dialogs.iter().map(|(id, label)| MenuEntry {
+            .chain(menu.dialogs.iter().map(|(dialog, label)| MenuEntry {
                 label: label.clone(),
-                act: MenuAct::Dialog(id.clone()),
+                act: self.keyed(MenuAct::Dialog(dialog.clone()), dialog),
             }))
             .collect();
         self.open_menu_at(if menu.text.is_empty() { "More" } else { &menu.text }, items, id);
     }
 
-    /// F10: the screen's button menus, then the focused list's row actions and tools.
+    /// F10: the screen's actions with a key, its button menus, then the focused list's row actions and tools.
     pub(super) fn open_actions(&mut self) {
-        let mut items = Vec::new();
+        let mut items: Vec<MenuEntry> = self
+            .shortcuts()
+            .into_iter()
+            .map(|shortcut| MenuEntry {
+                label: shortcut.label.clone(),
+                act: Self::shortcut_act(shortcut),
+            })
+            .collect();
         for menu in self.index.menus.values() {
             for link in menu.links.iter().filter_map(|link| self.index.links.get(link)) {
                 if !link.disabled {
@@ -565,7 +718,7 @@ impl Session {
                         } else {
                             format!("{} ▸ {}", menu.text, link.text)
                         },
-                        act: MenuAct::Link(link.id.clone()),
+                        act: self.keyed(MenuAct::Link(link.id.clone()), &link.id),
                     });
                 }
             }
@@ -576,7 +729,7 @@ impl Session {
                     } else {
                         format!("{} ▸ {}", menu.text, label)
                     },
-                    act: MenuAct::Dialog(id.clone()),
+                    act: self.keyed(MenuAct::Dialog(id.clone()), id),
                 });
             }
         }
@@ -686,14 +839,13 @@ impl Session {
     /// F6: the apps' quick create items, each a form in a dialog.
     pub(super) fn open_quick_create(&mut self) {
         let items = self
-            .shell
-            .quick_create
+            .quick_create_items()
             .iter()
             .map(|action| MenuEntry {
                 label: action.label.clone(),
                 act: MenuAct::Load {
                     title: action.label.clone(),
-                    url: action.url.clone(),
+                    url: self.quick_create_url(&action.url),
                 },
             })
             .collect();
@@ -796,6 +948,27 @@ impl Session {
         }
     }
 
+    /// The title line's chips are asked: when the shell data comes, and on a push one of them names.
+    pub(super) fn read_indicators(&mut self) {
+        self.lanes.push(
+            Purpose::Indicators,
+            LinkCall::Json {
+                url: "/shellIndicators".to_string(),
+                method: "get".to_string(),
+                parameters: BTreeMap::new(),
+            },
+        );
+    }
+
+    /// The chips come back; a failure keeps the ones shown (the browser asks again later; here the next push or shell).
+    pub(super) fn indicators_reply(&mut self, result: Result<serde_json::Value, LinkError>) {
+        if let Ok(value) = result {
+            let (chips, topics) = crate::link::indicators_of(&value);
+            self.indicators = chips;
+            self.indicator_topics = topics;
+        }
+    }
+
     /// How long until the counters are read again: a minute, or ten while the link pushes.
     pub(super) fn counts_every(&self) -> Duration {
         Duration::from_secs(if self.pushed {
@@ -818,6 +991,13 @@ impl Session {
             return;
         }
         self.read_counts();
+        if self
+            .indicator_topics
+            .iter()
+            .any(|prefix| push.topic.starts_with(prefix.as_str()))
+        {
+            self.read_indicators();
+        }
         if !push.title.is_empty() && !self.message_is_error() {
             self.set_message(push.title.clone(), false);
         }
@@ -871,9 +1051,9 @@ impl Session {
         );
     }
 
-    /// The last entry of `menuData` is the screen: its `screenDocList` for the help, and its `savedFinds` for the drawer.
-    /// Each entry is a level of the path with its subscreens: those below the app's top-level screens are nested in the
-    /// drawer (`drawer_rows_with_levels`).
+    /// The last entry of `menuData` is the screen: its `savedFinds` for the drawer. Each entry is a level of the path with
+    /// its subscreens: those below the app's top-level screens are nested in the drawer (`drawer_rows_with_levels`), and
+    /// its `screenDocList` in the help, as a screen's documents show on its subscreens (a title once).
     pub(super) fn menu_reply(&mut self, result: Result<serde_json::Value, LinkError>) {
         let Ok(value) = result else {
             // The help and drawer work without them.
@@ -883,16 +1063,21 @@ impl Session {
             return;
         };
         self.deep_menu = entries.iter().filter_map(menu_level).collect();
+        let mut docs: Vec<(String, String, String)> = Vec::new();
+        for doc in entries
+            .iter()
+            .filter_map(|entry| entry.get("screenDocList").and_then(serde_json::Value::as_array))
+            .flatten()
+        {
+            let title = json_text(doc, "title");
+            if !docs.iter().any(|(seen, _, _)| *seen == title) {
+                docs.push((title, json_text(doc, "index"), json_text(doc, "path")));
+            }
+        }
+        self.docs = docs;
         let Some(screen) = entries.last() else {
             return;
         };
-        self.docs = screen
-            .get("screenDocList")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|doc| (json_text(doc, "title"), json_text(doc, "index")))
-            .collect();
         self.ext_actions = screen
             .get("extActions")
             .and_then(serde_json::Value::as_array)
@@ -949,7 +1134,7 @@ impl Session {
 
     /// A document's number in the help: its text, converted on the server, in a dialog.
     pub(super) fn open_doc(&mut self, digit: char) {
-        let Some((title, index)) = digit
+        let Some((title, index, path)) = digit
             .to_digit(10)
             .and_then(|n| usize::try_from(n).ok())
             .and_then(|n| n.checked_sub(1))
@@ -960,7 +1145,8 @@ impl Session {
         };
         self.set_extra(DOC, &title, Vec::new());
         self.show_extra(DOC);
-        let url = format!("{}/screenDoc", self.path());
+        // the screen that has the document; a server that names none has only the screen's own
+        let url = format!("{}/screenDoc", if path.is_empty() { self.path() } else { &path });
         self.lanes.push(
             Purpose::Help,
             LinkCall::Json {

@@ -59,6 +59,8 @@ along with this software (see the LICENSE.md file). If not, see
                 <xs:element minOccurs="0" ref="service-facade"/>
                 <xs:element minOccurs="0" ref="search-facade"/>
                 <xs:element minOccurs="0" ref="llm-facade"/>
+                <xs:element minOccurs="0" ref="ml"/>
+                <xs:element minOccurs="0" ref="media"/>
                 <xs:element minOccurs="0" ref="email-client"/>
                 <xs:element minOccurs="0" ref="ssh-server"/>
                 <xs:element minOccurs="0" ref="terminal"/>
@@ -1287,10 +1289,12 @@ along with this software (see the LICENSE.md file). If not, see
             <xs:attribute name="blob-chunk-size" type="non-neg-int-expandable" default="1048576"><xs:annotation><xs:documentation>Bytes per ContentBlobChunk row of a content blob (moqui.resource.ContentBlob). No Java counterpart.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="blob-gc-prune-days" type="non-neg-int-expandable" default="14"><xs:annotation><xs:documentation>How many days a content blob nothing refers to is kept (gc#ContentBlobs). No Java counterpart.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="dbresource-blob-threshold" type="non-neg-int-expandable" default="65536"><xs:annotation><xs:documentation>A dbresource file over this many bytes is a content blob (stored once, streamed), not fileData. No Java counterpart.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="trash-days" type="non-neg-int-expandable" default="30"><xs:annotation><xs:documentation>How many days a dbresource file or folder a user deleted stays in the trash (dbresource://.trash, or its drive's .trash) before purge#Trash deletes it for good; 0 keeps it until the trash is emptied. Read at each purge. No Java counterpart.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="image-max-concurrent" type="non-neg-int-expandable" default="2"><xs:annotation><xs:documentation>Image conversions (convert#Image) and rich-text image uploads (upload#RichTextImage) that may run at once; a decoded image may take hundreds of MB. No Java counterpart.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="sftp-max-read" type="non-neg-int-expandable" default="67108864"><xs:annotation><xs:documentation>The largest file, in bytes, the SFTP client (SftpClient getText and getBinary, poll#SystemMessageSftp) reads from a remote server; a larger one is refused. 0 is the default, 64 MiB: there is no setting for no limit. No Java counterpart.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="pinned-max-age" type="non-neg-int-expandable" default="86400"><xs:annotation><xs:documentation>Seconds a browser keeps a file sent at a pinned revision (ec.web.sendPinnedResourceResponse, a map archive's ranges) without asking again: Cache-Control private, max-age, immutable. After access is taken away the ranges a browser already has stay readable in it until then; any other is refused at once. 0 asks the server each time (private, no-cache). Read on each response. No Java counterpart.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="script-recheck" type="boolean" default="false"><xs:annotation><xs:documentation>true has a production server check its script files' modified times as a development one does (every few seconds), so a deploy of script files only takes effect with no restart; false reads each file once. Read once.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="script-heap-cap-mib" type="xs:positiveInteger" default="64"><xs:annotation><xs:documentation>Each thread's script runtime's heap cap in MiB, from 1 to 65536; a script past it fails with out of memory. A bad value is logged and the cap stays 64. Read once.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="script-module-cache" type="boolean" default="true"><xs:annotation><xs:documentation>A module ec.resource.script loads whose top level only declares gives the same value for the rest of the outermost script run, made once; false makes it again at each load. Read once.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="collab-max-state-bytes" type="xs:positiveInteger" default="8388608"><xs:annotation><xs:documentation>The most bytes a co-edited page's state may take; an update past it is refused (413). The whole state is held in memory and written again at each flush. Read on each update.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="drive-root" type="xs:string" default="dbresource://drive"><xs:annotation><xs:documentation>The location under which a new personal drive (personal/userId) and a new shared folder drive (shared/driveId) are made (FileServices ensure#PersonalDrive, create#Drive). A setting, not a user preference, so a user does not choose where their drive is. No Java counterpart.</xs:documentation></xs:annotation></xs:attribute>
@@ -1663,10 +1667,12 @@ along with this software (see the LICENSE.md file). If not, see
                         <xs:enumeration value="responses"/>
                         <xs:enumeration value="anthropic-messages"/>
                         <xs:enumeration value="fake"/>
+                        <xs:enumeration value="local"><xs:annotation><xs:documentation>The built-in engine, in this
+                            process: no url (plans/archive/Machine-Learning.md §2.2)</xs:documentation></xs:annotation></xs:enumeration>
                     </xs:restriction></xs:simpleType>
                 </xs:attribute>
                 <xs:attribute name="url" type="xs:string"><xs:annotation><xs:documentation>The base URL, as
-                    https://api.openai.com or http://127.0.0.1:1234</xs:documentation></xs:annotation></xs:attribute>
+                    https://api.openai.com or http://127.0.0.1:1234; none for fake and local</xs:documentation></xs:annotation></xs:attribute>
                 <xs:attribute name="path" type="xs:string"><xs:annotation><xs:documentation>Empty is the protocol's own:
                     /v1/chat/completions, /v1/responses, /v1/messages</xs:documentation></xs:annotation></xs:attribute>
                 <xs:attribute name="api-key" type="xs:string"/>
@@ -2012,6 +2018,114 @@ along with this software (see the LICENSE.md file). If not, see
     </xs:element>
 
     <!-- ===================== Server Elements (no Java counterpart) ===================== -->
+
+    <xs:element name="ml">
+        <xs:annotation><xs:documentation>The built-in engine, the models of the llm-facade's local endpoint
+            (plans/archive/Machine-Learning.md §2.1.4, §2.3; docs/ai/Built-In-Models.md): catalog models of the
+            components' ml/catalog.json run in a helper process the server supervises (moqui-ml-helper,
+            plans/ML-Helper.md §2.1). Read once at boot.</xs:documentation></xs:annotation>
+        <xs:complexType>
+            <xs:attribute name="enabled" type="xs:string" default="true"><xs:annotation><xs:documentation>false: no
+                engine runs, and every model on the local endpoint (but the fake) answers notBuiltIn.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="models-location" type="xs:string" default="models"><xs:annotation><xs:documentation>The
+                model store, a directory per model id (as hf download --local-dir lays it out), relative to the runtime
+                directory or absolute.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="model-roots" type="xs:string"><xs:annotation><xs:documentation>A comma list of other
+                directories a model may be added from by hand, each relative to the runtime or absolute.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="download" type="xs:string" default="ask"><xs:annotation><xs:documentation>How catalog
+                models arrive: ask (an administrator fetches one, moqui models fetch), auto (fetched in the background at
+                first use; the call answers notDownloaded until it is done) or never (air-gapped: the files are copied
+                in).</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="threads" type="xs:string" default="0"><xs:annotation><xs:documentation>Compute threads,
+                one pool for the process sized at boot. 0 is candle's own count (RAYON_NUM_THREADS, else the physical cores, the
+                performance cores on Apple silicon) when that leaves at least two logical cores free, else half the logical
+                cores. candle splits each matrix multiply into its own count of parts, so a number set here works best at
+                that count or a divisor of it. This is rayon's pool, which runs candle's matrix multiplies and the
+                tokenizers; candle's element-wise operations run on threads of candle's own, sized by the CANDLE_NUM_THREADS
+                environment variable (else RAYON_NUM_THREADS, else the physical cores), so to leave cores free set
+                CANDLE_NUM_THREADS and RAYON_NUM_THREADS in the server's environment too.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="max-concurrent" type="xs:string" default="4"><xs:annotation><xs:documentation>Session
+                threads, busy or idle; a caller past them waits in its mode's queue, with a fair share per user.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="max-memory-mb" type="xs:string" default="0"><xs:annotation><xs:documentation>What loaded
+                models may hold in all; 0 is no cap beyond the free memory, against which every load is checked.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="idle-unload-minutes" type="xs:string" default="30"><xs:annotation><xs:documentation>How
+                long a model with no caller stays loaded; 0 unloads it at once.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="engine" type="xs:string" default="candle"><xs:annotation><xs:documentation>The tensor
+                engine model scripts run on (plans/ML-Burn-Engine.md): candle, or burn in a build with the burn feature
+                (its GPUs with burn-cuda, burn-vulkan and burn-metal).</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="device" type="xs:string" default="auto"><xs:annotation><xs:documentation>cpu, metal, cuda,
+                vulkan (metal:1, cuda:1, vulkan:1 for another) or auto (the best this build has: on candle CUDA in a
+                cuda build, else Metal, which every macOS build has, else the CPU, as in the Linux packages; on burn
+                CUDA, then Vulkan's discrete GPU, then Metal, then Flex). vulkan is Burn's alone, metal both engines'
+                (Burn's in a burn-metal build); on burn cpu is Flex.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="isolation" type="xs:string" default="in-process"><xs:annotation><xs:documentation>in-process
+                (within the helper's process); worker (a child process of the helper) is later.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="helper" type="xs:string" default="auto"><xs:annotation><xs:documentation>The helper
+                program the engine runs in: auto takes moqui-ml-helper-cuda, then moqui-ml-helper-vulkan, when one is
+                installed (beside the server's binary, else on the PATH) and its hello reports a working GPU of its kind,
+                else moqui-ml-helper (the CPU; Metal on a Mac). Any other value is a program's name on the PATH or a path
+                (a program alone, no arguments).</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="helper-idle-exit-minutes" type="xs:string" default="30"><xs:annotation><xs:documentation>How
+                long the helper runs with no session open and no call before it is stopped, giving its memory back; it is
+                started again at the next use. 0 never stops it.</xs:documentation></xs:annotation></xs:attribute>
+        </xs:complexType>
+    </xs:element>
+
+    <xs:element name="media">
+        <xs:annotation><xs:documentation>Media processing (plans/Media.md §2.2, §2.3; docs/interfaces/Media-Helper.md):
+            video and audio probed, thumbnailed and transcoded by the media helper (mr-gpl-helper media, a separate
+            GPL-3.0 program that links FFmpeg) through org.moqui.media.MediaServices. Read on each job. Without the media
+            build feature (Lite), without a helper, or with enabled false, the services answer notAvailable.</xs:documentation></xs:annotation>
+        <xs:complexType>
+            <xs:sequence><xs:element minOccurs="0" maxOccurs="unbounded" ref="preset"/></xs:sequence>
+            <xs:attribute name="enabled" type="boolean-expandable" default="true"><xs:annotation><xs:documentation>Whether
+                the helpers start; on with no helper found, a readiness check under Needs attention says so.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="helper-command" type="xs:string" default="mr-gpl-helper"><xs:annotation><xs:documentation>The
+                helper's program: by default mr-gpl-helper beside the server's own executable, else on the PATH; any other
+                value is used as it is (a program alone, no arguments).</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="workers" type="non-neg-int-expandable" default="2"><xs:annotation><xs:documentation>The
+                helpers, each a long-running process running one job at a time.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="threads" type="non-neg-int-expandable" default="0"><xs:annotation><xs:documentation>The
+                threads a job may use; 0 is FFmpeg's own count.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="queue" type="non-neg-int-expandable" default="32"><xs:annotation><xs:documentation>The
+                jobs that may wait for a helper; past it a job is refused busy.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="job-timeout-seconds" type="non-neg-int-expandable" default="1800"><xs:annotation><xs:documentation>A
+                job's time limit, and the longest it waits in the queue; past it the helper is ended and started again.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="memory-limit-mb" type="non-neg-int-expandable" default="4096"><xs:annotation><xs:documentation>A
+                helper's memory limit: set on itself where the system enforces one (Linux), else watched by the server
+                (macOS), which ends a helper past it.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="max-input-mb" type="non-neg-int-expandable" default="4096"><xs:annotation><xs:documentation>The
+                most a source may be.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="hwaccel" type="xs:string" default="none"><xs:annotation><xs:documentation>The hardware video
+                the helper may use: none, auto (vaapi, cuda, videotoolbox) or a comma list of them.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="web-format" type="xs:string" default="webm"><xs:annotation><xs:documentation>web-video and
+                web-audio as webm (VP9, Opus; MP3) or mp4 (H.264, AAC; M4A), mp4 only from a helper built with them.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="variant-location" type="xs:string" default="runtime://tmp/media-variant"><xs:annotation><xs:documentation>Where
+                variants and thumbnails are kept, by a hash of their source's location and version and what was made.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="variant-days" type="non-neg-int-expandable" default="30"><xs:annotation><xs:documentation>How
+                long a variant is kept from when it was made (expire#MediaVariants).</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="variants-at-upload" type="boolean-expandable" default="false"><xs:annotation><xs:documentation>Make
+                a drive file's web-video or web-audio variant at upload, when a browser may not play it, rather than when first
+                played (asynchronously, after the upload's commit).</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="stream-sessions" type="non-neg-int-expandable" default="4"><xs:annotation><xs:documentation>The
+                streaming sessions at once.</xs:documentation></xs:annotation></xs:attribute>
+        </xs:complexType>
+    </xs:element>
+    <xs:element name="preset">
+        <xs:annotation><xs:documentation>An admin's own media preset (plans/Media.md §2.2): FFmpeg's options, set in the
+            conf only, never from a request; it names no input or output, and is held to the codecs the helper was built
+            with and to the job's directories.</xs:documentation></xs:annotation>
+        <xs:complexType>
+            <xs:attribute name="name" type="xs:string" use="required"><xs:annotation><xs:documentation>Letters, digits, -
+                and _; a request names it as name or admin:name.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="container" type="xs:string" use="required"><xs:annotation><xs:documentation>The muxer (webm, mp4, ogg).</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="video-codec" type="xs:string"/>
+            <xs:attribute name="audio-codec" type="xs:string"/>
+            <xs:attribute name="options" type="xs:string"><xs:annotation><xs:documentation>FFmpeg options as name=value pairs
+                apart by spaces (crf=40 b:v=0), applied through its typed option calls.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="filter" type="xs:string"><xs:annotation><xs:documentation>A filter graph (at most 1,024 bytes).</xs:documentation></xs:annotation></xs:attribute>
+        </xs:complexType>
+    </xs:element>
 
     <xs:element name="email-client">
         <xs:annotation><xs:documentation>The mail client (org.moqui.mail.EmailClientServices).</xs:documentation></xs:annotation>
@@ -2804,9 +2918,10 @@ along with this software (see the LICENSE.md file). If not, see
         <xs:complexType>
             <xs:sequence>
                 <xs:element minOccurs="0" name="agent"><xs:annotation><xs:documentation>The agent bridge: the speech worker voice agents in calls talk through (docs/interfaces/Call-Agent.md).</xs:documentation></xs:annotation><xs:complexType>
-                    <xs:attribute name="url" type="xs:string"><xs:annotation><xs:documentation>The worker's WebSocket URL; only ws://. Empty: agents cannot join calls.</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="url" type="xs:string"><xs:annotation><xs:documentation>The worker: local: for the built-in worker in this process (options as a query, local:?hear=barge), or an external worker's WebSocket URL, only ws://. Empty: agents cannot join calls.</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="token" type="xs:string"><xs:annotation><xs:documentation>The bearer token sent to the worker (a secret).</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="token-file" type="xs:string"><xs:annotation><xs:documentation>A file with the token, used when token is empty; ~/ is the home directory.</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="local-legs" type="xs:string" default="1"><xs:annotation><xs:documentation>The most agent legs on the built-in worker (url local:) one node runs at once; a further one is refused (session.error busy). Each holds its speech models' compute for the length of the call.</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="services" type="xs:string" default=""><xs:annotation><xs:documentation>A comma list of the services an agent user's moqui.call.agentService preference may name; a preference naming another service is ignored. Empty: no agent is asked to join a call.</xs:documentation></xs:annotation></xs:attribute>
                 </xs:complexType></xs:element>
                 <xs:element minOccurs="0" name="presenter"><xs:annotation><xs:documentation>The Assist presenter: a browser worker's Chromium on a call's stage, worked by an agent (plans/archive/Assist-Presenter.md).</xs:documentation></xs:annotation><xs:complexType>
@@ -2826,7 +2941,6 @@ along with this software (see the LICENSE.md file). If not, see
                 </xs:complexType></xs:element>
                 <xs:element minOccurs="0" name="captions"><xs:complexType>
                     <xs:attribute name="enabled" type="xs:string" default="false"/>
-                    <xs:attribute name="provider" type="xs:string" default="llm"/>
                     <xs:attribute name="chunk-seconds" type="xs:string" default="5"/>
                     <xs:attribute name="queue" type="xs:string" default="6"/>
                     <xs:attribute name="workers" type="xs:string" default="2"/>
@@ -2835,6 +2949,7 @@ along with this software (see the LICENSE.md file). If not, see
                     <xs:attribute name="store" type="xs:string" default="false"/>
                     <xs:attribute name="retention-days" type="non-neg-int-expandable" default="30"><xs:annotation><xs:documentation>The days a caption kept by store is kept: expire#Recordings removes older ones; 0 keeps them.</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="prompt-audio" type="xs:string"/>
+                    <xs:attribute name="prompt-text" type="xs:string" default=""><xs:annotation><xs:documentation>The captions notice as text, spoken by the model bound to speak when prompt-audio is empty.</xs:documentation></xs:annotation></xs:attribute>
                 </xs:complexType></xs:element>
                 <xs:element minOccurs="0" name="queue"><xs:complexType>
                     <xs:attribute name="tick-seconds" type="xs:string" default="5"/>
@@ -2850,12 +2965,28 @@ along with this software (see the LICENSE.md file). If not, see
                     <xs:attribute name="segment-minutes" type="xs:string" default="30"/>
                     <xs:attribute name="max-mb" type="xs:string" default="2048"/>
                     <xs:attribute name="prompt-audio" type="xs:string"/>
+                    <xs:attribute name="prompt-text" type="xs:string" default=""><xs:annotation><xs:documentation>The recording notice as text, spoken by the model bound to speak when prompt-audio is empty.</xs:documentation></xs:annotation></xs:attribute>
+                </xs:complexType></xs:element>
+                <xs:element minOccurs="0" name="transcript"><xs:annotation><xs:documentation>A transcript a host keeps of a call (plans/archive/Machine-Learning.md §2.9): its notice and consent, as the recording's.</xs:documentation></xs:annotation><xs:complexType>
+                    <xs:attribute name="ack-required" type="xs:string" default="false"><xs:annotation><xs:documentation>Each leg must acknowledge the notice that a transcript is kept; nothing is kept while a current leg has not, or after one withdraws. A phone presses 1.</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="prompt-audio" type="xs:string"><xs:annotation><xs:documentation>A WAV file a phone leg hears after the transcript tone.</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="prompt-text" type="xs:string" default=""><xs:annotation><xs:documentation>The transcript notice as text, spoken by the model bound to speak when prompt-audio is empty.</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="max-file-mb" type="xs:string" default="256"><xs:annotation><xs:documentation>The most of a file or a recording's segment that speech to text reads into memory at once, in MB; a larger WAV or Ogg Opus file goes through the media helper, cut to fit, else it is refused (tooLarge).</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="workers" type="xs:string" default="1"><xs:annotation><xs:documentation>The recordings transcribed at once by the transcripts' drain (transcribe#Recording), each on a thread of its own, and as many files (transcribe#File).</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="file-job-days" type="xs:string" default="7"><xs:annotation><xs:documentation>How long a file's transcript (transcribe#File), made and not saved or discarded, is kept for its requester before the hourly expire#Recordings deletes it.</xs:documentation></xs:annotation></xs:attribute>
+                </xs:complexType></xs:element>
+                <xs:element minOccurs="0" name="assist"><xs:annotation><xs:documentation>Assist in calls (plans/archive/Machine-Learning.md §2.8): the phone's notice that Assist listens.</xs:documentation></xs:annotation><xs:complexType>
+                    <xs:attribute name="prompt-audio" type="xs:string" default=""><xs:annotation><xs:documentation>A WAV file a phone leg hears after the Assist tones, when Assist starts listening in its call or it joins a call where Assist listens.</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="prompt-text" type="xs:string" default="Assist is listening: the hosts, and the members they choose, can ask it by name"><xs:annotation><xs:documentation>The Assist notice as text, localized in the server's default locale (LocalizedMessage) and spoken by the model bound to speak when prompt-audio is empty; empty, or nothing bound to speak, plays the tones alone.</xs:documentation></xs:annotation></xs:attribute>
                 </xs:complexType></xs:element>
             </xs:sequence>
             <xs:attribute name="ring-seconds" type="xs:string" default="45"/>
             <xs:attribute name="guest-joins-per-minute" type="xs:string" default="20"/>
             <xs:attribute name="transfer-ring-seconds" type="xs:string" default="30"/>
             <xs:attribute name="hold-music-location" type="xs:string"/>
+            <xs:attribute name="prompt-voice" type="xs:string" default=""><xs:annotation><xs:documentation>The voice prompts given as text are spoken in, one of the speak model's; empty is its default.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="prompt-speak-seconds" type="xs:string" default="15"><xs:annotation><xs:documentation>How long a call waits for a prompt's text to be spoken (1 to 120) before it plays the recording or tones instead.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="prompt-cache-mb" type="xs:string" default="256"><xs:annotation><xs:documentation>The most the prompts spoken from text keep under runtime/tmp/speech-prompts, in MB; the oldest played go first. 0: no limit.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="direct-path" type="xs:string" default="true"/>
             <xs:attribute name="forward-ring-seconds" type="xs:string" default="30"/>
             <xs:attribute name="forward-max-hops" type="xs:string" default="5"/>
@@ -2870,6 +3001,7 @@ along with this software (see the LICENSE.md file). If not, see
             <xs:attribute name="transcribe" type="xs:string" default="false"/>
             <xs:attribute name="transcribe-language" type="xs:string"/>
             <xs:attribute name="pin-min-digits" type="xs:string" default="6"/>
+            <xs:attribute name="greeting-text" type="xs:string" default=""><xs:annotation><xs:documentation>The default greeting as text, spoken by the model bound to speak when there is no greeting.wav.</xs:documentation></xs:annotation></xs:attribute>
         </xs:complexType>
     </xs:element>
     <xs:element name="pass-authority">

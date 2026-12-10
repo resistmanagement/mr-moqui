@@ -1,0 +1,1872 @@
+/*
+ * This software is in the public domain under CC0 1.0 Universal plus a
+ * Grant of Patent License.
+ *
+ * To the extent possible under law, the author(s) have dedicated all
+ * copyright and related and neighboring rights to this software to the
+ * public domain worldwide. This software is distributed without any
+ * warranty.
+ *
+ * You should have received a copy of the CC0 Public Domain Dedication
+ * along with this software (see the LICENSE.md file). If not, see
+ * <http://creativecommons.org/publicdomain/zero/1.0/>.
+ */
+
+//! The built-in engine behind the `local` protocol (plans/archive/Machine-Learning.md §2.2, §2.3, §2.6; phase M5a):
+//! [`BuiltIn`] is the [`LocalEngine`] on the engine in its helper process ([`super::remote::RemoteEngine`],
+//! plans/ML-Helper.md H-4), and [`install`] registers it when the server starts. Reference: docs/ai/Built-In-Models.md,
+//! "The engine in the facade".
+//!
+//! - **A model on the local endpoint names a catalog id** (`LlmModel.providerModel`, conf `model@name`), such as
+//!   `qwen3-embedding-0.6b`: the entry of that id in the components' catalogs ([`super::models::Sources::catalog`]).
+//!   Its script is the component file its `script` names, its script libraries every component's `ml/`, and its files
+//!   those in the store's directory of the id ([`ModelSpec::from_catalog`]). A name in no catalog answers
+//!   [`LocalError::NotBuiltIn`]; a mode the entry does not have, [`LocalError::Invalid`].
+//! - **Not downloaded** (a file missing or of the wrong size in the store) answers [`LocalError::NotDownloaded`], which
+//!   callers see as not configured. With `ml@download` `auto` that first starts a fetch in the background, and the answer
+//!   says how far it is; a failed fetch is tried again a minute later at the earliest, the wait doubling up to six
+//!   hours, and one that would fail the same way again (a hash mismatch, a refused file, no disk space) not until a
+//!   restart or [`BuiltIn::retry_fetch`]. A shutdown stops a fetch in flight. `ask` and `never` only say how the files
+//!   arrive (`moqui models fetch`, or copied in).
+//! - **Each call** opens a session of the model for the caller (the user, else `system`: the key of the engine's fair
+//!   share), with the model's `api-config` as its options under the call's own, makes one request and lets the session
+//!   go; the engine keeps the model loaded for the next caller. The [`Call`]'s deadline bounds the wait for a session
+//!   thread and is the session's timeout; a cancel ends the wait or stops the request (a watcher polls the token, and is
+//!   woken when the call ends). A first load once started runs to its end, so the model is there for the next call. A
+//!   speech frame the callback refuses stops the request and ends the call with `Ok`. A restart or shutdown during a
+//!   call answers `notBuiltIn`, and so does a call in flight when the helper ends (its next call opens a session in the
+//!   helper started again).
+//! - **A model added by hand or with settings of its own** has an `LlmLocalModel` row ([`super::rows`]), which the
+//!   engine reads by the name through [`Rows`] (the entity cache) at each call. A row with a location is a model added
+//!   from disk (D13): its directory or weight file held to `ml@models-location` and `ml@model-roots` (symbolic links
+//!   resolved), its files the safetensors, GGUF and data files there, and its script a component's model script or a
+//!   `.js` file directly in its directory, which runs only once confirmed and pinned to the SHA-256 it was confirmed
+//!   with (the session checks it again at every open). Any row's settings apply over the catalog entry's: its
+//!   `settingsJson`, `contextLength` as the script's `max_tokens`, `device`, `dtype` (the memory need measured again at
+//!   it), and `idleUnloadMinutes`, which unloads an idle model sooner than `ml@idle-unload-minutes` ([`install`]'s
+//!   reaper looks every 30 s).
+//! - **System's Built-in page** ([`super::admin`]) asks the engine for a model's fit mark ([`BuiltIn::fit_of`]), starts
+//!   a download with progress ([`BuiltIn::start_download`], [`BuiltIn::fetch_state`]), loads and unloads a model
+//!   ([`BuiltIn::warm`], [`BuiltIn::unload`]) and forgets a cached spec when a row changes ([`BuiltIn::forget`]).
+//! - **One per process.** [`install`] registers a dispatcher with [`super::set_engine`] once, and points it at the
+//!   engine made from the factory's conf; a later start (a restart in the same process) shuts the old engine down and
+//!   takes its place. An engine that does not start, or `ml@enabled` false, is logged, and local models answer
+//!   [`LocalError::NotBuiltIn`] with why.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use moqui_lib::sync::{lock, read, write};
+use serde_json::Value as Json;
+
+use moqui_helper::process::Spawn;
+use moqui_ml_meta::catalog::FileLoad;
+use moqui_ml_meta::catalog::{Catalog, CatalogEntry, Mode};
+use moqui_ml_meta::device::DeviceKind;
+use moqui_ml_meta::store::need::{need_of_files_with, HeldOn, Need};
+use moqui_ml_meta::store::{mib, Fetch, Progress, Status, Store, StoreError};
+use moqui_ml_proto::types::{
+    self as ml, Chunk, DownloadPolicy, ErrorKind, ModelSpec, Pcm, Request, Response, SessionError,
+};
+
+use moqui_core::context::ExecutionContextFactory;
+
+use super::models::{HttpFetch, MlSettings, Sources};
+use super::remote::{Event, HelperConf, OpenBounds, RemoteEngine as Engine, RemoteSession as Session};
+use super::rows::LocalModelRow;
+use super::{
+    Call, ChatReply, ChatRequest, Classified, EmbedKind, LocalEngine, LocalError, ModelStatus, Segment, SpeakOptions,
+    Timing, TranscribeOptions, TranscribeStream, Transcript, Voice,
+};
+use crate::conf::ModelConf;
+use crate::provider::CancelToken;
+
+/// How soon a failed automatic fetch is tried again the first time; each failure after doubles it, up to
+/// [`FETCH_RETRY_MAX`].
+const FETCH_RETRY: Duration = Duration::from_secs(60);
+/// The longest wait before an automatic fetch is tried again.
+const FETCH_RETRY_MAX: Duration = Duration::from_secs(6 * 3600);
+/// How often a call's cancel token is looked at while the engine works.
+const CANCEL_POLL: Duration = Duration::from_millis(20);
+/// How often the reaper looks for models idle past their own `idleUnloadMinutes`.
+const REAP_EVERY: Duration = Duration::from_secs(30);
+/// How long a chat model whose info could not be had (its session did not open or answer) is not asked again: its chat
+/// tries the model itself and answers why.
+const INFO_RETRY: Duration = Duration::from_secs(30);
+/// The working memory of a model added by hand whose settings name none (`working_memory_mb`), as a catalog entry's.
+const HAND_WORKING_BYTES: u64 = 256 * 1024 * 1024;
+
+/// How the engine reads the `LlmLocalModel` row of a model's name ([`super::rows`]); `None` when there is none.
+pub type Rows = Arc<dyn Fn(&str) -> Option<LocalModelRow> + Send + Sync>;
+
+/// The engine of this process, or why there is none.
+static ACTIVE: RwLock<Result<Arc<BuiltIn>, String>> = RwLock::new(Err(String::new()));
+
+/// Registers the built-in engine for `factory` (from `moqui_llm::start`): the dispatcher once per process, then an
+/// engine from the factory's `ml` conf and components in place of any earlier one. Never fails: an engine that cannot
+/// start is logged, and local models answer `notBuiltIn` with why.
+pub fn install(factory: &ExecutionContextFactory) {
+    // registered once per process: a second start finds it there (or a test's own engine, which stays)
+    let _ = super::set_engine(Box::new(Dispatch));
+    // the engine of an earlier start goes first, its sessions and any fetch with it (a fetch's locks are let go)
+    let old = std::mem::replace(
+        &mut *write(&ACTIVE),
+        Err("the built-in engine is starting again".to_string()),
+    );
+    if let Ok(old) = old {
+        old.shutdown();
+    }
+    let settings = MlSettings::of_factory(factory);
+    let next = if let Some(why) = settings.refusal.clone() {
+        Err(why)
+    } else if settings.enabled {
+        let sources = Sources::of_factory(factory);
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            BuiltIn::new(&settings, sources, |stop| Arc::new(HttpFetch::stopped_by(stop)), None)
+                .with_rows(rows_of(factory))
+        }));
+        match started {
+            Ok(engine) => {
+                tracing::info!(
+                    models = engine.catalog.models.len(),
+                    store = %settings.models_location.display(),
+                    download = settings.download_name(),
+                    "the built-in engine is ready"
+                );
+                let engine = Arc::new(engine);
+                reap_in_background(&engine);
+                Ok(engine)
+            }
+            Err(_) => {
+                tracing::error!("the built-in engine did not start (it panicked); local models answer notBuiltIn");
+                Err("the built-in engine failed to start; the server log says why".to_string())
+            }
+        }
+    } else {
+        tracing::info!("the built-in engine is off (ml@enabled false)");
+        Err("the built-in engine is off (ml@enabled false)".to_string())
+    };
+    *write(&ACTIVE) = next;
+}
+
+/// The rows of the factory's database, through the entity cache; a row that does not read is logged and left out.
+fn rows_of(factory: &ExecutionContextFactory) -> Rows {
+    let entity = factory.entity();
+    Arc::new(move |name| {
+        let facade = entity.as_ref()?;
+        super::rows::read(facade, name).unwrap_or_else(|error| {
+            tracing::error!(
+                model = name,
+                "the LlmLocalModel row of a built-in model was not read: {error}"
+            );
+            None
+        })
+    })
+}
+
+/// Unloads, every [`REAP_EVERY`], the models idle past their own `idleUnloadMinutes`, until the engine is let go or
+/// stops.
+fn reap_in_background(engine: &Arc<BuiltIn>) {
+    let weak = Arc::downgrade(engine);
+    let started = std::thread::Builder::new()
+        .name("ml-idle-reaper".to_string())
+        .spawn(move || loop {
+            std::thread::sleep(REAP_EVERY);
+            let Some(engine) = weak.upgrade() else {
+                return;
+            };
+            if engine.stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            engine.unload_idle_models();
+        });
+    if let Err(error) = started {
+        tracing::error!("the reaper of the built-in models' own idle times did not start: {error}");
+    }
+}
+
+/// Sets the process's engine state, for a test of what callers see without one.
+#[cfg(test)]
+pub(crate) fn set_inactive(why: &str) {
+    *write(&ACTIVE) = Err(why.to_string());
+}
+
+/// The engine of this process ([`install`]), or why there is none.
+///
+/// # Errors
+///
+/// Why there is no engine: not installed, off, or it did not start.
+pub fn active() -> Result<Arc<BuiltIn>, String> {
+    match &*read(&ACTIVE) {
+        Ok(engine) => Ok(Arc::clone(engine)),
+        Err(why) if why.is_empty() => Err("the built-in engine has not started in this process".to_string()),
+        Err(why) => Err(why.clone()),
+    }
+}
+
+/// Shuts the engine of this process down as the server stops: its helper told to shut down (its sessions closed and
+/// their threads waited for) and ended, a bounded wait, so none is still on a GPU when the process exits.
+pub fn stop() {
+    let active = read(&ACTIVE).as_ref().ok().cloned();
+    if let Some(engine) = active {
+        engine.shutdown();
+    }
+}
+
+/// The registered engine: the process's [`BuiltIn`], whichever factory made it last.
+struct Dispatch;
+
+impl Dispatch {
+    fn engine(model: &ModelConf) -> Result<Arc<BuiltIn>, LocalError> {
+        active().map_err(|why| LocalError::NotBuiltIn(format!("model {} is on the built-in engine: {why}", model.id)))
+    }
+}
+
+impl LocalEngine for Dispatch {
+    fn status(&self, model: &ModelConf) -> ModelStatus {
+        Self::engine(model).map_or_else(|_| ModelStatus::default(), |engine| engine.status(model))
+    }
+
+    fn revision(&self, model: &ModelConf) -> Option<String> {
+        Self::engine(model).ok().and_then(|engine| engine.revision(model))
+    }
+
+    fn embed(
+        &self,
+        model: &ModelConf,
+        texts: &[String],
+        kind: EmbedKind,
+        call: &Call<'_>,
+    ) -> Result<Vec<Vec<f32>>, LocalError> {
+        Self::engine(model)?.embed(model, texts, kind, call)
+    }
+
+    fn classify(
+        &self,
+        model: &ModelConf,
+        text: &str,
+        labels: &[String],
+        instruction: Option<&str>,
+        schema: Option<&Json>,
+        call: &Call<'_>,
+    ) -> Result<Classified, LocalError> {
+        Self::engine(model)?.classify(model, text, labels, instruction, schema, call)
+    }
+
+    fn transcribe(
+        &self,
+        model: &ModelConf,
+        pcm16k: &[f32],
+        options: &TranscribeOptions,
+        call: &Call<'_>,
+    ) -> Result<Transcript, LocalError> {
+        Self::engine(model)?.transcribe(model, pcm16k, options, call)
+    }
+
+    fn open_transcribe(
+        &self,
+        model: &ModelConf,
+        options: &TranscribeOptions,
+        call: &Call<'_>,
+    ) -> Result<Box<dyn TranscribeStream>, LocalError> {
+        Self::engine(model)?.open_transcribe(model, options, call)
+    }
+
+    fn voices(&self, model: &ModelConf, call: &Call<'_>) -> Result<Vec<Voice>, LocalError> {
+        Self::engine(model)?.voices(model, call)
+    }
+
+    fn speak(
+        &self,
+        model: &ModelConf,
+        text: &str,
+        options: &SpeakOptions,
+        on_frame: &mut dyn FnMut(&[f32], &[Timing]) -> bool,
+        call: &Call<'_>,
+    ) -> Result<(), LocalError> {
+        Self::engine(model)?.speak(model, text, options, on_frame, call)
+    }
+
+    fn chat(
+        &self,
+        model: &ModelConf,
+        request: &ChatRequest,
+        on_text: &mut dyn FnMut(&str) -> bool,
+        call: &Call<'_>,
+    ) -> Result<ChatReply, LocalError> {
+        Self::engine(model)?.chat(model, request, on_text, call)
+    }
+
+    fn context(&self, model: &ModelConf, call: &Call<'_>) -> Option<u64> {
+        Self::engine(model).ok()?.context(model, call)
+    }
+
+    fn known_context(&self, model: &ModelConf) -> Option<u64> {
+        Self::engine(model).ok()?.known_context(model)
+    }
+
+    fn tool_format(&self, model: &ModelConf, request: &ChatRequest, call: &Call<'_>) -> Option<String> {
+        Self::engine(model).ok()?.tool_format(model, request, call)
+    }
+
+    fn mode(&self, model: &ModelConf) -> Option<String> {
+        Self::engine(model).ok()?.mode(model)
+    }
+}
+
+/// A fetch the engine started for `ml@download` `auto`.
+enum Fetching {
+    Running(Option<Progress>),
+    /// The last try failed: tried again `retry` after it (doubling with each failure), or with `retry` `None` not
+    /// until a restart or an administrator's fetch (a file that does not match its hash, a refused file, no disk space).
+    Failed {
+        message: String,
+        at: Instant,
+        failures: u32,
+        retry: Option<Duration>,
+    },
+}
+
+/// How the download of a catalog model stands, for System ([`BuiltIn::fetch_state`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FetchState {
+    /// Running: its progress once the first bytes arrived.
+    Running(Option<Progress>),
+    /// The last try failed: why, and when it is tried again by itself (`None`: not until an administrator fetches it).
+    Failed {
+        message: String,
+        retry_in: Option<Duration>,
+    },
+}
+
+/// What a model's name resolves to: a catalog entry (with the row of its settings, when there is one), or a model
+/// added by hand.
+enum Named<'a> {
+    Catalog(&'a CatalogEntry, Option<LocalModelRow>),
+    Hand(LocalModelRow),
+}
+
+/// The wait before the next try after `failures` failed ones: [`FETCH_RETRY`] doubling, at most [`FETCH_RETRY_MAX`].
+fn retry_after(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    FETCH_RETRY.saturating_mul(1 << doublings).min(FETCH_RETRY_MAX)
+}
+
+/// Whether a failed fetch is tried again by itself: not when trying again would fetch the same wrong bytes or fail the
+/// same way until someone acts.
+fn retried(error: &StoreError) -> bool {
+    !matches!(
+        error,
+        StoreError::Mismatch { .. }
+            | StoreError::Refused { .. }
+            | StoreError::DiskSpace { .. }
+            | StoreError::Outside { .. }
+    )
+}
+
+/// The built-in engine: the components' catalogs, the store and the engine in its helper ([`Engine`]).
+pub struct BuiltIn {
+    engine: Engine,
+    catalog: Catalog,
+    store: Store,
+    sources: Sources,
+    lib_roots: Vec<PathBuf>,
+    download: DownloadPolicy,
+    fetch: Arc<dyn Fetch + Send + Sync>,
+    /// The spec of each catalog model that was ready once, with the fingerprint of the row it was made with.
+    specs: Mutex<HashMap<String, (String, ModelSpec)>>,
+    /// The `LlmLocalModel` row of a name; none once the engine is shut down (its factory's database let go).
+    rows: RwLock<Rows>,
+    /// When each model was last opened, for its own idle unload.
+    used: Mutex<HashMap<String, Instant>>,
+    /// A chat model's tool format and context (its script's info) by what its session is made of ([`format_key`]).
+    infos: Mutex<HashMap<String, ChatInfo>>,
+    /// When a chat model's info last could not be had, by [`format_key`] ([`INFO_RETRY`]).
+    info_failed: Mutex<HashMap<String, Instant>>,
+    fetches: Arc<Mutex<HashMap<String, Fetching>>>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for BuiltIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuiltIn")
+            .field("store", &self.store)
+            .field("models", &self.catalog.models.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl BuiltIn {
+    /// An engine with `settings`, the models of `sources`' catalogs, downloads by the fetch `fetch` makes from the
+    /// engine's stop flag (set at [`BuiltIn::shutdown`]: a download in flight stops), run in the helper `ml@helper`
+    /// names, or in the one `spawn` starts (a test's).
+    pub fn new(
+        settings: &MlSettings,
+        sources: Sources,
+        fetch: impl FnOnce(Arc<AtomicBool>) -> Arc<dyn Fetch + Send + Sync>,
+        spawn: Option<Arc<dyn Spawn>>,
+    ) -> BuiltIn {
+        let config = settings.engine_config();
+        let catalog = sources.catalog();
+        let lib_roots = sources.lib_roots();
+        let conf = HelperConf {
+            helper: settings.helper.clone(),
+            idle_exit: settings.helper_idle_exit(),
+            lib_roots: lib_roots.clone(),
+            script_roots: script_roots(&sources, &catalog),
+            spill: settings.spill.clone(),
+        };
+        let engine = match spawn {
+            Some(spawn) => Engine::with_spawn(config, conf, spawn),
+            None => Engine::new(config, conf),
+        };
+        let stopping = Arc::new(AtomicBool::new(false));
+        BuiltIn {
+            catalog,
+            lib_roots,
+            store: settings.store(),
+            download: settings.download,
+            engine,
+            sources,
+            fetch: fetch(Arc::clone(&stopping)),
+            specs: Mutex::new(HashMap::new()),
+            rows: RwLock::new(Arc::new(|_| None)),
+            used: Mutex::new(HashMap::new()),
+            infos: Mutex::new(HashMap::new()),
+            info_failed: Mutex::new(HashMap::new()),
+            fetches: Arc::new(Mutex::new(HashMap::new())),
+            stopping,
+        }
+    }
+
+    /// The same engine reading the `LlmLocalModel` rows through `rows` (the server's database; a test's own).
+    #[must_use]
+    pub fn with_rows(self, rows: Rows) -> BuiltIn {
+        *write(&self.rows) = rows;
+        self
+    }
+
+    /// The `LlmLocalModel` row of `name`.
+    pub fn row(&self, name: &str) -> Option<LocalModelRow> {
+        let rows = Arc::clone(&*read(&self.rows));
+        rows(name)
+    }
+
+    /// The components' model files: catalogs, scripts and script libraries.
+    pub fn sources(&self) -> &Sources {
+        &self.sources
+    }
+
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn download(&self) -> DownloadPolicy {
+        self.download
+    }
+
+    /// The progress of the automatic fetch of `id`, while one runs.
+    pub fn fetching(&self, id: &str) -> Option<Progress> {
+        match lock(&self.fetches).get(id) {
+            Some(Fetching::Running(progress)) => progress.clone(),
+            _ => None,
+        }
+    }
+
+    /// How the download of `id` stands: running (with its progress), or failed; `None` when there is none.
+    pub fn fetch_state(&self, id: &str) -> Option<FetchState> {
+        match lock(&self.fetches).get(id)? {
+            Fetching::Running(progress) => Some(FetchState::Running(progress.clone())),
+            Fetching::Failed { message, at, retry, .. } => Some(FetchState::Failed {
+                message: message.clone(),
+                retry_in: retry.map(|retry| retry.saturating_sub(at.elapsed())),
+            }),
+        }
+    }
+
+    /// An administrator's Download of catalog model `id` (System, whatever `ml@download` but `never`): a failed fetch
+    /// is forgotten and a fetch started in the background, whose progress [`BuiltIn::fetch_state`] gives. Answers how
+    /// it stands.
+    ///
+    /// # Errors
+    ///
+    /// A model in no catalog, or `ml@download` `never`.
+    pub fn start_download(&self, id: &str) -> Result<String, String> {
+        let entry = self.catalog.get(id).ok_or_else(|| {
+            format!("{id} is in no model catalog (a component's ml/catalog.json), so there is nothing to download")
+        })?;
+        if self.download == DownloadPolicy::Never {
+            return Err(format!(
+                "ml@download is never on this server: copy the files of {id} into {}",
+                self.store.location().join(id).display()
+            ));
+        }
+        if self.store.status(entry) == Status::Present {
+            return Ok(format!("{id} is downloaded"));
+        }
+        self.retry_fetch(id);
+        Ok(self.fetch_in_background(entry))
+    }
+
+    /// The mode of the model `name` names: its catalog entry's, or its row's for a model added by hand.
+    pub fn mode_of(&self, name: &str) -> Option<Mode> {
+        match self.named(name)? {
+            Named::Catalog(entry, _) => Some(entry.mode),
+            Named::Hand(row) => row.mode.as_deref().and_then(Mode::parse),
+        }
+    }
+
+    /// What model `name` needs in memory here: a catalog model's files as they are in the store (their catalog sizes
+    /// for those not fetched), a model added by hand's files, each at the dtype and on the device its row names.
+    pub fn need_of(&self, name: &str) -> Option<Need> {
+        need_for(&self.store, &self.catalog, name, self.row(name).as_ref(), &|device| {
+            self.engine.held_on(device)
+        })
+    }
+
+    /// The fit mark of model `name` on this machine now (§2.1.4's admission check), when its need is known.
+    pub fn fit_of(&self, name: &str) -> Option<ml::Fit> {
+        let need = self.need_of(name)?;
+        Some(self.engine.fit(name, &need))
+    }
+
+    /// Opens a session of model `name` and lets it go, so it is loaded for the next caller (System's Load).
+    ///
+    /// # Errors
+    ///
+    /// As a call's: not built in, not downloaded, a script not confirmed, does not fit, the call's bound.
+    pub fn warm(&self, model: &ModelConf, call: &Call<'_>) -> Result<(), LocalError> {
+        let mode = self.mode_of(&model.name).ok_or_else(|| self.unknown(model))?;
+        self.session(model, mode, Json::Null, call).map(drop)
+    }
+
+    /// Unloads the idle sessions of model `name` (System's Unload); answers how many were unloaded.
+    pub fn unload(&self, name: &str) -> usize {
+        lock(&self.used).remove(name);
+        self.engine.unload(name)
+    }
+
+    /// Forgets the spec kept for model `name`, so the next call makes it again from its row (a row changed).
+    pub fn forget(&self, name: &str) {
+        lock(&self.specs).remove(name);
+    }
+
+    /// Unloads the models idle past their own `idleUnloadMinutes` (the reaper's tick).
+    pub fn unload_idle_models(&self) {
+        // copied out, so no row is read while the lock every call takes is held
+        let used: Vec<(String, Instant)> = lock(&self.used).iter().map(|(id, last)| (id.clone(), *last)).collect();
+        let due: Vec<String> = used
+            .into_iter()
+            .filter(|(id, last)| {
+                self.row(id)
+                    .and_then(|row| row.idle_unload_minutes)
+                    .is_some_and(|minutes| last.elapsed() >= Duration::from_secs(minutes.saturating_mul(60)))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        for id in due {
+            if self.engine.unload(&id) > 0 {
+                tracing::info!(model = %id, "unloaded a built-in model idle past its own idleUnloadMinutes");
+            }
+            if !self.engine.loaded().iter().any(|loaded| loaded.id == id) {
+                lock(&self.used).remove(&id);
+            }
+        }
+    }
+
+    /// Forgets a failed automatic fetch of `id`, so the next call tries again at once (an administrator's action).
+    pub fn retry_fetch(&self, id: &str) {
+        let mut fetches = lock(&self.fetches);
+        if matches!(fetches.get(id), Some(Fetching::Failed { .. })) {
+            fetches.remove(id);
+        }
+    }
+
+    /// Stops the sessions and any automatic fetch (what arrived is kept for a resume).
+    pub fn shutdown(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.engine.shutdown();
+        // the rows reader holds the factory's database: a replaced engine reads it no more
+        *write(&self.rows) = Arc::new(|_| None);
+    }
+
+    /// What `name` resolves to: a catalog entry first, else a model added by hand.
+    fn named(&self, name: &str) -> Option<Named<'_>> {
+        let row = self.row(name);
+        if let Some(entry) = self.catalog.get(name) {
+            return Some(Named::Catalog(entry, row.filter(|row| !row.is_hand())));
+        }
+        row.filter(LocalModelRow::is_hand).map(Named::Hand)
+    }
+
+    /// The answer for a name that is neither a catalog model nor one added here.
+    fn unknown(&self, model: &ModelConf) -> LocalError {
+        LocalError::NotBuiltIn(format!(
+            "model {} names {}, which is in no model catalog (a component's ml/catalog.json) and was not added from \
+             disk",
+            model.id, model.name
+        ))
+    }
+
+    /// Where the weights are held on `device` (`None`: the engine's own), as the helper's devices are.
+    fn held_on_for(&self, device: Option<DeviceKind>) -> HeldOn {
+        self.engine.held_on(device)
+    }
+
+    /// What a session of `model` in `mode` runs: its catalog entry checked for the mode and its files, with its row's
+    /// settings; or a model added by hand.
+    fn spec(&self, model: &ModelConf, mode: Mode) -> Result<ModelSpec, LocalError> {
+        let (entry, row) = match self.named(&model.name) {
+            None => return Err(self.unknown(model)),
+            Some(Named::Hand(row)) => return self.cached_hand_spec(model, &row, mode),
+            Some(Named::Catalog(entry, row)) => (entry, row),
+        };
+        if entry.mode != mode {
+            return Err(LocalError::Invalid(format!(
+                "model {} ({}) is a {} model, not {mode}",
+                model.id, entry.id, entry.mode
+            )));
+        }
+        match self.store.status(entry) {
+            Status::Present => {}
+            status => return Err(self.not_downloaded(model, entry, status)),
+        }
+        let fingerprint = row.as_ref().map(LocalModelRow::fingerprint).unwrap_or_default();
+        let mut specs = lock(&self.specs);
+        if let Some((made_with, spec)) = specs.get(&entry.id) {
+            if *made_with == fingerprint {
+                return Ok(spec.clone());
+            }
+        }
+        let failed = |why: String| LocalError::Failed(format!("model {} ({}): {why}", model.id, entry.id));
+        let script = self.sources.script(&entry.script).map_err(failed)?;
+        let mut spec = ModelSpec::from_catalog(entry, &self.store, script, self.held_on_for(None))
+            .map_err(|error| failed(error.to_string()))?;
+        spec.lib_roots.clone_from(&self.lib_roots);
+        if let Some(row) = &row {
+            spec.settings = merged_settings(&spec.settings, row);
+            spec.device = device_of(row).map_err(failed)?;
+            if row.dtype.is_some() {
+                spec.dtype.clone_from(&row.dtype);
+            }
+            if row.dtype.is_some() || row.device.is_some() {
+                // measured as the store measures the entry's own (Store::need): each file as it loads, with the
+                // settings' `quantize` where the device quantizes
+                let weights = weight_files(&self.store, entry, false);
+                spec.need = need_of_files_with(
+                    &weights,
+                    spec.dtype.as_deref(),
+                    self.held_on_for(spec.device),
+                    quantizes(&spec.settings),
+                    spec.need.working_bytes,
+                )
+                .map_err(|error| failed(error.to_string()))?;
+            }
+        }
+        specs.insert(entry.id.clone(), (fingerprint, spec.clone()));
+        Ok(spec)
+    }
+
+    /// [`BuiltIn::hand_spec`], kept while the row and the file metadata of its location, directory and script are
+    /// those it was made with ([`hand_key`]), so a call does not inspect, hash and read headers again; the session
+    /// still checks the hash of the exact script bytes it runs.
+    fn cached_hand_spec(&self, model: &ModelConf, row: &LocalModelRow, mode: Mode) -> Result<ModelSpec, LocalError> {
+        let key = hand_key(row);
+        if let Some((made_with, spec)) = lock(&self.specs).get(&row.id) {
+            if *made_with == key {
+                if spec.mode != mode {
+                    return Err(LocalError::Invalid(format!(
+                        "model {} ({}, added from disk) is a {} model, not {mode}",
+                        model.id, row.id, spec.mode
+                    )));
+                }
+                return Ok(spec.clone());
+            }
+        }
+        let spec = self.hand_spec(model, row, Some(mode))?;
+        lock(&self.specs).insert(row.id.clone(), (key, spec.clone()));
+        Ok(spec)
+    }
+
+    /// What a session of a model added by hand runs (D13): its directory or file held to the store's roots, its files
+    /// found there, and its script, a component's or a confirmed one of its own directory pinned to its hash. With
+    /// `mode`, the row's mode must be it.
+    fn hand_spec(&self, model: &ModelConf, row: &LocalModelRow, mode: Option<Mode>) -> Result<ModelSpec, LocalError> {
+        let what = format!("model {} ({}, added from disk)", model.id, row.id);
+        let row_mode = row
+            .mode
+            .as_deref()
+            .and_then(Mode::parse)
+            .ok_or_else(|| LocalError::NotBuiltIn(format!("{what} has no mode")))?;
+        if let Some(mode) = mode.filter(|mode| *mode != row_mode) {
+            return Err(LocalError::Invalid(format!("{what} is a {row_mode} model, not {mode}")));
+        }
+        let location = row.location.as_deref().unwrap_or_default();
+        let found = self
+            .store
+            .inspect_hand_model(Path::new(location))
+            .map_err(|error| LocalError::NotDownloaded(format!("{what}: {error}")))?;
+        let (script, script_sha256) = self.hand_script(&what, row, &found.dir)?;
+        let device = device_of(row).map_err(|why| LocalError::Failed(format!("{what}: {why}")))?;
+        let settings = merged_settings(&Json::Object(serde_json::Map::new()), row);
+        let need = need_of_files_with(
+            &dense_loads(&found.weights),
+            row.dtype.as_deref(),
+            self.held_on_for(device),
+            quantizes(&settings),
+            working_bytes(row, &found.weights),
+        )
+        .map_err(|error| LocalError::Failed(format!("{what}: {error}")))?;
+        let given_file = (found.path != found.dir).then_some(found.path.as_path());
+        Ok(ModelSpec {
+            id: row.id.clone(),
+            mode: row_mode,
+            script,
+            script_sha256,
+            settings,
+            files: hand_files(&found.dir, given_file),
+            dir: found.dir,
+            file_sha256: Vec::new(),
+            file_loads: Vec::new(),
+            need,
+            dtype: row.dtype.clone(),
+            device,
+            lib_roots: self.lib_roots.clone(),
+        })
+    }
+
+    /// The script of a model added by hand: a component's, or a `.js` file directly in its directory, confirmed, and
+    /// still the file it was confirmed as.
+    fn hand_script(
+        &self,
+        what: &str,
+        row: &LocalModelRow,
+        dir: &Path,
+    ) -> Result<(PathBuf, Option<String>), LocalError> {
+        let location = row
+            .script_location
+            .as_deref()
+            .ok_or_else(|| LocalError::NotBuiltIn(format!("{what} has no script")))?;
+        if location.starts_with("component://") {
+            let script = self
+                .sources
+                .script(location)
+                .map_err(|why| LocalError::Failed(format!("{what}: {why}")))?;
+            return Ok((script, None));
+        }
+        let path = own_script_path(&self.store, dir, location)
+            .map_err(|why| LocalError::NotBuiltIn(format!("{what}: {why}")))?;
+        let (true, Some(sha256)) = (row.confirmed(), row.script_sha256.as_deref()) else {
+            return Err(LocalError::NotBuiltIn(format!(
+                "{what}: its script {} is not confirmed; a holder of ML_MODEL_ADMIN confirms it in System › LLM and \
+                 Agents › Models › Built-in",
+                path.display()
+            )));
+        };
+        match self.store.check_confirmed(&path, sha256) {
+            Ok(()) => Ok((path, Some(sha256.to_string()))),
+            Err(StoreError::Unconfirmed { actual, .. }) => Err(LocalError::NotBuiltIn(format!(
+                "{what}: its script {} changed since it was confirmed (SHA-256 {actual}, confirmed as {sha256}); it does \
+                 not run until it is confirmed again",
+                path.display()
+            ))),
+            Err(error) => Err(LocalError::NotBuiltIn(format!("{what}: {error}"))),
+        }
+    }
+
+    /// The answer for a model whose files are not all here, starting a fetch first with `ml@download` `auto`.
+    fn not_downloaded(&self, model: &ModelConf, entry: &CatalogEntry, status: Status) -> LocalError {
+        let here = match status {
+            Status::Partial { have, need } => format!(" ({} of {} is here)", mib(have), mib(need)),
+            _ => String::new(),
+        };
+        let what = format!("model {} ({}) is not downloaded{here}", model.id, entry.id);
+        LocalError::NotDownloaded(match self.download {
+            DownloadPolicy::Ask => format!(
+                "{what}: an administrator downloads it ({}, its licence {} / {}) with `moqui models fetch {}`",
+                mib(entry.download_bytes()),
+                entry.licence.code,
+                entry.licence.weights,
+                entry.id
+            ),
+            DownloadPolicy::Never => format!(
+                "{what}, and ml@download is never: copy its files into {}",
+                self.store.location().join(&entry.id).display()
+            ),
+            DownloadPolicy::Auto => format!("{what}: {}", self.fetch_in_background(entry)),
+        })
+    }
+
+    /// Starts fetching `entry` unless a fetch runs, or failed and is not due again ([`retry_after`], [`retried`]);
+    /// answers how it stands.
+    fn fetch_in_background(&self, entry: &CatalogEntry) -> String {
+        let mut fetches = lock(&self.fetches);
+        let mut failures = 0;
+        match fetches.get(&entry.id) {
+            Some(Fetching::Running(progress)) => return describe(progress.as_ref(), entry),
+            Some(Fetching::Failed {
+                message, retry: None, ..
+            }) => {
+                return format!(
+                    "its download failed ({message}); it is not tried again until the server starts again or an \
+                     administrator fetches it (`moqui models fetch {}`)",
+                    entry.id
+                );
+            }
+            Some(Fetching::Failed {
+                message,
+                at,
+                failures: before,
+                retry: Some(retry),
+            }) => {
+                if at.elapsed() < *retry {
+                    return format!(
+                        "its download failed ({message}); it is tried again in {} s",
+                        retry.saturating_sub(at.elapsed()).as_secs().max(1)
+                    );
+                }
+                failures = *before;
+            }
+            None => {}
+        }
+        fetches.insert(entry.id.clone(), Fetching::Running(None));
+        drop(fetches);
+        let (store, fetch, fetches, stopping) = (
+            self.store.clone(),
+            Arc::clone(&self.fetch),
+            Arc::clone(&self.fetches),
+            Arc::clone(&self.stopping),
+        );
+        let job = entry.clone();
+        let started = std::thread::Builder::new()
+            .name(format!("ml-fetch-{}", entry.id))
+            .spawn(move || {
+                tracing::info!(model = %job.id, bytes = job.download_bytes(), "downloading a built-in model (ml@download auto)");
+                let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    store.fetch(&job, &*fetch, &mut |progress: &Progress| {
+                        lock(&fetches).insert(job.id.clone(), Fetching::Running(Some(progress.clone())));
+                        !stopping.load(Ordering::SeqCst)
+                    })
+                }));
+                let failed = |message: String, again: bool| {
+                    let failures = failures.saturating_add(1);
+                    Fetching::Failed {
+                        message,
+                        at: Instant::now(),
+                        failures,
+                        retry: again.then(|| retry_after(failures)),
+                    }
+                };
+                let mut fetches = lock(&fetches);
+                match fetched {
+                    Ok(Ok(())) => {
+                        tracing::info!(model = %job.id, "the built-in model is downloaded");
+                        fetches.remove(&job.id);
+                    }
+                    Ok(Err(error)) => {
+                        tracing::error!(model = %job.id, "the built-in model's download failed: {error}");
+                        fetches.insert(job.id.clone(), failed(error.to_string(), retried(&error)));
+                    }
+                    Err(_) => {
+                        tracing::error!(model = %job.id, "the built-in model's download panicked");
+                        fetches.insert(job.id.clone(), failed("the download panicked".to_string(), true));
+                    }
+                }
+            });
+        match started {
+            Ok(_) => format!(
+                "it is being downloaded ({}, ml@download auto)",
+                mib(entry.download_bytes())
+            ),
+            Err(error) => {
+                let message = format!("the download thread did not start: {error}");
+                lock(&self.fetches).insert(
+                    entry.id.clone(),
+                    Fetching::Failed {
+                        message: message.clone(),
+                        at: Instant::now(),
+                        failures: failures.saturating_add(1),
+                        retry: Some(retry_after(failures.saturating_add(1))),
+                    },
+                );
+                message
+            }
+        }
+    }
+
+    /// A session of `model` in `mode` for this call's caller, its options the model's `api-config` under `extra`.
+    fn session(&self, model: &ModelConf, mode: Mode, extra: Json, call: &Call<'_>) -> Result<Session, LocalError> {
+        self.session_for(model, mode, extra, call, None, None)
+    }
+
+    /// [`BuiltIn::session`] for `caller` (else the current user's) and with an affinity (a conversation's key: the
+    /// session that last served it is taken first, where its key/value cache is).
+    fn session_for(
+        &self,
+        model: &ModelConf,
+        mode: Mode,
+        extra: Json,
+        call: &Call<'_>,
+        caller_key: Option<&str>,
+        affinity: Option<&str>,
+    ) -> Result<Session, LocalError> {
+        call.check()?;
+        let spec = self.spec(model, mode)?;
+        lock(&self.used).insert(spec.id.clone(), Instant::now());
+        let mut options = match &model.api_config {
+            Some(Json::Object(config)) => config.clone(),
+            _ => serde_json::Map::new(),
+        };
+        if let Json::Object(extra) = extra {
+            options.extend(extra.into_iter().filter(|(_, value)| !value.is_null()));
+        }
+        // the wait for a thread ends at the call's deadline, or when it is canceled
+        let canceled = || call.cancel.is_some_and(CancelToken::is_canceled);
+        let bounds = OpenBounds {
+            wait: call
+                .deadline
+                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
+            give_up: call.cancel.is_some().then_some(&canceled as &(dyn Fn() -> bool + Sync)),
+            affinity,
+        };
+        let who = caller_key.map_or_else(caller, str::to_string);
+        let mut session = self
+            .engine
+            .open_bounded(&spec, &who, Json::Object(options), bounds)
+            .map_err(|error| local_error(&error, call, self.stopping.load(Ordering::SeqCst)))?;
+        call.check()?;
+        deadline_on(&mut session, call);
+        Ok(session)
+    }
+
+    /// The model's voices from its catalog entry, when its script gives none.
+    fn catalog_voices(&self, model: &ModelConf) -> Vec<Voice> {
+        self.catalog.get(&model.name).map_or_else(Vec::new, |entry| {
+            entry
+                .voices
+                .iter()
+                .map(|voice| Voice {
+                    id: voice.id.clone(),
+                    name: voice.name.clone().unwrap_or_else(|| voice.id.clone()),
+                    language: voice.language.clone(),
+                })
+                .collect()
+        })
+    }
+}
+
+impl LocalEngine for BuiltIn {
+    /// A catalog model's pinned revision (else its files' hashes) with its settings row; a hand model's location,
+    /// script hash and settings.
+    fn revision(&self, model: &ModelConf) -> Option<String> {
+        let settings = |row: Option<&LocalModelRow>| {
+            row.and_then(|row| row.settings.as_ref())
+                .map(ToString::to_string)
+                .unwrap_or_default()
+        };
+        match self.named(&model.name)? {
+            Named::Catalog(entry, row) => {
+                let files = entry.revision.clone().unwrap_or_else(|| {
+                    entry
+                        .files
+                        .iter()
+                        .map(|file| file.sha256.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
+                Some(format!("{}@{files}|{}", entry.id, settings(row.as_ref())))
+            }
+            Named::Hand(row) => Some(format!(
+                "{}|{}|{}",
+                row.location.as_deref().unwrap_or_default(),
+                row.script_sha256.as_deref().unwrap_or_default(),
+                settings(Some(&row))
+            )),
+        }
+    }
+
+    fn status(&self, model: &ModelConf) -> ModelStatus {
+        let loaded = |id: &str| self.engine.loaded().iter().any(|loaded| loaded.id == id);
+        match self.named(&model.name) {
+            None => ModelStatus::default(),
+            Some(Named::Catalog(entry, _)) => ModelStatus {
+                built_in: true,
+                downloaded: self.store.status(entry) == Status::Present,
+                loaded: loaded(&entry.id),
+            },
+            Some(Named::Hand(row)) => ModelStatus {
+                built_in: true,
+                downloaded: row
+                    .location
+                    .as_deref()
+                    .is_some_and(|location| self.store.inspect_hand_model(Path::new(location)).is_ok()),
+                loaded: loaded(&row.id),
+            },
+        }
+    }
+
+    fn embed(
+        &self,
+        model: &ModelConf,
+        texts: &[String],
+        kind: EmbedKind,
+        call: &Call<'_>,
+    ) -> Result<Vec<Vec<f32>>, LocalError> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let session = self.session(model, Mode::Embed, Json::Null, call)?;
+        let kind = match kind {
+            EmbedKind::Query => ml::EmbedKind::Query,
+            EmbedKind::Document => ml::EmbedKind::Document,
+        };
+        let request = Request::Embed {
+            texts: texts.to_vec(),
+            kind,
+        };
+        match run(&session, &self.stopping, request, call, &mut |_| true)? {
+            Response::Embeddings { vectors } => Ok(vectors),
+            other => Err(unexpected(model, &other)),
+        }
+    }
+
+    fn classify(
+        &self,
+        model: &ModelConf,
+        text: &str,
+        labels: &[String],
+        instruction: Option<&str>,
+        schema: Option<&Json>,
+        call: &Call<'_>,
+    ) -> Result<Classified, LocalError> {
+        let extra = serde_json::json!({"instruction": instruction});
+        let session = self.session(model, Mode::Classify, extra, call)?;
+        let request = Request::Classify {
+            text: text.to_string(),
+            labels: labels.to_vec(),
+            schema: schema.cloned(),
+        };
+        let classification = match run(&session, &self.stopping, request, call, &mut |_| true)? {
+            Response::Classification(classification) => classification,
+            other => return Err(unexpected(model, &other)),
+        };
+        let label = match &classification.label {
+            Json::String(label) => label.clone(),
+            Json::Bool(true) => "yes".to_string(),
+            Json::Bool(false) => "no".to_string(),
+            other => other.to_string(),
+        };
+        let scores = if labels.is_empty() {
+            classification
+                .scores
+                .iter()
+                .map(|(label, score)| (label.clone(), *score as f32))
+                .collect()
+        } else {
+            labels
+                .iter()
+                .map(|label| {
+                    (
+                        label.clone(),
+                        classification.scores.get(label).copied().unwrap_or(0.0) as f32,
+                    )
+                })
+                .collect()
+        };
+        Ok(Classified { label, scores })
+    }
+
+    fn transcribe(
+        &self,
+        model: &ModelConf,
+        pcm16k: &[f32],
+        options: &TranscribeOptions,
+        call: &Call<'_>,
+    ) -> Result<Transcript, LocalError> {
+        let session = self.session(model, Mode::Stt, Json::Null, call)?;
+        let request = Request::Transcribe {
+            pcm: Pcm::F32(pcm16k.to_vec()),
+            language: options.language.clone(),
+            timestamps: options.timestamps,
+        };
+        match run(&session, &self.stopping, request, call, &mut |_| true)? {
+            Response::Transcript(transcript) => Ok(local_transcript(transcript)),
+            other => Err(unexpected(model, &other)),
+        }
+    }
+
+    fn open_transcribe(
+        &self,
+        model: &ModelConf,
+        options: &TranscribeOptions,
+        call: &Call<'_>,
+    ) -> Result<Box<dyn TranscribeStream>, LocalError> {
+        let own = serde_json::json!({"language": options.language, "timestamps": options.timestamps});
+        let session = self.session(model, Mode::Stt, own.clone(), call)?;
+        match run(
+            &session,
+            &self.stopping,
+            Request::OpenStream { options: own },
+            call,
+            &mut |_| true,
+        )? {
+            Response::StreamOpened => Ok(Box::new(Stream {
+                session,
+                stopping: Arc::clone(&self.stopping),
+                model: model.id.clone(),
+            })),
+            other => Err(unexpected(model, &other)),
+        }
+    }
+
+    fn voices(&self, model: &ModelConf, call: &Call<'_>) -> Result<Vec<Voice>, LocalError> {
+        let session = self.session(model, Mode::Tts, Json::Null, call)?;
+        let voices = match run(&session, &self.stopping, Request::Voices, call, &mut |_| true)? {
+            Response::Voices(voices) => voices,
+            other => return Err(unexpected(model, &other)),
+        };
+        let voices: Vec<Voice> = voices.iter().filter_map(voice_of).collect();
+        Ok(if voices.is_empty() {
+            self.catalog_voices(model)
+        } else {
+            voices
+        })
+    }
+
+    fn speak(
+        &self,
+        model: &ModelConf,
+        text: &str,
+        options: &SpeakOptions,
+        on_frame: &mut dyn FnMut(&[f32], &[Timing]) -> bool,
+        call: &Call<'_>,
+    ) -> Result<(), LocalError> {
+        // the language as a session option, as the stream's is: the script reads it under each call's own
+        let extra = serde_json::json!({"language": options.language});
+        let session = self.session(model, Mode::Tts, extra, call)?;
+        let request = Request::Speak {
+            text: text.to_string(),
+            voice: options.voice.clone(),
+            rate: options.rate.map(f64::from),
+        };
+        let mut refused = false;
+        let mut bound: Option<LocalError> = None;
+        let result = run(&session, &self.stopping, request, call, &mut |chunk| {
+            let Chunk::Frame { pcm, timings } = chunk else {
+                return true;
+            };
+            if refused || bound.is_some() {
+                return false;
+            }
+            if let Err(error) = call.check() {
+                bound = Some(error);
+                return false;
+            }
+            if !on_frame(&pcm, &timings_of(&timings)) {
+                refused = true;
+                return false;
+            }
+            true
+        });
+        if let Some(error) = bound {
+            return Err(error);
+        }
+        if refused {
+            // the caller stopped it (barge-in): whatever the script did after that is not an error of the call
+            return Ok(());
+        }
+        match result? {
+            Response::Spoken { .. } => Ok(()),
+            other => Err(unexpected(model, &other)),
+        }
+    }
+
+    fn chat(
+        &self,
+        model: &ModelConf,
+        request: &ChatRequest,
+        on_text: &mut dyn FnMut(&str) -> bool,
+        call: &Call<'_>,
+    ) -> Result<ChatReply, LocalError> {
+        self.chat_on(model, request, on_text, call)
+    }
+
+    fn mode(&self, model: &ModelConf) -> Option<String> {
+        self.mode_of(&model.name).map(|mode| mode.name().to_string())
+    }
+
+    /// The script's `info(model).context`: the row's `contextLength` (the `max_tokens` setting) held to the file's
+    /// context length, else the file's. Opens (and so loads) the model, unless its info is known.
+    fn context(&self, model: &ModelConf, call: &Call<'_>) -> Option<u64> {
+        self.chat_info(model, &ChatRequest::default(), call)?.context
+    }
+
+    /// The context of the model's info once a session told it ([`BuiltIn::chat_info`]), while its spec is the same.
+    fn known_context(&self, model: &ModelConf) -> Option<u64> {
+        let key = format_key(&self.spec(model, Mode::Chat).ok()?);
+        lock(&self.infos).get(&key)?.context
+    }
+
+    /// The script's `info(model).tool_format` ([`BuiltIn::chat_info`]).
+    fn tool_format(&self, model: &ModelConf, request: &ChatRequest, call: &Call<'_>) -> Option<String> {
+        self.chat_info(model, request, call)?.tool_format
+    }
+}
+
+/// What a chat model's script says of itself (its `info(model)`), kept per spec.
+#[derive(Clone, Debug, Default)]
+struct ChatInfo {
+    tool_format: Option<String>,
+    context: Option<u64>,
+}
+
+/// What a chat session's info depends on: its model, script, settings and files.
+fn format_key(spec: &ModelSpec) -> String {
+    format!(
+        "{}\n{}\n{}\n{:?}\n{:?}",
+        spec.id,
+        spec.script.display(),
+        spec.settings,
+        spec.files,
+        spec.file_sha256
+    )
+}
+
+impl BuiltIn {
+    /// The script's `info(model)` (its tool format and context), asked once of a session of the model (on the request's
+    /// affinity, so the call goes on to the same one) and kept while the model's spec is the same. A session that did not
+    /// open (other than for the call's own cancel or deadline) or answer is not tried again for [`INFO_RETRY`].
+    fn chat_info(&self, model: &ModelConf, request: &ChatRequest, call: &Call<'_>) -> Option<ChatInfo> {
+        let key = format_key(&self.spec(model, Mode::Chat).ok()?);
+        if let Some(info) = lock(&self.infos).get(&key) {
+            return Some(info.clone());
+        }
+        if lock(&self.info_failed)
+            .get(&key)
+            .is_some_and(|at| at.elapsed() < INFO_RETRY)
+        {
+            return None;
+        }
+        let opened = self.session_for(
+            model,
+            Mode::Chat,
+            Json::Object(serde_json::Map::new()),
+            call,
+            request.caller.as_deref(),
+            request.affinity.as_deref(),
+        );
+        let session = match opened {
+            Ok(session) => session,
+            Err(LocalError::Canceled(_) | LocalError::Timeout(_)) => return None,
+            Err(_) => {
+                lock(&self.info_failed).insert(key, Instant::now());
+                return None;
+            }
+        };
+        let Ok(Response::Info(info)) = session.call(Request::Info) else {
+            lock(&self.info_failed).insert(key, Instant::now());
+            return None;
+        };
+        let info = ChatInfo {
+            tool_format: info.get("tool_format").and_then(Json::as_str).map(str::to_string),
+            context: info.get("context").and_then(Json::as_u64).filter(|tokens| *tokens > 0),
+        };
+        lock(&self.info_failed).remove(&key);
+        lock(&self.infos).insert(key, info.clone());
+        Some(info)
+    }
+
+    /// The chat mode (plans/archive/Machine-Learning.md §2.11): one `generate` on a session of the model, its text
+    /// streamed.
+    fn chat_on(
+        &self,
+        model: &ModelConf,
+        request: &ChatRequest,
+        on_text: &mut dyn FnMut(&str) -> bool,
+        call: &Call<'_>,
+    ) -> Result<ChatReply, LocalError> {
+        let session = self.session_for(
+            model,
+            Mode::Chat,
+            Json::Object(serde_json::Map::new()),
+            call,
+            request.caller.as_deref(),
+            request.affinity.as_deref(),
+        )?;
+        let generate = Request::Generate {
+            messages: request.messages.clone(),
+            options: request.options.clone(),
+        };
+        let mut refused = false;
+        let mut bound: Option<LocalError> = None;
+        let mut sent = String::new();
+        let mut pieces = 0u64;
+        let result = run(&session, &self.stopping, generate, call, &mut |chunk| {
+            let Chunk::Token { token } = chunk else {
+                return true;
+            };
+            if refused || bound.is_some() {
+                return false;
+            }
+            if let Err(error) = call.check() {
+                bound = Some(error);
+                return false;
+            }
+            let text = match &token {
+                Json::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            sent.push_str(&text);
+            pieces += 1;
+            if !on_text(&text) {
+                refused = true;
+                return false;
+            }
+            true
+        });
+        if let Some(error) = bound {
+            return Err(error);
+        }
+        match result {
+            Ok(Response::Generated { result, .. }) => Ok(super::chat::reply_of(&result)),
+            Ok(other) => Err(unexpected(model, &other)),
+            // the caller stopped it and the script did not answer (it ran to the deadline): not an error of the call, and
+            // its use counted here, estimated (the prompt at four characters a token, the reply at least a token a
+            // piece streamed), so the quotas see it
+            Err(_) if refused => {
+                let estimator = crate::tokens::Estimator::for_model(model);
+                Ok(ChatReply {
+                    finish: "stop".to_string(),
+                    input: estimator.tokens(&request.messages.to_string()),
+                    output: estimator.tokens(&sent).max(pieces),
+                    text: sent,
+                    estimated: true,
+                    ..ChatReply::default()
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The directories of the catalog's model scripts (which the helper may read), each once.
+fn script_roots(sources: &Sources, catalog: &Catalog) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for entry in &catalog.models {
+        let Some(dir) = sources
+            .script(&entry.script)
+            .ok()
+            .and_then(|script| script.parent().map(Path::to_path_buf))
+        else {
+            continue;
+        };
+        if !roots.iter().any(|root| dir.starts_with(root)) {
+            roots.retain(|root| !root.starts_with(&dir));
+            roots.push(dir);
+        }
+    }
+    roots
+}
+
+/// A transcription stream: its session, kept open until it is finished.
+struct Stream {
+    session: Session,
+    stopping: Arc<AtomicBool>,
+    model: String,
+}
+
+impl TranscribeStream for Stream {
+    fn push(&mut self, pcm16k: &[f32], call: &Call<'_>) -> Result<Option<String>, LocalError> {
+        call.check()?;
+        deadline_on(&mut self.session, call);
+        let request = Request::Push {
+            pcm: Pcm::F32(pcm16k.to_vec()),
+        };
+        match run(&self.session, &self.stopping, request, call, &mut |_| true)? {
+            Response::Transcript(partial) => {
+                let text = partial.full_text().trim().to_string();
+                Ok((!text.is_empty()).then_some(text))
+            }
+            other => Err(LocalError::Failed(format!(
+                "model {}'s stream answered {other:?} to a push",
+                self.model
+            ))),
+        }
+    }
+
+    fn finish(mut self: Box<Self>, call: &Call<'_>) -> Result<Transcript, LocalError> {
+        call.check()?;
+        deadline_on(&mut self.session, call);
+        match run(&self.session, &self.stopping, Request::Finish, call, &mut |_| true)? {
+            Response::Transcript(transcript) => Ok(local_transcript(transcript)),
+            other => Err(LocalError::Failed(format!(
+                "model {}'s stream answered {other:?} to its finish",
+                self.model
+            ))),
+        }
+    }
+}
+
+/// `base` (a catalog entry's settings) with a row's over it: its `settingsJson`, `contextLength` as `max_tokens` and
+/// `dtype`.
+fn merged_settings(base: &Json, row: &LocalModelRow) -> Json {
+    let mut settings = base.as_object().cloned().unwrap_or_default();
+    if let Some(Json::Object(own)) = &row.settings {
+        for (key, value) in own {
+            settings.insert(key.clone(), value.clone());
+        }
+    }
+    if let Some(tokens) = row.context_length {
+        settings.insert("max_tokens".to_string(), Json::from(tokens));
+    }
+    if let Some(dtype) = &row.dtype {
+        settings.insert("dtype".to_string(), Json::from(dtype.clone()));
+    }
+    Json::Object(settings)
+}
+
+/// What model `name` needs in memory with `store` and `catalog`: a catalog model's files as they are in the store
+/// (their catalog sizes for those not fetched), a model added by hand's files, each at the dtype and on the device its
+/// row names (`held_on`: where a device holds the weights, `None` the engine's own), with a model added by hand's
+/// working memory.
+pub fn need_for(
+    store: &Store,
+    catalog: &Catalog,
+    name: &str,
+    row: Option<&LocalModelRow>,
+    held_on: &dyn Fn(Option<DeviceKind>) -> HeldOn,
+) -> Option<Need> {
+    if let Some(entry) = catalog.get(name) {
+        let mut need = store.need(entry, held_on(None));
+        if let Some(row) = row.filter(|row| !row.is_hand() && (row.dtype.is_some() || row.device.is_some())) {
+            let present = weight_files(store, entry, true);
+            let dtype = row.dtype.as_deref().or(entry.dtype.as_deref());
+            let on = held_on(device_of(row).ok().flatten());
+            let quantize = quantizes(&merged_settings(&entry.settings, row));
+            if need.exact && !present.is_empty() {
+                if let Ok(measured) = need_of_files_with(&present, dtype, on, quantize, need.working_bytes) {
+                    need = measured;
+                }
+            }
+        }
+        return Some(need);
+    }
+    let row = row.filter(|row| row.is_hand())?;
+    let found = store.inspect_hand_model(Path::new(row.location.as_deref()?)).ok()?;
+    let on = held_on(device_of(row).ok().flatten());
+    let settings = merged_settings(&Json::Object(serde_json::Map::new()), row);
+    need_of_files_with(
+        &dense_loads(&found.weights),
+        row.dtype.as_deref(),
+        on,
+        quantizes(&settings),
+        working_bytes(row, &found.weights),
+    )
+    .ok()
+}
+
+/// Whether a model's settings ask its script to quantize (`quantize: "q8_0"`), as the store's need reads them.
+fn quantizes(settings: &Json) -> bool {
+    settings.get("quantize").is_some_and(Json::is_string)
+}
+
+/// A catalog model's weight files in `store` (only those there when `present`), each with how its script loads it.
+fn weight_files(store: &Store, entry: &CatalogEntry, present: bool) -> Vec<(PathBuf, FileLoad)> {
+    entry
+        .weight_files()
+        .filter_map(|file| {
+            let path = store.file_path(&entry.id, &file.path).ok()?;
+            (!present || path.is_file()).then(|| (path, file.load.clone()))
+        })
+        .collect()
+}
+
+/// The weight files of a model added by hand, each loaded whole and quantized as its settings say (no catalog entry
+/// says otherwise of a file).
+fn dense_loads(files: &[PathBuf]) -> Vec<(PathBuf, FileLoad)> {
+    files.iter().map(|file| (file.clone(), FileLoad::default())).collect()
+}
+
+/// What a kept spec of a model added by hand depends on besides its row: the size and modification time of its
+/// location, of its directory (a file added or removed) and of its own script.
+fn hand_key(row: &LocalModelRow) -> String {
+    let meta = |path: &Path| {
+        std::fs::metadata(path)
+            .ok()
+            .map(|meta| (meta.len(), meta.modified().ok()))
+    };
+    let location = Path::new(row.location.as_deref().unwrap_or_default());
+    let dir = if location.is_dir() {
+        Some(location)
+    } else {
+        location.parent()
+    };
+    let script = row
+        .script_location
+        .as_deref()
+        .filter(|_| row.own_script())
+        .and_then(|script| {
+            let script = Path::new(script);
+            if script.is_absolute() {
+                Some(script.to_path_buf())
+            } else {
+                dir.map(|dir| dir.join(script))
+            }
+        });
+    format!(
+        "{}\u{1}{:?}\u{1}{:?}\u{1}{:?}",
+        row.fingerprint(),
+        meta(location),
+        dir.and_then(meta),
+        script.as_deref().and_then(meta)
+    )
+}
+
+/// The device a row names, `None` for the engine's.
+pub(crate) fn device_of(row: &LocalModelRow) -> Result<Option<DeviceKind>, String> {
+    row.device
+        .as_deref()
+        .map(|text| DeviceKind::parse(text).map_err(|error| format!("its device {text:?}: {error}")))
+        .transpose()
+}
+
+/// The working memory of a model added by hand: its settings' `working_memory_mb`; else for a chat model's GGUF its
+/// key/value cache at its `contextLength` (or the chat script's default context) as the file's metadata sizes it
+/// (plans/archive/Machine-Learning.md §2.11, "Adding one"); else [`HAND_WORKING_BYTES`].
+pub(crate) fn working_bytes(row: &LocalModelRow, weights: &[PathBuf]) -> u64 {
+    if let Some(mb) = row
+        .settings
+        .as_ref()
+        .and_then(|settings| settings.get("working_memory_mb"))
+        .and_then(Json::as_u64)
+    {
+        return mb.saturating_mul(1024 * 1024);
+    }
+    if row.mode.as_deref() == Some("chat") {
+        let context = row
+            .context_length
+            .map_or(moqui_ml_meta::store::gguf::DEFAULT_CHAT_CONTEXT, u64::from);
+        let gguf = weights.iter().find(|file| extension(&file.to_string_lossy()) == "gguf");
+        if let Some(bytes) = gguf.and_then(|file| moqui_ml_meta::store::gguf::chat_working_bytes(file, context)) {
+            return bytes;
+        }
+    }
+    HAND_WORKING_BYTES
+}
+
+/// A file name's extension, lower case (`model.SafeTensors` is `safetensors`).
+pub(crate) fn extension(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
+/// The most levels below a model's directory its files are looked for in.
+const HAND_DEPTH: usize = 3;
+
+/// The files of a model added by hand that its `load` gets, relative to `dir`: the safetensors and GGUF files (only
+/// `given` of them when a file was given), and the JSON and text files beside them (a config, a tokenizer), down to
+/// [`HAND_DEPTH`] levels; hidden files and directories, scripts and pickles left out.
+fn hand_files(dir: &Path, given: Option<&Path>) -> Vec<String> {
+    fn walk(dir: &Path, prefix: &str, depth: usize, given: Option<&Path>, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let relative = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if depth > 0 {
+                    walk(&entry.path(), &relative, depth - 1, given, out);
+                }
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let extension = extension(&name);
+            let weight = matches!(extension.as_str(), "safetensors" | "gguf");
+            let data = matches!(
+                extension.as_str(),
+                "json" | "txt" | "model" | "tiktoken" | "jinja" | "md"
+            );
+            // a file given alone is the only weight file (with an index, its shards are its own)
+            let wanted = if weight {
+                given.is_none_or(|given| given == entry.path())
+            } else {
+                data
+            };
+            if wanted {
+                out.push(relative);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, "", HAND_DEPTH, given, &mut files);
+    files.sort();
+    files
+}
+
+/// The script `location` of a model added by hand whose directory is `dir`: a path (relative to `dir`, or absolute)
+/// held to the store's roots with symbolic links resolved, which must be a `.js` file directly in `dir`.
+///
+/// # Errors
+///
+/// A path outside the roots, not directly in `dir`, not a `.js` file, or not there.
+pub fn own_script_path(store: &Store, dir: &Path, location: &str) -> Result<PathBuf, String> {
+    let given = Path::new(location);
+    let path = if given.is_absolute() {
+        given.to_path_buf()
+    } else {
+        dir.join(given)
+    };
+    let real = store.allowed(&path).map_err(|error| error.to_string())?;
+    if real.parent() != Some(dir) {
+        return Err(format!(
+            "the script {} is not directly in the model's directory {}",
+            real.display(),
+            dir.display()
+        ));
+    }
+    if extension(&real.to_string_lossy()) != "js" || !real.is_file() {
+        return Err(format!("the script {} is not a .js file", real.display()));
+    }
+    Ok(real)
+}
+
+/// The key of the engine's fair share: the user making the call, else `system`.
+fn caller() -> String {
+    moqui_core::user::current_user_id()
+        .ok()
+        .flatten()
+        .filter(|user| !user.is_empty())
+        .unwrap_or_else(|| "system".to_string())
+}
+
+/// The call's deadline as the session's timeout (the engine's own when the call has none).
+fn deadline_on(session: &mut Session, call: &Call<'_>) {
+    if let Some(deadline) = call.deadline {
+        session.set_timeout(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1)),
+        );
+    }
+}
+
+/// Sends `request` and waits for its response, giving each chunk to `on_chunk` (false stops the request); a cancel of
+/// the call stops it too: a watcher looks at the token every [`CANCEL_POLL`] and is woken the moment the call ends.
+fn run(
+    session: &Session,
+    stopping: &AtomicBool,
+    request: Request,
+    call: &Call<'_>,
+    on_chunk: &mut dyn FnMut(Chunk) -> bool,
+) -> Result<Response, LocalError> {
+    // a chat script honours its callback's false and answers with its usage and its kept cache: asked, not interrupted
+    let ask = matches!(request, Request::Generate { .. });
+    let result = std::thread::scope(|scope| {
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        if let Some(cancel) = call.cancel {
+            scope.spawn(move || loop {
+                match ended.recv_timeout(CANCEL_POLL) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if cancel.is_canceled() {
+                            session.stop();
+                            return;
+                        }
+                    }
+                    // the call ended (its sender dropped)
+                    _ => return,
+                }
+            });
+        }
+        let mut result = None;
+        for event in session.send(request) {
+            match event {
+                Event::Chunk(chunk) => {
+                    if !on_chunk(chunk) {
+                        if ask {
+                            session.ask_stop();
+                        } else {
+                            session.stop();
+                        }
+                    }
+                }
+                Event::Done(done) => {
+                    result = Some(done);
+                    break;
+                }
+            }
+        }
+        drop(done);
+        result
+    });
+    let stopping = stopping.load(Ordering::SeqCst);
+    match result {
+        Some(Ok(response)) => Ok(response),
+        Some(Err(error)) => Err(local_error(&error, call, stopping)),
+        None => Err(LocalError::Failed(format!(
+            "model {}: the session ended with no response",
+            session.model()
+        ))),
+    }
+}
+
+/// A session's error as the facade's: this engine stopping (a restart or shutdown) and a configuration error (the
+/// engine off, its helper not found or refused, a device named that does not open) are not built in, which a caller
+/// does not try again; the helper ending, killed as hung or not started in time is a failure, which a caller may try
+/// again (the helper is started again for its next open); an interrupt is the call's timeout or cancel, and so is a
+/// wait for a thread past the call's deadline; the rest are the engine's failures.
+fn local_error(error: &SessionError, call: &Call<'_>, stopping: bool) -> LocalError {
+    if call.cancel.is_some_and(CancelToken::is_canceled) {
+        return LocalError::Canceled(format!("the built-in engine's call was canceled: {error}"));
+    }
+    if stopping {
+        return LocalError::NotBuiltIn(format!(
+            "the built-in engine stopped (a restart or a shutdown) during the call: {error}"
+        ));
+    }
+    match &error.kind {
+        ErrorKind::Config(_) => LocalError::NotBuiltIn(format!("the built-in engine is not available: {error}")),
+        ErrorKind::Closed(_) => LocalError::Failed(format!(
+            "the built-in engine's helper ended, or is starting again; try again: {error}"
+        )),
+        ErrorKind::Interrupted(_) => LocalError::Timeout(error.to_string()),
+        _ if call.deadline.is_some_and(|deadline| Instant::now() >= deadline) => {
+            LocalError::Timeout(format!("the built-in engine's call ran out of time: {error}"))
+        }
+        _ => LocalError::Failed(error.to_string()),
+    }
+}
+
+fn unexpected(model: &ModelConf, response: &Response) -> LocalError {
+    LocalError::Failed(format!("model {} answered {response:?}", model.id))
+}
+
+fn local_transcript(transcript: ml::Transcript) -> Transcript {
+    let mut segments: Vec<Segment> = transcript
+        .segments
+        .into_iter()
+        .map(|segment| Segment {
+            start: segment.start as f32,
+            end: segment.end as f32,
+            text: segment.text,
+            words: segment
+                .words
+                .into_iter()
+                .map(|word| Timing {
+                    start: word.start as f32,
+                    end: word.end as f32,
+                    text: word.text,
+                })
+                .collect(),
+        })
+        .collect();
+    if segments.is_empty() {
+        if let Some(text) = transcript.text.filter(|text| !text.trim().is_empty()) {
+            segments.push(Segment {
+                start: 0.0,
+                end: 0.0,
+                text,
+                words: Vec::new(),
+            });
+        }
+    }
+    Transcript {
+        language: transcript.language,
+        segments,
+    }
+}
+
+/// A frame's timings as the script gave them: `[{start, end, text}]` (or `word`, `phoneme`, `viseme` for the text).
+fn timings_of(timings: &Json) -> Vec<Timing> {
+    let number = |item: &Json, key: &str| item.get(key).and_then(Json::as_f64).unwrap_or(0.0) as f32;
+    timings
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let text = ["text", "word", "phoneme", "viseme"]
+                        .iter()
+                        .find_map(|key| item.get(*key).and_then(Json::as_str))?;
+                    Some(Timing {
+                        start: number(item, "start"),
+                        end: number(item, "end"),
+                        text: text.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A voice a script gave: its id as a string, or `{id, name, language}`.
+fn voice_of(voice: &Json) -> Option<Voice> {
+    match voice {
+        Json::String(id) => Some(Voice {
+            id: id.clone(),
+            name: id.clone(),
+            language: None,
+        }),
+        Json::Object(fields) => {
+            let text = |key: &str| fields.get(key).and_then(Json::as_str).map(str::to_string);
+            let id = text("id").or_else(|| text("name"))?;
+            Some(Voice {
+                name: text("name").unwrap_or_else(|| id.clone()),
+                language: text("language"),
+                id,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// How an automatic fetch stands.
+fn describe(progress: Option<&Progress>, entry: &CatalogEntry) -> String {
+    match progress {
+        Some(progress) if progress.total > 0 => format!(
+            "it is being downloaded: {}% ({} of {})",
+            progress.done.saturating_mul(100) / progress.total,
+            mib(progress.done),
+            mib(progress.total)
+        ),
+        _ => format!("it is being downloaded ({})", mib(entry.download_bytes())),
+    }
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "real_chat_tests.rs"]
+mod real_chat;
+
+#[cfg(test)]
+#[path = "real_gateway_tests.rs"]
+mod real_gateway;

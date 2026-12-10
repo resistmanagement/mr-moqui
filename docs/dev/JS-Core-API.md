@@ -187,8 +187,9 @@ the user services call.
 | `totpCodeStep(secret, code, afterStep)` | The step (period number) the code is the authenticator code of the secret for now, one period either side, when it is after `afterStep` (the last step a code of the factor was taken for; null for none); else null. A factor keeps the step it took (`UserAuthcFactor.lastTotpStep`), so a code works once |
 | `totpUri(label, issuer, secret)` | The `otpauth://totp/` URI an authenticator app scans; null when the secret or label is not valid |
 | `getPeriodRange(period, poffset, pdate)` | `[from, thru]` of a period (`day`, `week`, `month`, `quarter`, `year`, `7d`, `30d`, ...) offset by `poffset` from `pdate` or today |
-| `getPeriodRange(baseName, inputs)` | The range of `{baseName}_period`, `_poffset` and `_pdate` of the inputs map, else its `{baseName}_from` and `_thru` |
-| `getPeriodDescription(period, poffset, pdate)` | Such as `This Month (2026-11-01 to 2026-11-30)`, the end date inclusive |
+| `getPeriodRange(baseName, inputs)` | The range of `{baseName}_period`, `_poffset` and `_pdate` of the inputs map, else its `{baseName}_from` and `_thru`: `[from, thru)` as Timestamps either way, a missing end null. A `_thru` day (`yyyy-MM-dd`) takes in that day (the range ends at the start of the next); a `_thru` with a time of day ends there; a text that does not read is null |
+| `getPeriodLabel(period, poffset)` | The range a period choice gives, in words: `Last 90 Days` for `30d` at -3, `This Month`, `2 Quarters Ago`, `±30 Days`; localized |
+| `getPeriodDescription(period, poffset, pdate)` | The label, the date it counts from and the dates it covers: `Last 90 Days from 2026-10-17 (2026-07-19 to 2026-10-17)`, the end date inclusive |
 
 ## `ec.message`
 
@@ -314,7 +315,7 @@ and `size` and `lastModified`, read when asked for) with Java's `ResourceReferen
 | `getDirectoryEntries()`, `directoryEntries` | The references of a directory's entries |
 | `getChild(name)` | The reference of a name under the matching directory |
 | `getChildren()` | The files of the matching directory; null when there is none |
-| `findMatchingDirectory()` | The directory named as this file without its extensions, or this directory |
+| `findMatchingDirectory()` | The directory named as this file without its extensions (only the file name's), or this directory; for a reference with `matchingDirectoryLocation` set (a wiki folder page's `README.md`), that directory |
 | `findChildFile(relativePath)`, `findChildDirectory(relativePath)` | A file or directory under this one, by path, else searched for by name; a reference that does not exist when nothing is found |
 | `getActualChildPath()` | The path of a file `findChildFile` found, under the directory it was found in |
 | `walkChildTree(flatList, treeList)` | Adds `{path, name, location}` of every file under this one to the flat list, and as a tree with `childResourceList` to the other; either may be null |
@@ -540,13 +541,17 @@ A find builder. Each chain method changes the builder and returns it. A run (`on
 the find as it was, so it can run again. Every condition is ANDed with the others as written, so a field equal to two
 values finds nothing; only `condition(field, value)` called again for a field replaces its earlier value (or a map's),
 as Java's does. A security condition is best a condition object or `condition(field, operator, value)`, which no later
-call replaces.
+call replaces. `one()` with the whole primary key applies the equalities set on their own beside the key
+(`condition(field, value)`, an `entity-find-one`'s `field-map`): a scope check written so (an owner, a parent) refuses
+the row. The entries of a map (`condition({...})`, the context of an `entity-find-one` with no field-map) on fields other
+than the key are left out, as Java's simple map: code passes a key map with more in it. Write a scope check beside a
+full key as `condition(field, value)`, never in the key's map.
 
 | Member | |
 |---|---|
 | `condition(field, value)` | The field equals the value; a null value is `IS NULL`. Replaces an earlier `condition(field, value)` or map entry for the field |
 | `condition(field, operator, value)` | A comparison; the operators are [below](#conditions). An unknown one is an error |
-| `condition(map)` | Each entry as an equals condition |
+| `condition(map)` | Each entry as an equals condition (a later `condition(field, value)` replaces it); beside the whole primary key, `one()` leaves out the entries on other fields |
 | `condition(condition)` | A condition of the factory; null is skipped |
 | `conditionToField(field, operator, toField)` | One field against another |
 | `conditionDate(fromField, thruField, moment)` | Rows in effect at the moment (now when empty): from is null or not after it, thru is null or after it |
@@ -1043,7 +1048,8 @@ Screen renders from a script: a report as text or bytes, an email body, a test o
 
 | Member | |
 |---|---|
-| `render(options)` | Renders `{screenPath, renderMode, rootScreen, baseLinkUrl, lastStandalone, parameters}` in this execution context: `{status, contentType, text, bytes}` |
+| `render(options)` | Renders `{screenPath, renderMode, rootScreen, baseLinkUrl, lastStandalone, parameters, fenced, screensOnly}` in this execution context: `{status, contentType, text, bytes}`. `fenced`: under the read fence with every writing transition held, as an agent's render (nothing it runs writes or reaches outside); `screensOnly`: a path whose target is a transition answers 404 and runs nothing |
+| `pathTarget(rootScreen, path)` | What a path of screen names reaches under the root screen (the webroot's when empty): `"screen"`, `"transition"`, `"file"`, or null when it does not resolve; reads definitions only |
 | `makeRender()` | A builder over `render` (below) |
 | `makeTest()` | Java's `ScreenTest` (below) |
 | `isRenderModeValid(mode)` | Whether the render mode is configured |

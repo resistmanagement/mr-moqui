@@ -68,11 +68,25 @@ Run
   With the embedded Postgres, the first start unpacks it from the binary into install/postgres/.
 
 Contents
-  moqui, MoquiConf.xml, README.txt, LICENSE.md, and from the runtime:$list
+  moqui, $(if [ -n "${ARCHIVE_ML_HELPER:-}" ]; then printf '%s, ' "$(basename "$ARCHIVE_ML_HELPER")"; fi)MoquiConf.xml, README.txt, LICENSE.md, and from the runtime:$list
   Left out: log, tmp, save, install, db/install, .git, component target/ directories,${ARCHIVE_LEFT_OUT}
-  OpenSearch logs and pid files, and the GPL helper (mr-gpl-helper, installed on its own:
-  docs/Run-Deploy.md, Optional services).
+  OpenSearch logs and pid files$(if [ -n "${ARCHIVE_GPL_HELPER:-}" ]; then
+            printf ', and a copy of the GPL helper put in the runtime.\n'
+            printf '  mr-gpl-helper (GPL-3.0, a separate program moqui starts for mesh radios and media processing)\n'
+            printf '  is beside moqui, with its source offer in mr-gpl-helper-SOURCE-OFFER.txt.'
+        else
+            printf ', and the GPL helper (mr-gpl-helper, installed on its own:\n'
+            printf '  docs/Run-Deploy.md, Optional services).'
+        fi)
 EOF
+        if [ -n "${ARCHIVE_ML_HELPER:-}" ]; then
+            cat <<EOF
+
+  $(basename "$ARCHIVE_ML_HELPER") is the built-in engine's program (local models), which moqui starts
+  beside it. The GPU builds, moqui-ml-helper-cuda and moqui-ml-helper-vulkan, are installed beside it
+  separately (docs/ai/Built-In-Models.md, The helper process).
+EOF
+        fi
         if [ -n "$secrets" ]; then
             cat <<EOF
 
@@ -81,6 +95,11 @@ EOF
 EOF
         fi
     } >"$file"
+}
+
+# Whether the archive takes a database: the embedded Postgres cluster in the runtime, made (its data has PG_VERSION).
+archive_has_database() {
+    [ -f "$CLUSTER_DIR/data/PG_VERSION" ]
 }
 
 # The exclude patterns of crates/moqui-embedded/archive-excludes.txt, which the runtime built into the binary leaves out
@@ -119,9 +138,10 @@ sha256_line() {
 
 # ./moq archive --binary [file]: the binary alone, gzipped, with the runtime built in (--embed production unless another
 # level is asked for), and beside it the checksums of its parts and of the .gz (moqui embedded checksum), which the
-# binary checks at startup when the file is put where it looks. $1 the file name, $2 force.
+# binary checks at startup when the file is put where it looks; for a package with ml, the built-in engine's CPU helper
+# gzipped beside it as <name>-ml-helper.gz (plans/ML-Helper.md H-5). $1 the file name, $2 force.
 archive_binary() {
-    local file=$1 force=$2 out sums bin default
+    local file=$1 force=$2 out sums bin default helper='' helper_out=''
     need_tool gzip
     [ -n "$OPT_EMBED" ] || OPT_EMBED=production
     default=moqui-$(date +%Y%m%d).gz
@@ -133,18 +153,25 @@ archive_binary() {
         case $file in *.gz) out=$(abs_path "$file") ;; *) out=$(abs_path "$file.gz") ;; esac
     fi
     sums=${out%.gz}.sha256
+    ! package_has_ml "${OPT_PACKAGE:-release}" || helper_out=${out%.gz}-ml-helper.gz
     [ -d "$(dirname "$out")" ] || die "no directory $(rel "$(dirname "$out")") for $(basename "$out")"
-    if { [ -e "$out" ] || [ -e "$sums" ]; } && [ -z "$force" ]; then
-        die "$(rel "$out") or $(rel "$sums") is there already; -f replaces them"
+    if { [ -e "$out" ] || [ -e "$sums" ] || { [ -n "$helper_out" ] && [ -e "$helper_out" ]; }; } && [ -z "$force" ]; then
+        die "$(rel "$out"), $(rel "$sums")${helper_out:+ or $(rel "$helper_out")} is there already; -f replaces them"
     fi
     # the module is built in with the webroot, even with --nobuild
     ensure_js
     ensure_vault_wasm
     js_report_fonts || return 1
-    bin=$(moqui_binary "${OPT_PACKAGE:-release}") || exit 1
+    # moqui built with its CPU ML helper beside it (ML_HELPER_NEEDED), or under --nobuild the newer binary: the helper is
+    # the one in its directory
+    bin=$(ML_HELPER_NEEDED=1 moqui_binary "${OPT_PACKAGE:-release}") || exit 1
+    if [ -n "$helper_out" ]; then
+        helper=$(ml_helper_beside "$bin") || exit 1
+    fi
     if dry_run; then
         show_cmd gzip -9 -c "$bin" ">" "$out"
         show_cmd "$bin" embedded checksum ">" "$sums"
+        [ -z "$helper" ] || show_cmd gzip -9 -c "$helper" ">" "$helper_out"
         return 0
     fi
     info "Writing $(rel "$out")"
@@ -168,10 +195,19 @@ archive_binary() {
     programs=$(embed_features | tr ',' '\n' | sed -n 's/^embed-\(opensearch\|chromium\)$/\1/p' | paste -sd, - | sed 's/,/ and /')
     info "Created $(rel "$out") ($(tidy_human_kb "$(du -sk "$out" | awk '{print $1}')")): the $(package_name "${OPT_PACKAGE:-release}") binary with the $OPT_EMBED runtime${programs:+ and $programs} built in, and $(rel "$sums")"
     info "To deploy: gunzip it into an empty directory and run ./moqui there; put $(basename "$sums") there as embedded.sha256 to check the binary at startup"
+    if [ -n "$helper" ]; then
+        if ! gzip -9 -c "$helper" >"$helper_out.part"; then
+            rm -f -- "$helper_out.part"
+            die "could not write $(rel "$helper_out")"
+        fi
+        mv -- "$helper_out.part" "$helper_out" || die "could not move $(rel "$helper_out.part") to $(rel "$helper_out")"
+        info "Created $(rel "$helper_out") ($(tidy_human_kb "$(du -sk "$helper_out" | awk '{print $1}')")): the built-in engine's CPU helper; gunzip it beside moqui as moqui-ml-helper (mode 755) for local models"
+    fi
 }
 
 task_archive() {
     local file='' conf=$PRODUCTION_CONF force='' with_save='' no_data='' named='' tgz='' with_tests='' with_dev=''
+    local with_gpl_helper=''
     local binary='' conf_given='' took
     OPT_PACKAGE=
     OPT_NOBUILD=
@@ -206,6 +242,7 @@ task_archive() {
             --with-save) with_save=1 ;;
             --with-tests) with_tests=1 ;;
             --with-dev) with_dev=1 ;;
+            --with-gpl-helper) with_gpl_helper=1 ;;
             --no-data) no_data=1 ;;
             -f | --force) force=1 ;;
             -*) die "unknown option $1" ;;
@@ -217,9 +254,14 @@ task_archive() {
         esac
         shift
     done
+    # the GPL helper beside moqui, only when asked (plans/Media.md open point 1: the codec-patent read comes first)
+    ARCHIVE_GPL_HELPER=
+    if gpl_helper_packaged "$with_gpl_helper"; then
+        ARCHIVE_GPL_HELPER=1
+    fi
     if [ -n "$binary" ]; then
-        [ -z "$tgz$with_save$no_data$conf_given" ] ||
-            die "--binary writes the binary alone; --tgz, --with-save, --no-data and --conf are for a runtime archive"
+        [ -z "$tgz$with_save$no_data$conf_given$ARCHIVE_GPL_HELPER" ] ||
+            die "--binary writes the binary alone; --tgz, --with-save, --no-data, --conf and --with-gpl-helper are for a runtime archive"
         if [ -n "$with_tests$with_dev" ]; then
             [ -z "$OPT_EMBED" ] || [ "$OPT_EMBED" = all ] || die "--with-tests and --with-dev build in --embed all"
             OPT_EMBED=all
@@ -274,7 +316,10 @@ task_archive() {
     ensure_vault_wasm
     js_report_fonts || return 1
     local bin
-    bin=$(moqui_binary "${OPT_PACKAGE:-release}") || exit 1
+    bin=$(ML_HELPER_NEEDED=1 moqui_binary "${OPT_PACKAGE:-release}") || exit 1
+    # the built-in engine's program, for a package with ml (plans/ML-Helper.md H-5): the one beside that moqui, which
+    # moqui_binary built with it (under --nobuild, the debug binary's when that is the newer)
+    ARCHIVE_ML_HELPER=$(ml_helper_beside "$bin") || exit 1
 
     # The archive's own files take the place of runtime entries with their names.
     local entry base
@@ -284,7 +329,7 @@ task_archive() {
         [ -e "$entry" ] || [ -h "$entry" ] || continue
         base=${entry##*/}
         case $base in
-            log | tmp | install | .git | moqui | MoquiConf.xml | README.txt | LICENSE.md) continue ;;
+            log | tmp | install | .git | moqui | moqui-ml-helper | MoquiConf.xml | README.txt | LICENSE.md) continue ;;
             save) [ -n "$with_save" ] || continue ;;
             db | txlog | .env | cert) [ -z "$no_data" ] || continue ;;
         esac
@@ -316,6 +361,17 @@ task_archive() {
         ARCHIVE_LEFT_OUT="$ARCHIVE_LEFT_OUT the test set ($TEST_SET) and each component's test/, plan/ and plans/
   (--with-tests keeps them),"
     fi
+    # The seal goes with the database whose keys it keeps (plans/archive/Sealed-Secrets.md §3.3): an archive with no
+    # database in it (an external one, none made yet, or --no-data) carries no seal of this runtime's, whatever its
+    # method, and its first start makes its own (moqui operator init, or moqui at a terminal).
+    local seal_left=''
+    if [ -z "$no_data" ] && ! archive_has_database; then
+        excludes+=("$name/db/seal.json" "$name/db/seal.json.*" "$name/db/sealed-by-operator" "$name/db/operator.sock")
+        ARCHIVE_LEFT_OUT="$ARCHIVE_LEFT_OUT the seal (db/seal.json: no database goes in with it),"
+        if [ -e "$RUNTIME_DIR/db/seal.json" ]; then
+            seal_left=1
+        fi
+    fi
 
     # Beside the archive, so the binary is linked or copied onto the disk the archive goes to.
     local stage
@@ -327,6 +383,9 @@ task_archive() {
     ) || exit $?
     dry_run && return 0
     info "Created $(rel "$out") ($(tidy_human_kb "$(du -sk "$out" | awk '{print $1}')")), which expands to $name/"
+    if [ -n "$seal_left" ]; then
+        info "Left out db/seal.json: the archive holds no database ($(rel "$CLUSTER_DIR") has none), so its first start makes its own seal"
+    fi
     if [ -z "$no_data" ] && { [ -e "$RUNTIME_DIR/.env" ] || [ -d "$RUNTIME_DIR/cert" ]; }; then
         warn "the archive holds .env and cert/, the secrets of this instance; keep it private"
     fi
@@ -343,11 +402,28 @@ archive_write() {
     excludes=("${@:count+1}")
     local dir=$stage/top/$name
     mkdir -p "$dir" "$stage/rt" || die "could not stage $name"
-    # the moqui binary alone: nothing else of its target/ directory goes in, the GPL helper ./moq build puts beside it
-    # among them (never packaged; archive-excludes.txt keeps a copy put in the runtime out too)
+    # the moqui binary and, with ml, the CPU ML helper: nothing else of its target/ directory goes in, the GPU ML helpers
+    # and the GPL helper ./moq build puts beside it among them unless --with-gpl-helper (archive-excludes.txt keeps a
+    # copy of the GPL helper put in the runtime out either way)
     ln "$bin" "$dir/moqui" 2>/dev/null || run_cmd cp -p "$bin" "$dir/moqui" || die "could not stage $name/moqui"
     cp "$conf" "$dir/MoquiConf.xml" && ln -s "$RUNTIME_DIR" "$stage/rt/$name" || die "could not stage $name"
     top=("$name/moqui" "$name/MoquiConf.xml" "$name/README.txt")
+    if [ -n "${ARCHIVE_ML_HELPER:-}" ]; then
+        local ml_name
+        ml_name=$(basename "$ARCHIVE_ML_HELPER")
+        ln "$ARCHIVE_ML_HELPER" "$dir/$ml_name" 2>/dev/null || run_cmd cp -p "$ARCHIVE_ML_HELPER" "$dir/$ml_name" ||
+            die "could not stage $name/$ml_name"
+        top+=("$name/$ml_name")
+    fi
+    if [ -n "${ARCHIVE_GPL_HELPER:-}" ]; then
+        local helper helper_name
+        helper=$(gpl_helper_for_package "${OPT_PACKAGE:-release}") || exit 1
+        helper_name=$(basename "$helper")
+        ln "$helper" "$dir/$helper_name" 2>/dev/null || run_cmd cp -p "$helper" "$dir/$helper_name" ||
+            die "could not stage $name/$helper_name"
+        gpl_helper_source_offer "$dir/mr-gpl-helper-SOURCE-OFFER.txt" "$helper" || die "could not write the GPL helper's source offer"
+        top+=("$name/$helper_name" "$name/mr-gpl-helper-SOURCE-OFFER.txt")
+    fi
     if [ -f "$ROOT/LICENSE.md" ]; then
         cp "$ROOT/LICENSE.md" "$dir/LICENSE.md" || die "could not stage $name"
         top+=("$name/LICENSE.md")
@@ -408,12 +484,19 @@ Writes a zip, or with --tgz a gzipped tar, that expands to one directory named f
 without .zip or .tgz. That directory is a runtime directory with the binary in it:
   moqui           the binary of the package asked for (the Maximal package unless --lite, --debug
                   or --enterprise)
+  moqui-ml-helper the built-in engine's program (local models), built beside moqui by ./moq build,
+                  in every package but Lite: the one in the binary's directory (with --nobuild, the
+                  debug one when the debug binary is taken), refused when it is not there; the GPU
+                  helpers (./moq build --ml-helper) are not put in
   MoquiConf.xml   the instance conf, merged over the framework defaults: a copy of
                   conf/MoquiProductionConf.xml, or the --conf file
   README.txt      how to run it, the package, and what went in
   LICENSE.md
   and all of runtime/ (.env, components, conf, db, ...) except log/, tmp/, save/ and
-  install/, with Chromium, OpenSearch and the embedded database when they are there
+  install/, with Chromium, OpenSearch and the embedded database when they are there. The
+  seal (db/seal.json) goes in only with the embedded database: with none in the runtime (an
+  external database, or none made yet) it is left out, and the archive's first start makes
+  its own (moqui operator init, or moqui at a terminal)
 Started in that directory (cd <dir> && ./moqui), the binary uses it as the runtime, since it
 has components/base/, and merges the MoquiConf.xml there; the runtime is found from the working
 directory, never from the binary. On its first start it unpacks the embedded Postgres into
@@ -423,7 +506,9 @@ The file goes in the current directory unless named elsewhere, with .zip (or .tg
 the name lacks it; a name ending in .tgz or .tar.gz means --tgz. A directory gets the default
 name inside it. The archive also leaves out .git, the target/ of component crates, OpenSearch
 logs, pid files, and the GPL helper (mr-gpl-helper, which ./moq build puts beside moqui; it is
-installed on its own). A production archive carries no tests, plans or dev tools: it leaves out each
+installed on its own) unless --with-gpl-helper (or MOQ_PACKAGE_GPL_HELPER=1) puts it beside moqui
+with mr-gpl-helper-SOURCE-OFFER.txt: off by default until the codec-patent question of
+plans/Media.md (open point 1) is settled. A production archive carries no tests, plans or dev tools: it leaves out each
 component's test/ (its regression and acceptance suites, agent replays and load scripts), plan/ and
 plans/, and the test set, components/test, unless --with-tests, and the dev set, components/dev,
 unless --with-dev. The database is copied as files, so the embedded Postgres must be stopped;
@@ -436,16 +521,18 @@ or tar and gzip.
 With --binary it writes the binary alone instead, gzipped (moqui-YYYYMMDD.gz), built with the same
 file set inside it (--embed production, or --embed all with --with-tests or --with-dev), and beside
 it moqui-YYYYMMDD.sha256: the checksums of the parts built in (moqui embedded checksum) and of the
-.gz. Unpacked into an empty directory, ./moqui runs from the runtime built in, unpacking Postgres
-(and OpenSearch and Chromium with --embed-opensearch and --embed-chromium) into install/ when first
-needed; the .sha256 put there as embedded.sha256 makes it check itself at startup and refuse to
+.gz; for a package with the built-in engine, its CPU helper too, gzipped as
+moqui-YYYYMMDD-ml-helper.gz, to unpack beside it as moqui-ml-helper. Unpacked into an empty
+directory, ./moqui runs from the runtime built in, unpacking Postgres (and OpenSearch and Chromium
+with --embed-opensearch and --embed-chromium) into install/ when first needed; the .sha256 put there as embedded.sha256 makes it check itself at startup and refuse to
 start when a part differs (docs/Run-Deploy.md, Deploy a single binary).
   ./moq archive --binary --embed-opensearch --embed-chromium dist/
 
 Options:
 $PACKAGE_OPTIONS_HELP
 $EMBED_OPTIONS_HELP
-      --binary         The binary alone, gzipped, with the runtime built in, and its checksums
+      --binary         The binary alone, gzipped, with the runtime built in, and its checksums (and
+                       the CPU ML helper, gzipped, for a package with ml)
       --nobuild        Skip the build that runs first. A binary that is not there is still built
   -c, --conf FILE      The conf put in the archive as MoquiConf.xml (default
                        conf/MoquiProductionConf.xml); relative to the runtime directory, or a path
@@ -456,6 +543,8 @@ $EMBED_OPTIONS_HELP
       --with-dev       Keep the dev set (the dev tools still load only on a dev instance)
       --no-data        Leave out the instance data and secrets: runtime/db, the OpenSearch data,
                        runtime/txlog, runtime/.env and runtime/cert
+      --with-gpl-helper  Put the GPL helper (target/<package>/mr-gpl-helper, ./moq build --gpl-helper)
+                       beside moqui, with its source offer; also MOQ_PACKAGE_GPL_HELPER=1
   -f, --force          Replace the file when it is there
 EOF
 }

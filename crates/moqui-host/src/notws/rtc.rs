@@ -940,6 +940,9 @@ fn deliver_signal(message: &TopicMessage) {
                         user_id: Some(text("userId")).filter(|id| !id.is_empty()),
                         provider_label: text("provider"),
                         local: body.get("local").and_then(Json::as_bool).unwrap_or(false),
+                        assist: body.get("assist").and_then(Json::as_bool).unwrap_or(false),
+                        keep: body.get("keep").and_then(Json::as_bool).unwrap_or(false),
+                        transcript: body.get("transcript").filter(|transcript| transcript.is_object()).cloned(),
                     };
                     crate::rtc::captions::start(&factory, &room, options);
                     return;
@@ -962,6 +965,7 @@ fn deliver_signal(message: &TopicMessage) {
                         session: body.get("session").and_then(Json::as_object).cloned().unwrap_or_default(),
                         events: list("events"),
                         room_events: list("roomEvents"),
+                        user: Some(text("userId")).filter(|id| !id.is_empty()),
                     };
                     if !options.leg.is_empty() {
                         crate::rtc::agent::start(&factory, &room, options);

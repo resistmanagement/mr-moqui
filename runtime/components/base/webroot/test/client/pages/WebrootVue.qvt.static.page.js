@@ -203,6 +203,31 @@ test("the screen is fetched from actions, and renders with the package and the f
     assert.match(text, /textContent='Item ID'/);
 });
 
+// plans/MR-Upgrade-Framework.md, Always-actions errors: a package the screen's guard refused shows its errors in place,
+// not a spinner that never ends
+test("a refused package shows its errors in place of the screen", async () => {
+    await setup();
+    const realRequest = moqui.request;
+    const realHandle = moqui.handleLoadError;
+    const handled = [];
+    moqui.request = () => Promise.reject({ status: 400, json: { errorCode: 400, errors: "RECORD_UNAVAILABLE: the record is not available" } });
+    moqui.handleLoadError = (err) => handled.push(err.status);
+    try {
+        const { app, container } = await mountStatic("");
+        try {
+            const text = html(container);
+            assert.match(text, /role='alert'/);
+            assert.ok(text.includes("RECORD_UNAVAILABLE: the record is not available"), text);
+            assert.ok(!text.includes("spinner"), text);
+            assert.deepEqual(handled, [400]);
+        } finally { app.unmount(); }
+    } finally {
+        moqui.request = realRequest;
+        moqui.handleLoadError = realHandle;
+    }
+    assert.equal(qvt.packageFailure({ status: 503, statusText: "Unavailable" }), "Error 503: Unavailable");
+});
+
 test("paging and sorting a static form-list change the request and fetch again", async () => {
     await setup();
     answers["/Items/actions/ItemList"] = Object.assign({}, formPkg, { itemListCount: 45, itemListPageIndex: 1, itemListPageSize: 20, itemListPageMaxIndex: 2, itemListPageRangeLow: 21, itemListPageRangeHigh: 40 });
@@ -301,7 +326,7 @@ test("the column picker lays out the user's columns from the package, and its di
     // a row is a td for each column: the name's text-line comes before the id's display in the first, and the save button is not shown
     const text = html(container);
     const row = text.slice(text.indexOf("<m-form name='ItemList_0'"));
-    const firstTd = row.slice(row.indexOf("<div class='td'>"), row.indexOf("</div></div>"));
+    const firstTd = row.slice(row.indexOf("<div role='gridcell' class='td'>"), row.indexOf("</div></div>"));
     assert.ok(firstTd.indexOf("<m-text-line") >= 0 && firstTd.indexOf("<m-text-line") < firstTd.indexOf("<m-display"), firstTd);
     assert.ok(!/ItemList_go/.test(row.slice(0, row.indexOf("<m-form name='ItemList_1'"))), "the go field is not in a shown column");
     // the row form starts from the row's values, with the form name
@@ -313,7 +338,7 @@ test("the show-total row of the form request is drawn after the rows, in bold", 
     assert.ok(formPkg.itemListTotal, "the form request answers the total row");
     const { container } = await mountStatic("");
     const text = html(container);
-    assert.match(text, /<div class='tr text-weight-bold'><m-form name='ItemList_2' fields='[^']*"price_display":"15.50"/);
+    assert.match(text, /<div role='row' class='tr text-weight-bold m-total-row'><m-form name='ItemList_2' fields='[^']*"price_display":"15.50"/);
     // the data rows stay two: the total is not a row of the list
     assert.equal(formPkg.itemList.length, 2);
 });
@@ -366,7 +391,7 @@ test("Parity: an aggregated list writes the sub-list titles once in the head and
     await setup();
     const { container } = await mountStatic("", "Parity");
     const text = html(container);
-    const table = text.slice(text.indexOf("<div class='table q-table' id='OrderList_table'>"));
+    const table = text.slice(text.indexOf("<div role='grid' class='table q-table' id='OrderList_table'>"));
     assert.equal((table.match(/class='tr sub-header'/g) || []).length, 1, table);
     assert.match(table, /class='tr sub-header'.*Item.*Qty/);
     assert.equal((table.match(/class='tr sub-rows'/g) || []).length, 2);
@@ -381,7 +406,7 @@ test("Parity: the first row is a form of its own over map-first-row, and the las
     await setup();
     const { container } = await mountStatic("", "Parity");
     const text = html(container);
-    const table = text.slice(text.indexOf("<div class='table q-table' id='EditList_table'>"));
+    const table = text.slice(text.indexOf("<div role='grid' class='table q-table' id='EditList_table'>"));
     const firstForm = table.match(/<m-form name='EditList_first' fields='([^']*)'/);
     assert.ok(firstForm, table);
     const fields = JSON.parse(firstForm[1]);
@@ -405,7 +430,7 @@ test("Parity: row selection is a checkbox set over the rows' ids, a checkbox for
     assert.deepEqual(set.checkboxValues, ["E1", "E2"]);
     assert.equal(set.checkboxParameter, "itemId");
     assert.equal(set.checkboxCount, 2);
-    const table = text.slice(text.indexOf("<div class='table q-table' id='PickList_table'>"));
+    const table = text.slice(text.indexOf("<div role='grid' class='table q-table' id='PickList_table'>"));
     assert.equal((table.match(/<q-checkbox dense='' size='sm'/g) || []).length, 2, table);
     // the menu of the head holds the action: its dialog and the form-single that posts the selected rows
     assert.match(table, /<m-container-dialog[^>]*button-text='Archive'/);
@@ -508,6 +533,27 @@ test("a scope looks in the extra map, the map, then the scope around it, and $sc
     assert.equal(inner.b, 21);
     inner.a = 9;
     assert.equal(outer.a, 9);
+});
+
+test("a form in a row dialog uses that row's transition permission", () => {
+    const screen = qvt.makeScope({ organization: "Retail" }, null);
+    const app = renderer.createApp({
+        provide: () => ({ mqScope: screen }),
+        render() {
+            return Vue.h("div", [false, true].map(disable => {
+                const row = qvt.makeScope({ mqDisable_save: disable }, screen);
+                return Vue.h(qvt.components["m-scope"], { value: { label: "Draft" }, parentScope: row }, {
+                    default: scope => Vue.h("span", scope.label + " " + scope.organization + " " + (scope.mqDisable_save === false ? "editable" : "disabled"))
+                });
+            }));
+        }
+    });
+    const container = nodeOps.createElement("root");
+    app.mount(container);
+    try {
+        assert.match(html(container), />Draft Retail editable</);
+        assert.match(html(container), />Draft Retail disabled</);
+    } finally { app.unmount(); }
 });
 
 test("a merged template calls $mq on the Vue app, not the page global", () => {
