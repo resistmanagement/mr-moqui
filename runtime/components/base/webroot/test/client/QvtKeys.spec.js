@@ -158,7 +158,7 @@ feature("a drop-down that takes several shows a check box on each option and Cle
         page.getByRole("option", { name: "Alabama" }).click()
         assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AK", "AL"])
         assert.equal(page.evaluate(() => document.querySelectorAll(".m-select-menu .q-checkbox").length), 3, "each option has a check box")
-        assert.equal(page.evaluate(() => Array.from(document.querySelectorAll(".m-select-val")).map((v) => v.firstChild.textContent).join("|")), "Alaska|Alabama")
+        assert.equal(page.evaluate(() => Array.from(document.querySelectorAll(".m-select-val")).map((v) => Array.from(v.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent).join("").trim()).join("|")), "Alaska|Alabama", "each value is its plain label (its text, beside the x)")
         page.evaluate(() => { document.querySelector(".m-select-val .m-select-val-x").click(); return true })
         assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AL"], "the x takes its value away")
         page.getByRole("button", { name: "Clear selected" }).click()
