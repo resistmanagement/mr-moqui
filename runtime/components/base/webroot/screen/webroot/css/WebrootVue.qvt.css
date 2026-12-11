@@ -1563,6 +1563,12 @@ html.m-call-panel-open #m-canvas > .q-page, html.m-call-panel-open .m-shell-view
 .m-select-opt-check { padding-right: 8px !important; min-width: 0 !important; }
 /* the values chosen in a drop-down that takes several: plain text, each with a small x to take it away */
 .m-select-val { display: inline-flex; align-items: center; gap: 2px; margin: 2px 10px 2px 0; font-size: 14px; line-height: 20px; white-space: nowrap; }
+/* a select of people (avatars): an avatar and the name, the name cut short in a narrow cell */
+.m-select-val.m-select-person { gap: 6px; min-width: 0; max-width: 100%; }
+.m-select-person-avatar { flex: none; font-weight: 600; }
+.m-select-person-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-select-opt-avatar.q-item__section--side { padding-right: 10px; }
+.m-select-opt-avatar .m-avatar { font-weight: 600; }
 .m-select-val-x { font-size: 14px; border-radius: 4px; cursor: pointer; color: rgba(0, 0, 0, 0.5); }
 /* the chosen values past a drop-down's max-shown, counted */
 .m-select-more { font-weight: 600; white-space: nowrap; }

@@ -575,10 +575,11 @@
     // A toast (Quasar Notify). With the theme's toasts.pauseOnHover (qvt.toastTiming) a timed toast keeps its time while the pointer
     // is on it, so a long message can be read: this timer closes it in place of Quasar's, and the toast carries data-m-toast and
     // --m-toast-ms (its time) so the theme can draw the time left, a bar that stops on hover. Returns Quasar's close function.
+    // A component passes itself as from, so its own $q draws the toast (the root's when it has none).
     let toastCount = 0;
     moqui.toastPauseOnHover = false;
-    const notify = (options) => {
-        const vm = rootVm();
+    const notify = (options, from) => {
+        const vm = from && from.$q && from.$q.notify ? from : rootVm();
         if (!(vm && vm.$q)) { console.info(options.message); return undefined; }
         const ms = options.timeout === undefined ? 5000 : Number(options.timeout);
         if (!moqui.toastPauseOnHover || !(ms > 0)) return vm.$q.notify(options);
@@ -2197,7 +2198,7 @@
         // shortcut: the screen's key that opens it (moqui.keymap.screenBindings), shown in the button
         template:
             '<span>' +
-                '<span @click="show()" :data-shortcut="shortcut || undefined" :data-dialog-id="id || undefined"><slot name="button"><q-btn dense unelevated no-caps :icon="buttonIcon" :label="buttonText" :aria-label="!buttonText ? (tooltip || title) : undefined" :aria-keyshortcuts="shortcut ? moqui.keymap.shortcutAria(shortcut) : undefined" :class="moqui.tonalClass(color, buttonClass)">' +
+                '<span @click="show()" :data-shortcut="shortcut || undefined" :data-dialog-id="id || undefined"><slot name="button"><q-btn dense unelevated no-caps :icon="buttonIcon === \'none\' ? undefined : buttonIcon" :label="buttonText" :aria-label="!buttonText ? (tooltip || title) : undefined" :aria-keyshortcuts="shortcut ? moqui.keymap.shortcutAria(shortcut) : undefined" :class="moqui.tonalClass(color, buttonClass)">' +
                     '<span v-if="shortcut" class="m-kbd m-shortcut" aria-hidden="true">{{shortcut}}</span></q-btn></slot>' +
                     '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip></span>' +
                 '<m-dialog ref="dialog" v-model="isShown" :id="id" :title="title" :color="color" :width="width" :instant="reopened"><slot></slot></m-dialog>' +
@@ -4639,13 +4640,16 @@
             chipClasses: Object,
             // with several values, how many show as chips before one +N chip for the rest (a narrow table cell)
             maxShown: Number,
+            // the chosen values are people: each an avatar of the name's initials and the name (assignee cells), the
+            // menu's options too; with max-shown, no remove mark on a value (the menu's check boxes take one off)
+            avatars: Boolean,
             // a server search's extra options of the page's own: a function of the term, answering options (or a promise of them),
             // added after the server's (the mobile app's phone contacts in Chat's new-chat pickers)
             optionsExtra: Function },
         emits: ["update:modelValue"],
         // in a list's filter chip (m-flow-toolbar provides mFlowPop) the options are a list to tick, with a search above them
         inject: { mFlowPop: { default: false } },
-        data() { return { curOptions: this.options, allOptions: this.options, lastSearch: null, loading: false, listSearch: "" }; },
+        data() { return { curOptions: this.options, allOptions: this.options, lastSearch: null, loading: false, listSearch: "", filtering: false }; },
         // Selected text stays visible: hide-selected suppresses the chips as well as a single value. The menu opens under the field
         // (m-select-menu for a theme); with several values each option has a check box and the menu ends with Clear selected.
         template:
@@ -4673,13 +4677,16 @@
                     ' :rules="[val => (required ? hasValue(val) : (allowEmpty||multiple||combo||val===\'\'||(val&&val.length)))||t(\'Please select an option\')]"' +
                     ' stack-label hide-bottom-space no-error-icon :label="label || undefined" :loading="loading" :bg-color="bg" :options="curOptions" v-bind="errorAttrs">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
-                '<template v-if="multiple || chipped" v-slot:selected-item="scope"><span v-if="!maxShown || scope.index < maxShown" class="m-select-val" :class="chipOf(scope.opt)">{{scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt}}' +
-                    '<q-icon v-if="multiple && !disable" name="close" class="m-select-val-x" role="button" :aria-label="t(\'Remove\') + \' \' + (scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt)"' +
+                '<template v-if="multiple || chipped || avatars" v-slot:selected-item="scope"><span v-if="!maxShown || scope.index < maxShown" class="m-select-val" :class="[chipOf(scope.opt), avatars ? \'m-select-person\' : \'\']">' +
+                    '<m-avatar v-if="avatars" :name="optLabel(scope.opt)" size="24px" class="m-select-person-avatar"></m-avatar>' +
+                    '<span v-if="avatars" class="m-select-person-name">{{optLabel(scope.opt)}}</span><template v-else>{{optLabel(scope.opt)}}</template>' +
+                    '<q-icon v-if="multiple && !disable && !(avatars && maxShown)" name="close" class="m-select-val-x" role="button" :aria-label="t(\'Remove\') + \' \' + optLabel(scope.opt)"' +
                         ' @click.stop="scope.removeAtIndex(scope.index)"></q-icon></span>' +
                     '<span v-else-if="scope.index === maxShown" class="m-select-val m-select-more" :title="hiddenLabels">+{{valueCount - maxShown}}</span></template>' +
-                '<template v-if="multiple || chipped" v-slot:option="scope"><q-item v-bind="scope.itemProps" class="m-select-opt">' +
+                '<template v-if="multiple || chipped || avatars" v-slot:option="scope"><q-item v-bind="scope.itemProps" class="m-select-opt">' +
                     '<q-item-section v-if="multiple" side class="m-select-opt-check"><q-checkbox dense size="xs" :model-value="scope.selected" tabindex="-1"></q-checkbox></q-item-section>' +
-                    '<q-item-section><q-item-label><span :class="chipOf(scope.opt)">{{scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt}}</span></q-item-label></q-item-section></q-item></template>' +
+                    '<q-item-section v-if="avatars" side class="m-select-opt-avatar"><m-avatar :name="optLabel(scope.opt)" size="24px"></m-avatar></q-item-section>' +
+                    '<q-item-section><q-item-label><span :class="chipOf(scope.opt)">{{optLabel(scope.opt)}}</span></q-item-label></q-item-section></q-item></template>' +
                 '<template v-if="multiple" v-slot:after-options><div v-if="hasValue(modelValue)" class="m-select-clear" role="button" tabindex="0"' +
                     ' @click.stop="clearChosen" @keydown.enter.prevent.stop="clearChosen"><q-icon name="close" size="16px"></q-icon>{{t(\'Clear selected\')}}</div></template>' +
                 '<template v-slot:no-option><q-item><q-item-section class="text-grey">No results</q-item-section></q-item></template>' +
@@ -4728,6 +4735,7 @@
         } },
         methods: {
             chipOf(opt) { if (!this.chipClasses || !opt) return ""; const key = typeof opt === "object" ? opt.value : opt; return this.chipClasses[String(key)] || ""; },
+            optLabel(opt) { return opt && opt.label !== undefined ? opt.label : opt; },
             t(text) { return moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text; },
             isChosen(value) { return this.chosenValues.indexOf(String(value)) >= 0; },
             // a tick adds or takes away a value; with one value allowed a choice replaces the last, and a second click clears it
@@ -4745,8 +4753,13 @@
                 if (items[Math.min(index, items.length - 1)]) items[Math.min(index, items.length - 1)].focus();
             },
             clearChosen() { this.$emit("update:modelValue", null); this.maybeSubmit(); },
-            // what was typed to find values goes when the menu closes, so the field shows only the values chosen
-            onPopupHide() { const select = this.$refs.qSelect; if (this.multiple && select && select.updateInputValue) select.updateInputValue("", true); },
+            // what was typed to find values goes when the menu closes, so the field shows only the values chosen; not while a search
+            // is answering, when Quasar closes the menu for a moment and opens it again with the answer (the text typed stays)
+            onPopupHide() {
+                const select = this.$refs.qSelect;
+                if (this.filtering) return;
+                if (this.multiple && select && select.updateInputValue) select.updateInputValue("", true);
+            },
             hasValue(value) { return Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined && value !== ""; },
             handleInput(value) {
                 if (this.onSelectGoTo && this.onSelectGoTo.length) {
@@ -4757,11 +4770,13 @@
             maybeSubmit() {
                 if (this.submitOnSelect && this.mForm && this.mForm.submitForm) this.$nextTick(() => this.mForm.submitForm());
             },
-            filterFn(search, filterDone, abortFn) {
+            filterFn(search, filterAnswer, filterAbort) {
+                this.filtering = true;
+                const abortFn = () => { this.filtering = false; filterAbort(); };
                 // what was typed highlights the first match, so ENTER or TAB takes it
-                const doneFn = (update) => filterDone(update, (ref) => {
+                const doneFn = (update) => { this.filtering = false; filterAnswer(update, (ref) => {
                     if (search && search.length && ref.getOptionIndex() === -1 && ref.options && ref.options.length) ref.moveOptionSelection(1, true);
-                });
+                }); };
                 if (this.serverSearch) {
                     if (this.lastSearch === search || (this.serverMinLength && (search ? search.length : 0) < this.serverMinLength)) doneFn();
                     else {
@@ -4809,7 +4824,7 @@
                     this.loading = false;
                     const data = result.json;
                     const list = Array.isArray(data) ? data : data && data.options;
-                    if (!list) return;
+                    if (!list) { if (abortFn) abortFn(); return; }
                     const processed = this.processOptionList(list);
                     const show = (options) => { if (doneFn) doneFn(() => this.setNewOptions(options)); else this.setNewOptions(options); };
                     if (!this.optionsExtra || !reqData.term) { show(processed); return; }
@@ -10057,7 +10072,7 @@
                 const clipboard = root.navigator && root.navigator.clipboard;
                 if (!clipboard) return;
                 clipboard.writeText(this.text || "").then(() => {
-                    notify({ message: moqui.l10n ? moqui.l10n.localize("Copied") : "Copied", type: "positive", timeout: 1200 });
+                    notify({ message: moqui.l10n ? moqui.l10n.localize("Copied") : "Copied", type: "positive", timeout: 1200 }, this);
                 }, (err) => console.warn("m-markdown: the markdown was not copied", err));
             },
             scrollTo(id) {
@@ -10475,9 +10490,12 @@
             const last = words.length > 1 ? letter(words[words.length - 1]) : "";
             return (first + last).toUpperCase();
         },
-        // a brand color for a name, the same each time
+        // a brand color for a name, the same each time; a theme's own colors when it has them (STRT_QUASAR_CONFIG
+        // "avatars": {"colors": ["#ec4899", ...]}, CSS colors), so an avatar drawn here matches the app's own
         color(name) {
-            const colors = ["primary", "secondary", "accent", "positive", "info", "deep-purple", "teal", "indigo", "brown", "blue-grey"];
+            const theme = moqui.config && moqui.config.quasar && moqui.config.quasar.avatars && moqui.config.quasar.avatars.colors;
+            const colors = Array.isArray(theme) && theme.length ? theme
+                : ["primary", "secondary", "accent", "positive", "info", "deep-purple", "teal", "indigo", "brown", "blue-grey"];
             let hash = 0;
             for (const ch of String(name || "")) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
             return colors[hash % colors.length];
@@ -10506,12 +10524,15 @@
             },
             showImage() { return !!this.resolvedImage && this.failedImage !== this.resolvedImage; },
             initials() { return moqui.avatar.initials(this.name); },
-            background() { return this.showImage ? undefined : this.color || moqui.avatar.color(this.name); }
+            background() { return this.showImage ? undefined : this.color || moqui.avatar.color(this.name); },
+            // a CSS color (a theme's avatar colors) is a style; a palette name is q-avatar's color
+            cssBackground() { const bg = this.background; return bg && /^(#|rgb|hsl)/.test(bg) ? bg : ""; }
         },
         watch: { userId(id) { if (id && moqui.chat) moqui.chat.watchUsers([id]); } },
         mounted() { if (this.userId && !this.presence && moqui.chat) moqui.chat.watchUsers([this.userId]); },
         template:
-            '<q-avatar class="m-avatar" :size="size" :color="background" :text-color="showImage ? undefined : textColor" :square="square" :rounded="rounded"' +
+            '<q-avatar class="m-avatar" :size="size" :color="cssBackground ? undefined : background" :style="cssBackground ? {background: cssBackground} : undefined"' +
+                    ' :text-color="showImage ? undefined : textColor" :square="square" :rounded="rounded"' +
                     ' :aria-label="name || undefined">' +
                 '<img v-if="showImage" :src="resolvedImage" :alt="name || \'\'" @error="failedImage = resolvedImage">' +
                 '<span v-else-if="initials" class="m-avatar-initials">{{initials}}</span>' +
@@ -13393,7 +13414,7 @@
                 this.reLoginOtp = null;
                 this.reLoginMfaData = null;
                 const msg = "Background login successful";
-                notify({ timeout: 12000, type: "positive", message: msg });
+                notify({ timeout: 12000, type: "positive", message: msg }, this);
                 this.addNotify(msg, "positive");
                 // the new session may be another user's view of the apps
                 this.loadShellData();
@@ -13900,6 +13921,19 @@
         set(moqui.notifyOptsError, toasts.negative);
         if (toasts.pauseOnHover !== undefined) moqui.toastPauseOnHover = toasts.pauseOnHover === true;
     };
+    // A theme's icons for Quasar's own controls (STRT_QUASAR_CONFIG "iconSet": {group: {name: icon}}, as Quasar's icon set names
+    // them): {"arrow": {"dropdown": "sym_o_expand_more"}, "field": {"clear": "sym_o_close"}} gives every select a chevron and a plain
+    // clear mark. A copy of the set with those names replaced; the rest of the set stays.
+    qvt.themeIconSet = (iconSet, overrides) => {
+        if (!iconSet || !moqui.isPlainObject(overrides)) return iconSet;
+        const merged = Object.assign({}, iconSet);
+        Object.keys(overrides).forEach((group) => {
+            const names = overrides[group];
+            if (moqui.isPlainObject(names) && moqui.isPlainObject(iconSet[group])) merged[group] = Object.assign({}, iconSet[group], names);
+            else if (typeof names === "string" && names) merged[group] = names;
+        });
+        return merged;
+    };
     qvt.menuTiming = (quasar, menus) => {
         const ms = menus && menus.transitionDuration;
         if (ms === undefined || ms === null || ms === "" || isNaN(Number(ms)) || !quasar) return;
@@ -13997,6 +14031,7 @@
         if (root.Quasar.Lang && root.Quasar.Lang[langKey]) quasarOptions.lang = root.Quasar.Lang[langKey];
         // Quasar's own icons (select arrows, pagination, expansion) as Material Symbols, outlined (the sym_o_* names; qapps.xml loads the set)
         if (root.Quasar.IconSet && root.Quasar.IconSet.materialSymbolsOutlined) quasarOptions.iconSet = root.Quasar.IconSet.materialSymbolsOutlined;
+        if (quasarOptions.iconSet && config.quasar && config.quasar.iconSet) quasarOptions.iconSet = qvt.themeIconSet(quasarOptions.iconSet, config.quasar.iconSet);
         qvt.menuTiming(root.Quasar, config.quasar && config.quasar.menus);
         qvt.toastTiming(config.quasar && config.quasar.toasts);
         app.use(root.Quasar, quasarOptions);

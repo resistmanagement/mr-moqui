@@ -3933,8 +3933,8 @@
               ], 40, ["aria-busy", "onScroll"]))
             }
         } },
-        "m-avatar": { hash: "71857812", make: function (Vue) {
-            const { openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, resolveComponent: _resolveComponent, createBlock: _createBlock, normalizeClass: _normalizeClass, createTextVNode: _createTextVNode, withCtx: _withCtx } = Vue
+        "m-avatar": { hash: "5ce9c441", make: function (Vue) {
+            const { openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, resolveComponent: _resolveComponent, createBlock: _createBlock, normalizeClass: _normalizeClass, createTextVNode: _createTextVNode, withCtx: _withCtx, normalizeStyle: _normalizeStyle } = Vue
 
             return function render(_ctx, _cache) {
               const _component_q_icon = _resolveComponent("q-icon")
@@ -3944,7 +3944,8 @@
               return (_openBlock(), _createBlock(_component_q_avatar, {
                 class: "m-avatar",
                 size: _ctx.size,
-                color: _ctx.background,
+                color: _ctx.cssBackground ? undefined : _ctx.background,
+                style: _normalizeStyle(_ctx.cssBackground ? {background: _ctx.cssBackground} : undefined),
                 "text-color": _ctx.showImage ? undefined : _ctx.textColor,
                 square: _ctx.square,
                 rounded: _ctx.rounded,
@@ -3984,7 +3985,7 @@
                     : _createCommentVNode("", true)
                 ]),
                 _: 1
-              }, 8, ["size", "color", "text-color", "square", "rounded", "aria-label"]))
+              }, 8, ["size", "color", "style", "text-color", "square", "rounded", "aria-label"]))
             }
         } },
         "m-box-body": { hash: "4645e5c2", make: function (Vue) {
@@ -6450,7 +6451,7 @@
               }, 8, ["class"]))
             }
         } },
-        "m-container-dialog": { hash: "b6b35192", make: function (Vue) {
+        "m-container-dialog": { hash: "8f87e6b1", make: function (Vue) {
             const { renderSlot: _renderSlot, toDisplayString: _toDisplayString, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, resolveComponent: _resolveComponent, normalizeClass: _normalizeClass, withCtx: _withCtx, createVNode: _createVNode, createTextVNode: _createTextVNode, createBlock: _createBlock, createElementVNode: _createElementVNode } = Vue
 
             return function render(_ctx, _cache) {
@@ -6469,7 +6470,7 @@
                       dense: "",
                       unelevated: "",
                       "no-caps": "",
-                      icon: _ctx.buttonIcon,
+                      icon: _ctx.buttonIcon === 'none' ? undefined : _ctx.buttonIcon,
                       label: _ctx.buttonText,
                       "aria-label": !_ctx.buttonText ? (_ctx.tooltip || _ctx.title) : undefined,
                       "aria-keyshortcuts": _ctx.shortcut ? _ctx.moqui.keymap.shortcutAria(_ctx.shortcut) : undefined,
@@ -7298,7 +7299,7 @@
                     ], 8, ["id"]))
             }
         } },
-        "m-drop-down": { hash: "141f86af", make: function (Vue) {
+        "m-drop-down": { hash: "f4bfd438", make: function (Vue) {
             const { resolveComponent: _resolveComponent, createVNode: _createVNode, vModelText: _vModelText, withModifiers: _withModifiers, withKeys: _withKeys, createElementVNode: _createElementVNode, withDirectives: _withDirectives, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, createBlock: _createBlock, toDisplayString: _toDisplayString, normalizeClass: _normalizeClass, createTextVNode: _createTextVNode, withCtx: _withCtx, mergeProps: _mergeProps, renderSlot: _renderSlot, createSlots: _createSlots } = Vue
 
             return function render(_ctx, _cache) {
@@ -7306,6 +7307,7 @@
               const _component_q_checkbox = _resolveComponent("q-checkbox")
               const _component_q_radio = _resolveComponent("q-radio")
               const _component_q_tooltip = _resolveComponent("q-tooltip")
+              const _component_m_avatar = _resolveComponent("m-avatar")
               const _component_q_item_section = _resolveComponent("q-item-section")
               const _component_q_item_label = _resolveComponent("q-item-label")
               const _component_q_item = _resolveComponent("q-item")
@@ -7453,23 +7455,38 @@
                     ]),
                     _: 2
                   }, [
-                    (_ctx.multiple || _ctx.chipped)
+                    (_ctx.multiple || _ctx.chipped || _ctx.avatars)
                       ? {
                           name: "selected-item",
                           fn: _withCtx((scope) => [
                             (!_ctx.maxShown || scope.index < _ctx.maxShown)
                               ? (_openBlock(), _createElementBlock("span", {
                                   key: 0,
-                                  class: _normalizeClass(["m-select-val", _ctx.chipOf(scope.opt)])
+                                  class: _normalizeClass(["m-select-val", [_ctx.chipOf(scope.opt), _ctx.avatars ? 'm-select-person' : '']])
                                 }, [
-                                  _createTextVNode(_toDisplayString(scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt), 1),
-                                  (_ctx.multiple && !_ctx.disable)
-                                    ? (_openBlock(), _createBlock(_component_q_icon, {
+                                  (_ctx.avatars)
+                                    ? (_openBlock(), _createBlock(_component_m_avatar, {
                                         key: 0,
+                                        name: _ctx.optLabel(scope.opt),
+                                        size: "24px",
+                                        class: "m-select-person-avatar"
+                                      }, null, 8, ["name"]))
+                                    : _createCommentVNode("", true),
+                                  (_ctx.avatars)
+                                    ? (_openBlock(), _createElementBlock("span", {
+                                        key: 1,
+                                        class: "m-select-person-name"
+                                      }, _toDisplayString(_ctx.optLabel(scope.opt)), 1))
+                                    : (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
+                                        _createTextVNode(_toDisplayString(_ctx.optLabel(scope.opt)), 1)
+                                      ], 64)),
+                                  (_ctx.multiple && !_ctx.disable && !(_ctx.avatars && _ctx.maxShown))
+                                    ? (_openBlock(), _createBlock(_component_q_icon, {
+                                        key: 3,
                                         name: "close",
                                         class: "m-select-val-x",
                                         role: "button",
-                                        "aria-label": _ctx.t('Remove') + ' ' + (scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt),
+                                        "aria-label": _ctx.t('Remove') + ' ' + _ctx.optLabel(scope.opt),
                                         onClick: _withModifiers($event => (scope.removeAtIndex(scope.index)), ["stop"])
                                       }, null, 8, ["aria-label", "onClick"]))
                                     : _createCommentVNode("", true)
@@ -7485,7 +7502,7 @@
                           key: "0"
                         }
                       : undefined,
-                    (_ctx.multiple || _ctx.chipped)
+                    (_ctx.multiple || _ctx.chipped || _ctx.avatars)
                       ? {
                           name: "option",
                           fn: _withCtx((scope) => [
@@ -7508,13 +7525,28 @@
                                       _: 2
                                     }, 1024))
                                   : _createCommentVNode("", true),
+                                (_ctx.avatars)
+                                  ? (_openBlock(), _createBlock(_component_q_item_section, {
+                                      key: 1,
+                                      side: "",
+                                      class: "m-select-opt-avatar"
+                                    }, {
+                                      default: _withCtx(() => [
+                                        _createVNode(_component_m_avatar, {
+                                          name: _ctx.optLabel(scope.opt),
+                                          size: "24px"
+                                        }, null, 8, ["name"])
+                                      ]),
+                                      _: 2
+                                    }, 1024))
+                                  : _createCommentVNode("", true),
                                 _createVNode(_component_q_item_section, null, {
                                   default: _withCtx(() => [
                                     _createVNode(_component_q_item_label, null, {
                                       default: _withCtx(() => [
                                         _createElementVNode("span", {
                                           class: _normalizeClass(_ctx.chipOf(scope.opt))
-                                        }, _toDisplayString(scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt), 3)
+                                        }, _toDisplayString(_ctx.optLabel(scope.opt)), 3)
                                       ]),
                                       _: 2
                                     }, 1024)

@@ -892,6 +892,8 @@
             };
             // max-shown: of several chosen values, how many show as chips before a +N chip
             if (at(n, "max-shown") && multiple) attrs[":max-shown"] = String(parseInt(at(n, "max-shown"), 10) || 0);
+            // avatars: the chosen values (and the options) are people, an avatar and the name each
+            if (at(n, "avatars") === "true") attrs.avatars = true;
             // chip-classes: a JSON map of option keys to classes, for the chosen values' chips and the options in the menu
             if (at(n, "chip-classes")) {
                 let chips = null;

@@ -1393,6 +1393,10 @@ along with this software (see the LICENSE.md file). If not, see
         <xs:attribute name="max-shown" type="xs:positiveInteger"><xs:annotation><xs:documentation>With allow-multiple, how many chosen
             values show as chips; the rest are counted in one more chip (+2), as in a narrow table cell. All of them by default.
             </xs:documentation></xs:annotation></xs:attribute>
+        <xs:attribute name="avatars" type="boolean" default="false"><xs:annotation><xs:documentation>In qvt the options are
+            people: each chosen value shows as an avatar of the name's initials and the name, and so does each option in the
+            menu (an assignee picker). With max-shown a value has no remove mark; its check box in the menu takes it off.
+            </xs:documentation></xs:annotation></xs:attribute>
     </xs:complexType></xs:element>
     <xs:element name="file" substitutionGroup="SubFields"><xs:complexType>
         <xs:attribute name="size" type="xs:positiveInteger" default="30"/>
