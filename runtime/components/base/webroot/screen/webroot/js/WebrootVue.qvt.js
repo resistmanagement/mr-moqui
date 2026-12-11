@@ -2656,6 +2656,20 @@
         else formData.append(key, value === null || value === undefined ? "" : value);
     };
 
+    // The page a form's answer goes to: an answer that returns to the page the form is on and names no parameter otherwise
+    // than the page has it keeps the page's own parameters, so a list's search and filters stay after a bulk action or a
+    // row's action (url="." with no parameters). An answer that names another value, or another page, is followed as it is.
+    moqui.keepPageSearch = (url, currentPath, currentSearch) => {
+        if (!url || !currentSearch) return url;
+        const to = moqui.parseHref(String(url));
+        const trim = (path) => String(path || "").replace(/\/+$/, "");
+        if (to.host || to.hash || trim(to.path) !== trim(currentPath)) return url;
+        const here = moqui.parseHref("?" + currentSearch).query;
+        const text = (value) => JSON.stringify([].concat(value).map(String));
+        if (Object.keys(to.query).some((key) => !(key in here) || text(here[key]) !== text(to.query[key]))) return url;
+        return to.path + "?" + currentSearch;
+    };
+
     // whether a transition's answer carries errors or validation errors
     moqui.responseHasErrors = (resp) => {
         if (!resp || !moqui.isPlainObject(resp)) return false;
@@ -2934,7 +2948,8 @@
                     rest = moqui.placeFieldErrors(this, resp);
                     // the screen the answer names: when it is this one again, this form's focus-field takes the cursor (formFocus)
                     if (!wizard && !keep && resp.screenUrl && resp.screenUrl.length > 0 && !moqui.responseHasErrors(resp)) formFocus.submit(this);
-                    if (!wizard && !keep && resp.screenUrl && resp.screenUrl.length > 0) this.$root.setUrl(resp.screenUrl);
+                    if (!wizard && !keep && resp.screenUrl && resp.screenUrl.length > 0)
+                        this.$root.setUrl(moqui.keepPageSearch(resp.screenUrl, this.$root.currentPath, this.$root.currentSearch));
                     else if (!wizard && !keep && resp.redirectUrl && resp.redirectUrl.length > 0) root.location.href = resp.redirectUrl;
                 // an empty answer is a transition's type="none" response; other text that is not JSON is worth a warning
                 } else if (resp) console.warn("m-form non-JSON response");

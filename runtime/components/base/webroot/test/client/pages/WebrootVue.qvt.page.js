@@ -53,6 +53,23 @@ test("confirmed clicks preserve modifiers and cannot act on moved, disabled or s
     }
 });
 
+test("a form's answer that returns to its own page keeps the page's search; another value or page is followed as it is", () => {
+    const keep = moqui.keepPageSearch;
+    const here = "/apps/plete/Clients/Accounts", search = "accountName=Becker&accountName_op=contains&tagId=1040";
+    // a bulk action's url="." answer: the list keeps its search and filters
+    assert.equal(keep(here, here, search), here + "?" + search);
+    assert.equal(keep(here + "/", here, search), here + "/?" + search);
+    // an answer naming a parameter as the page has it keeps the rest too (an account's tab with its partyId)
+    assert.equal(keep(here + "?tagId=1040", here, search), here + "?" + search);
+    // another value, a parameter the page lacks, or another page: as answered
+    assert.equal(keep(here + "?tagId=1041", here, search), here + "?tagId=1041");
+    assert.equal(keep(here + "?view=invites", here, search), here + "?view=invites");
+    assert.equal(keep("/apps/plete/Clients/Account?partyId=A5", here, search), "/apps/plete/Clients/Account?partyId=A5");
+    // a page with no search, or no answer
+    assert.equal(keep(here, here, ""), here);
+    assert.equal(keep("", here, search), "");
+});
+
 test("every component has a template that compiles", () => {
     const names = Object.keys(qvt.components);
     assert.ok(names.length >= 38, "components: " + names.length);
