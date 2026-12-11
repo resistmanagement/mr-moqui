@@ -1565,6 +1565,8 @@ html.m-call-panel-open #m-canvas > .q-page, html.m-call-panel-open .m-shell-view
 /* the values chosen in a drop-down that takes several: plain text, each with a small x to take it away */
 .m-select-val { display: inline-flex; align-items: center; gap: 2px; margin: 2px 10px 2px 0; font-size: 14px; line-height: 20px; white-space: nowrap; }
 .m-select-val-x { font-size: 14px; border-radius: 4px; cursor: pointer; color: rgba(0, 0, 0, 0.5); }
+/* the chosen values past a drop-down's max-shown, counted */
+.m-select-more { font-weight: 600; white-space: nowrap; }
 .m-select-val-x:hover { color: rgba(0, 0, 0, 0.87); background: rgba(0, 0, 0, 0.06); }
 .m-select-opt-check .q-checkbox, .m-select-list-check { pointer-events: none; }
 .m-select-clear { display: flex; align-items: center; gap: 6px; padding: 10px 14px; border-top: 1px solid rgba(0, 0, 0, 0.12); cursor: pointer;

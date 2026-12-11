@@ -46,6 +46,7 @@ function build(ec, sri, options) {
             if (sri.getShellProviders('notificationTopics').apps.some((app) => app.name === startPref)) startApp = startPref
         } catch (e) { ec.logger.warn('Start app ' + startPref + ' not checked: ' + e) }
     }
+    const stampPlugin = (url) => { const text = String(url); return text.indexOf('http') !== 0 && text.indexOf('?') < 0 ? text + '?v=' + ec.web.getResourceDistinctValue() : text }
     const logoList = sri.getThemeValues('STRT_HEADER_LOGO')
     const titleList = sri.getThemeValues('STRT_HEADER_TITLE')
     // STRT_AVATAR_URL is a template with the characters ${userId}. Do not expand it here: the browser replaces the user id.
@@ -84,7 +85,9 @@ function build(ec, sri, options) {
         calls: (ec.user.userId && System.getProperty('webapp_notification_endpoint')) ? { appRoot: (ec.factory.getConfValue('comms@app-root') || '/qapps/BasicComms').replace(/\/+$/, '') } : null,
         // the account menu's Terminal, when the host serves the browser terminal (the /termws endpoint)
         terminalUrl: (ec.user.userId && System.getProperty('webapp_terminal_endpoint')) ? '/qapps/Terminal' : '',
-        navPlugins: sri.getThemeValues('STRT_HEADER_NAVBAR_COMP'), accountPlugins: sri.getThemeValues('STRT_HEADER_ACCOUNT_COMP'),
+        // the header's components, each stamped like the stylesheets (Header.html.fancy): a file of the instance with no version of
+        // its own is fetched again once the server restarts, not kept from an earlier start
+        navPlugins: sri.getThemeValues('STRT_HEADER_NAVBAR_COMP').map(stampPlugin), accountPlugins: sri.getThemeValues('STRT_HEADER_ACCOUNT_COMP').map(stampPlugin),
         qz: { enabled: qzEnabled },
         // Assist (js/WebrootAssist.js): the agents are built and on, and the user may use them (AgentUse); else the drawer makes no request
         assist: !!(ec.user.userId && ec.llm && ec.llm.isEnabled() && ec.user.hasPermission('AgentUse')),

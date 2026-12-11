@@ -3886,6 +3886,18 @@
         methods: { onInput(value) { this.local = value; this.$emit("update:modelValue", value); } }
     };
 
+    // Two option lists with the same values and labels in the same order (a form's render makes a new array of the same options).
+    const sameOptions = (one, two) => {
+        if (one === two) return true;
+        if (!Array.isArray(one) || !Array.isArray(two) || one.length !== two.length) return false;
+        return one.every((option, index) => {
+            const other = two[index];
+            if (option === other) return true;
+            if (!option || !other || typeof option !== "object" || typeof other !== "object") return false;
+            return option.value === other.value && option.label === other.label;
+        });
+    };
+
     // The values of other fields a widget depends on: the fields object of its form, else the page by element id.
     const dependsValues = (vm, dependsOn, parameters) => {
         const reqData = Object.assign({}, parameters);
@@ -4457,6 +4469,10 @@
             serverDelay: { type: Number, default: 300 }, serverMinLength: { type: Number, default: 1 }, labelField: { type: String, default: "label" },
             valueField: { type: String, default: "value" }, dependsOn: Object, dependsOptional: Boolean, form: String, fields: Object, tooltip: String,
             label: String, name: String, id: String, disable: Boolean, onSelectGoTo: String,
+            // option keys to CSS classes: the chosen values and the menu's options of those keys show as chips
+            chipClasses: Object,
+            // with several values, how many show as chips before one +N chip for the rest (a narrow table cell)
+            maxShown: Number,
             // a server search's extra options of the page's own: a function of the term, answering options (or a promise of them),
             // added after the server's (the mobile app's phone contacts in Chat's new-chat pickers)
             optionsExtra: Function },
@@ -4491,12 +4507,13 @@
                     ' :rules="[val => (required ? hasValue(val) : (allowEmpty||multiple||combo||val===\'\'||(val&&val.length)))||t(\'Please select an option\')]"' +
                     ' stack-label hide-bottom-space no-error-icon :label="label || undefined" :loading="loading" :bg-color="bg" :options="curOptions" v-bind="errorAttrs">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
-                '<template v-if="multiple" v-slot:selected-item="scope"><span class="m-select-val">{{scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt}}' +
-                    '<q-icon v-if="!disable" name="close" class="m-select-val-x" role="button" :aria-label="t(\'Remove\') + \' \' + (scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt)"' +
-                        ' @click.stop="scope.removeAtIndex(scope.index)"></q-icon></span></template>' +
-                '<template v-if="multiple" v-slot:option="scope"><q-item v-bind="scope.itemProps" class="m-select-opt">' +
-                    '<q-item-section side class="m-select-opt-check"><q-checkbox dense size="xs" :model-value="scope.selected" tabindex="-1"></q-checkbox></q-item-section>' +
-                    '<q-item-section><q-item-label>{{scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt}}</q-item-label></q-item-section></q-item></template>' +
+                '<template v-if="multiple || chipped" v-slot:selected-item="scope"><span v-if="!maxShown || scope.index < maxShown" class="m-select-val" :class="chipOf(scope.opt)">{{scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt}}' +
+                    '<q-icon v-if="multiple && !disable" name="close" class="m-select-val-x" role="button" :aria-label="t(\'Remove\') + \' \' + (scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt)"' +
+                        ' @click.stop="scope.removeAtIndex(scope.index)"></q-icon></span>' +
+                    '<span v-else-if="scope.index === maxShown" class="m-select-val m-select-more" :title="hiddenLabels">+{{valueCount - maxShown}}</span></template>' +
+                '<template v-if="multiple || chipped" v-slot:option="scope"><q-item v-bind="scope.itemProps" class="m-select-opt">' +
+                    '<q-item-section v-if="multiple" side class="m-select-opt-check"><q-checkbox dense size="xs" :model-value="scope.selected" tabindex="-1"></q-checkbox></q-item-section>' +
+                    '<q-item-section><q-item-label><span :class="chipOf(scope.opt)">{{scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt}}</span></q-item-label></q-item-section></q-item></template>' +
                 '<template v-if="multiple" v-slot:after-options><div v-if="hasValue(modelValue)" class="m-select-clear" role="button" tabindex="0"' +
                     ' @click.stop="clearChosen" @keydown.enter.prevent.stop="clearChosen"><q-icon name="close" size="16px"></q-icon>{{t(\'Clear selected\')}}</div></template>' +
                 '<template v-slot:no-option><q-item><q-item-section class="text-grey">No results</q-item-section></q-item></template>' +
@@ -4504,6 +4521,14 @@
             '</q-select>',
         computed: {
             inline() { return !!this.mFlowPop && !this.combo && !this.onSelectGoTo; },
+            chipped() { return !!this.chipClasses && Object.keys(this.chipClasses).length > 0; },
+            valueCount() { return Array.isArray(this.modelValue) ? this.modelValue.length : 0; },
+            // the names of the values past max-shown, for the +N chip's tooltip
+            hiddenLabels() {
+                if (!this.maxShown || !Array.isArray(this.modelValue)) return "";
+                const byValue = new Map((this.allOptions || []).concat(this.curOptions || []).map((opt) => [String(opt[this.valueField]), opt[this.labelField]]));
+                return this.modelValue.slice(this.maxShown).map((value) => byValue.get(String(value)) || value).join(", ");
+            },
             // a short list (Yes / No, a few priorities) needs no search above it
             showSearch() { return !!this.serverSearch || ((this.allOptions || []).length > 6); },
             // the options the list shows: the server's for what was typed, else those whose label has it
@@ -4521,9 +4546,10 @@
                 return this.multiple ? String(value).split(",") : [String(value)];
             }
         },
-        watch: { options(list) {
-            // A parent form render can recreate its empty initial-options array. The remote search owns
-            // its loaded pages; do not discard them when that unchanged seed is rendered again.
+        watch: { options(list, before) {
+            // A parent form render recreates its initial-options array (a literal in the render). The same options again
+            // change nothing: the options loaded since (a remote search's pages, a depends-on field's new list) stay.
+            if (sameOptions(list, before)) return;
             if (this.serverSearch && this.optionsUrl) {
                 if (list && list.length) this.setNewOptions(list);
             } else { this.curOptions = list; this.allOptions = list; }
@@ -4535,6 +4561,7 @@
             this.listTimer = setTimeout(() => this.populateFromUrl({ term }), this.serverDelay);
         } },
         methods: {
+            chipOf(opt) { if (!this.chipClasses || !opt) return ""; const key = typeof opt === "object" ? opt.value : opt; return this.chipClasses[String(key)] || ""; },
             t(text) { return moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text; },
             isChosen(value) { return this.chosenValues.indexOf(String(value)) >= 0; },
             // a tick adds or takes away a value; with one value allowed a choice replaces the last, and a second click clears it
@@ -4701,13 +4728,13 @@
         name: "mTextLine",
         mixins: [fieldMixin, localValueMixin],
         props: { modelValue: [String, Number], type: { type: String, default: "text" }, id: String, name: String, size: String, fields: Object, label: String,
-            tooltip: String, prefix: String, disable: Boolean, mask: String, fillMask: String, reverseFillMask: Boolean, rules: Array, required: Boolean,
+            tooltip: String, prefix: String, suffix: String, disable: Boolean, mask: String, fillMask: String, reverseFillMask: Boolean, rules: Array, required: Boolean,
             requiredMessage: { type: String, default: "Required" }, maxlength: String, form: String, autocomplete: { type: String, default: "off" },
             defaultUrl: String, defaultParameters: Object, dependsOn: Object, dependsOptional: Boolean, defaultLoadInit: Boolean },
         emits: ["update:modelValue"],
         data() { return { loading: false }; },
         template:
-            '<q-input dense outlined stack-label hide-bottom-space no-error-icon :label="label || undefined" :prefix="prefix" :model-value="local" @update:model-value="onInput" :type="type"' +
+            '<q-input dense outlined stack-label hide-bottom-space no-error-icon :label="label || undefined" :prefix="prefix" :suffix="suffix" :model-value="local" @update:model-value="onInput" :type="type"' +
                     ' :for="id" :name="name" :size="size" :maxlength="maxlength" :form="form" :loading="loading" :rules="allRules" :disable="disable" :bg-color="bg"' +
                     ' :mask="mask" :fill-mask="fillMask" :reverse-fill-mask="reverseFillMask" autocapitalize="off" :autocomplete="autocomplete" v-bind="errorAttrs">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
@@ -5023,7 +5050,7 @@
                 '<div v-if="preview" class="q-pa-sm markdown-preview" v-html="previewHtml"></div>' +
             '</div>' +
             '<q-input v-else type="textarea" dense outlined stack-label hide-bottom-space no-error-icon :label="label" :model-value="local" @update:model-value="onInput" :name="name" :for="id" :rows="rows"' +
-                ' :cols="cols" :readonly="readonly" :autogrow="autogrow" :maxlength="maxlength" :disable="disable" :form="form" :bg-color="bg" v-bind="errorAttrs">' +
+                ' :cols="cols" :readonly="readonly" :autogrow="autogrow" :maxlength="maxlength" :counter="!!maxlength" :disable="disable" :form="form" :bg-color="bg" v-bind="errorAttrs">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
             '</q-input>',
         created() {

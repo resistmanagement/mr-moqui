@@ -509,7 +509,13 @@
                 out[at(widget, "scan-id-field") || "scanId"] = "";
             } else if (kind === "check") {
                 const keys = Array.from(sri.getFieldOptions(widget).keys());
-                if (xn(at(widget, "all-checked")) === "true") out[name] = keys;
+                // a toggle's value is its one key when on, else N (of a Y key) or empty, as the switch writes it; a box with an
+                // unchecked-key writes that key when off
+                const uncheckedKey = at(widget, "unchecked-key");
+                if ((at(widget, "toggle") === "true" || uncheckedKey) && keys.length === 1) {
+                    const on = String(keys[0]);
+                    out[name] = (current || []).map(String).includes(on) ? on : (uncheckedKey || (on === "Y" ? "N" : ""));
+                } else if (xn(at(widget, "all-checked")) === "true") out[name] = keys;
                 else out[name] = (current || []).filter((value) => keys.includes(value));
             } else if (kind === "date-find") {
                 const type = at(widget, "type");
@@ -647,7 +653,8 @@
             const disabled = st.disabled || cond(at(n, "disabled"));
             const attrs = {
                 id, type: at(n, "input-type") || (check.email ? "email" : check.url ? "url" : "text"), name, label: label(n),
-                prefix: at(n, "prefix") ? x(at(n, "prefix")) : null, size: at(n, "size") || null, style: at(n, "size") ? null : "width:100%;",
+                prefix: at(n, "prefix") ? x(at(n, "prefix")) : null, suffix: at(n, "suffix") ? x(at(n, "suffix")) : null,
+                size: at(n, "size") || null, style: at(n, "size") ? null : "width:100%;",
                 maxlength: at(n, "maxlength") || null, disable: disabled || null,
                 class: cls(check.v.classes || null, align === "center" ? "text-center" : align === "right" ? "text-right" : null),
                 ...requiredAttrs(n, check), mask: mask ? quasarMask(mask) : null, "fill-mask": mask ? "_" : null,
@@ -883,6 +890,17 @@
                 "required-manual-select": at(n, "required-manual-select") === "true" ? true : null,
                 "submit-on-select": at(n, "submit-on-select") === "true" ? true : null, tooltip: tip(n), ":options": js_(list)
             };
+            // max-shown: of several chosen values, how many show as chips before a +N chip
+            if (at(n, "max-shown") && multiple) attrs[":max-shown"] = String(parseInt(at(n, "max-shown"), 10) || 0);
+            // chip-classes: a JSON map of option keys to classes, for the chosen values' chips and the options in the menu
+            if (at(n, "chip-classes")) {
+                let chips = null;
+                try { chips = JSON.parse(x(at(n, "chip-classes")) || "{}"); } catch (err) { chips = null; }
+                if (chips && typeof chips === "object") {
+                    attrs[":chip-classes"] = js_(chips);
+                    attrs.class = cls(attrs.class, "m-select-chipped");
+                }
+            }
             if (dyn) {
                 const remoteInfo = remote(dyn, at(dyn, "transition"));
                 Object.assign(attrs, {
@@ -922,6 +940,18 @@
             const list = optionList(options);
             const allChecked = xn(at(n, "all-checked"));
             const tag = kind === "checkbox" ? "m-check" : "m-radio";
+            // toggle: the one option as a switch beside its text, its key the value when on; unchecked-key: the one option as a
+            // box beside its text, that key the value when off (a service's Y default then does not take an unticked box)
+            const uncheckedKey = kind === "checkbox" ? xn(at(n, "unchecked-key")) : null;
+            if (kind === "checkbox" && (at(n, "toggle") === "true" || uncheckedKey) && list.length === 1) {
+                const on = String(list[0].value);
+                const off = uncheckedKey || (on === "Y" ? "N" : "");
+                const attrs = { name, id: fid(n), toggle: at(n, "toggle") === "true" || null, "true-value": on, "false-value": off, "single-label": list[0].label || label(n) || null,
+                    disable: st.disabled || null, form: owner(), class: xn(at(n, "container-style")) || null };
+                const model = st.inForm ? { "v-model": fieldRef(name) } : { "model-value": current === on ? on : off };
+                w("<m-check" + A(Object.assign(attrs, model)) + "></m-check>");
+                return;
+            }
             let value;
             if (kind === "checkbox") {
                 value = allChecked === "true" ? list.map((item) => item.value) : current ? current.split(",").filter((item) => item && list.some((o) => o.value === item)) : [];

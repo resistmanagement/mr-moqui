@@ -653,30 +653,32 @@ along with this software (see the LICENSE.md file). If not, see
             <xs:element ref="fields-not-referenced"/>
             <xs:element ref="field-row"/>
             <xs:element ref="field-row-big"/>
-            <xs:element name="field-col-row"><xs:complexType>
-                <xs:sequence><xs:element maxOccurs="unbounded" name="field-col"><xs:complexType>
-                    <xs:choice minOccurs="0" maxOccurs="unbounded">
-                        <xs:element ref="field-group"/>
-                        <xs:element name="field-accordion"><xs:complexType>
-                            <xs:sequence><xs:element maxOccurs="unbounded" ref="field-group"/></xs:sequence>
-                            <xs:attribute name="active" type="xs:string"/>
-                        </xs:complexType></xs:element>
-                        <xs:element ref="field-ref"/>
-                        <xs:element ref="fields-not-referenced"/>
-                        <xs:element ref="field-row"/>
-                        <xs:element ref="field-row-big"/>
-                    </xs:choice>
-                    <xs:attribute name="lg" type="xs:positiveInteger"/>
-                    <xs:attribute name="md" type="xs:positiveInteger"/>
-                    <xs:attribute name="sm" type="xs:positiveInteger"/>
-                    <xs:attribute name="xs" type="xs:positiveInteger"/>
-                    <xs:attribute name="label-cols" type="xs:positiveInteger"/>
-                    <xs:attribute name="style" type="xs:string"/>
-                </xs:complexType></xs:element></xs:sequence>
-                <xs:attribute name="style" type="xs:string"/>
-            </xs:complexType></xs:element>
+            <xs:element ref="field-col-row"/>
         </xs:choice>
         <xs:attribute name="id" type="xs:string"/>
+    </xs:complexType></xs:element>
+    <!-- columns of set widths: in a field-layout, or inside a field-group -->
+    <xs:element name="field-col-row"><xs:complexType>
+        <xs:sequence><xs:element maxOccurs="unbounded" name="field-col"><xs:complexType>
+            <xs:choice minOccurs="0" maxOccurs="unbounded">
+                <xs:element ref="field-group"/>
+                <xs:element name="field-accordion"><xs:complexType>
+                    <xs:sequence><xs:element maxOccurs="unbounded" ref="field-group"/></xs:sequence>
+                    <xs:attribute name="active" type="xs:string"/>
+                </xs:complexType></xs:element>
+                <xs:element ref="field-ref"/>
+                <xs:element ref="fields-not-referenced"/>
+                <xs:element ref="field-row"/>
+                <xs:element ref="field-row-big"/>
+            </xs:choice>
+            <xs:attribute name="lg" type="xs:positiveInteger"/>
+            <xs:attribute name="md" type="xs:positiveInteger"/>
+            <xs:attribute name="sm" type="xs:positiveInteger"/>
+            <xs:attribute name="xs" type="xs:positiveInteger"/>
+            <xs:attribute name="label-cols" type="xs:positiveInteger"/>
+            <xs:attribute name="style" type="xs:string"/>
+        </xs:complexType></xs:element></xs:sequence>
+        <xs:attribute name="style" type="xs:string"/>
     </xs:complexType></xs:element>
     <xs:element name="field-group"><xs:complexType>
         <xs:choice minOccurs="0" maxOccurs="unbounded">
@@ -684,6 +686,8 @@ along with this software (see the LICENSE.md file). If not, see
             <xs:element ref="fields-not-referenced"/>
             <xs:element ref="field-row"/>
             <xs:element ref="field-row-big"/>
+            <!-- columns of set widths inside the group (a time budget's hours and minutes beside a priority) -->
+            <xs:element ref="field-col-row"/>
         </xs:choice>
         <xs:attribute name="title" type="xs:string" use="required"/>
         <xs:attribute name="style" type="xs:string"/>
@@ -1222,6 +1226,12 @@ along with this software (see the LICENSE.md file). If not, see
         <xs:attribute name="container-style" type="xs:string"/>
         <xs:attribute name="no-wrapper" type="boolean" default="false"><xs:annotation><xs:documentation>The check boxes
             alone, without the field's wrapper and label (a row's selection box).</xs:documentation></xs:annotation></xs:attribute>
+        <xs:attribute name="toggle" type="boolean" default="false"><xs:annotation><xs:documentation>One option as a switch with its
+            text beside it (Show in client portal): on, the field's value is the option's key; off, N when the key is Y, else
+            empty.</xs:documentation></xs:annotation></xs:attribute>
+        <xs:attribute name="unchecked-key" type="xs:string"><xs:annotation><xs:documentation>One option as a box with its text
+            beside it whose value when unticked is this key (N for a Y option). An unticked box otherwise sends nothing, so a
+            service parameter that defaults to Y (send now, run automations) would still read Y.</xs:documentation></xs:annotation></xs:attribute>
     </xs:complexType></xs:element>
     <xs:element name="date-find" substitutionGroup="SubFields"><xs:complexType>
         <xs:attribute name="type" default="timestamp">
@@ -1377,6 +1387,12 @@ along with this software (see the LICENSE.md file). If not, see
             entered as well as an option selected: a value that is not an option is kept as typed.</xs:documentation></xs:annotation></xs:attribute>
         <xs:attribute name="show-not" type="xs:string" default="false"/>
         <xs:attribute name="style" type="xs:string"/>
+        <xs:attribute name="chip-classes" type="xs:string"><xs:annotation><xs:documentation>A JSON object, expanded, of option keys
+            to CSS classes: the chosen values and the options of those keys show as chips (a priority's color, a tag's color, a
+            status's dot), whether the options are written with the page or loaded from a transition.</xs:documentation></xs:annotation></xs:attribute>
+        <xs:attribute name="max-shown" type="xs:positiveInteger"><xs:annotation><xs:documentation>With allow-multiple, how many chosen
+            values show as chips; the rest are counted in one more chip (+2), as in a narrow table cell. All of them by default.
+            </xs:documentation></xs:annotation></xs:attribute>
     </xs:complexType></xs:element>
     <xs:element name="file" substitutionGroup="SubFields"><xs:complexType>
         <xs:attribute name="size" type="xs:positiveInteger" default="30"/>
@@ -1473,6 +1489,9 @@ along with this software (see the LICENSE.md file). If not, see
         </xs:attribute>
         <xs:attribute name="prefix" type="xs:string">
             <xs:annotation><xs:documentation>Text displayed to the left of the input box, expanded and localized</xs:documentation></xs:annotation>
+        </xs:attribute>
+        <xs:attribute name="suffix" type="xs:string">
+            <xs:annotation><xs:documentation>Text displayed at the right inside the input box (a unit: h, m, %), expanded and localized</xs:documentation></xs:annotation>
         </xs:attribute>
 
         <xs:attribute name="ac-transition" type="xs:string">
