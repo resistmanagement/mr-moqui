@@ -351,6 +351,17 @@ pub(crate) fn user_form_list_finds(saved_location: &str) -> Result<Vec<Value>, E
             "isByUserId".to_string(),
             Value::string(if by_user { "true" } else { "false" }),
         );
+        // shared with a group (the user's team), whether or not the user is in it
+        let shared = !rows(
+            &facade,
+            "moqui.screen.form.FormListFindUserGroup",
+            &[("formListFindId", &id)],
+        )?
+        .is_empty();
+        info.insert(
+            "isShared".to_string(),
+            Value::string(if shared { "true" } else { "false" }),
+        );
         out.push((description, Value::Map(info)));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -600,6 +611,15 @@ pub(crate) fn process_saved_find(transition_screen: &str) -> Result<Option<Strin
     if context_has("ClearDefault") {
         return clear_default(&facade, &user, &find_id);
     }
+    // ShareFind alone (no form location): share the user's own find with a group of theirs, or stop sharing it
+    if context_has("ShareFind") && !context_has("formLocation") {
+        if existing.is_none() {
+            add_error(&format!("Saved find with ID {find_id} not found, not sharing"));
+            return Ok(None);
+        }
+        share_find(&facade, &user, &find_id)?;
+        return Ok(None);
+    }
 
     let posted = context_text("formLocation");
     if posted.is_empty() {
@@ -643,7 +663,61 @@ pub(crate) fn process_saved_find(transition_screen: &str) -> Result<Option<Strin
         screen_location,
         form_name,
     };
-    save_find(&facade, &user, find_id, existing, &form)
+    let saved = save_find(&facade, &user, find_id, existing, &form)?;
+    if let Some(id) = &saved {
+        if context_has("ShareFind") {
+            share_find(&facade, &user, id)?;
+        }
+    }
+    Ok(saved)
+}
+
+/// `ShareFind` Y: the user's own find is shared with `userGroupId`, the groups of a comma list that the user is in (the
+/// theme's team, such as staff and admins); N: it is shared with no group. A find that is not the user's own is not changed.
+fn share_find(facade: &EntityFacade, user: &str, find_id: &str) -> Result<(), Error> {
+    if !find_by_user(facade, find_id, user)? {
+        add_error(&format!("Saved find {find_id} is not yours, not sharing"));
+        return Ok(());
+    }
+    let share = matches!(context_text("ShareFind").as_str(), "Y" | "true");
+    if !share {
+        delete_all(
+            facade,
+            "moqui.screen.form.FormListFindUserGroup",
+            &[("formListFindId", find_id)],
+        )?;
+        return Ok(());
+    }
+    let mine = crate::user::current_user_groups()?;
+    let groups: Vec<String> = context_text("userGroupId")
+        .split(',')
+        .map(str::trim)
+        .filter(|group| !group.is_empty() && mine.contains(*group))
+        .map(str::to_string)
+        .collect();
+    if groups.is_empty() {
+        add_error("Choose a team you are in to share the saved find with");
+        return Ok(());
+    }
+    for group in groups {
+        let present = !rows(
+            facade,
+            "moqui.screen.form.FormListFindUserGroup",
+            &[("formListFindId", find_id), ("userGroupId", &group)],
+        )?
+        .is_empty();
+        if !present {
+            create(
+                facade,
+                "moqui.screen.form.FormListFindUserGroup",
+                &[
+                    ("formListFindId", Value::string(find_id)),
+                    ("userGroupId", Value::string(group)),
+                ],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// `DeleteFind`: drop the user's link to the find and default, and the find itself once no user or group has it.
@@ -666,6 +740,12 @@ fn delete_find(facade: &EntityFacade, user: &str, find_id: &str, exists: bool) -
         return Ok(None);
     };
     mine.delete(facade)?;
+    // the user's own find that they shared goes for the team too: its owner deleted it
+    delete_all(
+        facade,
+        "moqui.screen.form.FormListFindUserGroup",
+        &[("formListFindId", find_id)],
+    )?;
     let users = rows(
         facade,
         "moqui.screen.form.FormListFindUser",

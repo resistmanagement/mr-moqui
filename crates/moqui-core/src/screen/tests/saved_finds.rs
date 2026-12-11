@@ -353,6 +353,63 @@ fn a_find_is_scheduled_or_made_a_default_only_by_a_user_it_belongs_to() {
 }
 
 #[test]
+fn a_users_own_find_is_shared_with_their_team_and_goes_for_it_when_they_delete_it() {
+    let site = Site::new("shared");
+    site.world.user("dee", Some("FIND_TEAM"));
+    site.world.user("eve", Some("FIND_TEAM"));
+    // Dee shares the find with her team as she saves it.
+    let (_, location) = site.post_as(
+        "dee",
+        "/formSaveFind",
+        "formLocation=Rows&a=foo&_findDescription=Team&ShareFind=Y&userGroupId=FIND_TEAM",
+    );
+    let id = location
+        .split("formListFindId=")
+        .nth(1)
+        .map(|rest| rest.split('&').next().unwrap_or("").to_string())
+        .unwrap_or_else(|| panic!("no saved find in {location}"));
+    let shared = || {
+        site.rows("moqui.screen.form.FormListFindUserGroup", "formListFindId", &id)
+            .len()
+    };
+    assert_eq!(shared(), 1);
+    site.post_as("dee", "/formSaveFind", &format!("formListFindId={id}&ShareFind=N"));
+    assert_eq!(shared(), 0);
+    // Not with a group she is not in, and not by another user.
+    site.post_as(
+        "dee",
+        "/formSaveFind",
+        &format!("formListFindId={id}&ShareFind=Y&userGroupId=OTHER_TEAM"),
+    );
+    assert_eq!(shared(), 0);
+    site.post_as(
+        "eve",
+        "/formSaveFind",
+        &format!("formListFindId={id}&ShareFind=Y&userGroupId=FIND_TEAM"),
+    );
+    assert_eq!(shared(), 0);
+    site.post_as(
+        "dee",
+        "/formSaveFind",
+        &format!("formListFindId={id}&ShareFind=Y&userGroupId=FIND_TEAM"),
+    );
+    assert_eq!(shared(), 1);
+    // Of a list of teams, the ones she is in.
+    site.post_as(
+        "dee",
+        "/formSaveFind",
+        &format!("formListFindId={id}&ShareFind=Y&userGroupId=OTHER_TEAM,FIND_TEAM"),
+    );
+    assert_eq!(shared(), 1);
+    // Her delete takes it from the team too.
+    site.post_as("dee", "/formSaveFind", &format!("formListFindId={id}&DeleteFind=Y"));
+    assert_eq!(shared(), 0);
+    assert!(site
+        .rows("moqui.screen.form.FormListFind", "formListFindId", &id)
+        .is_empty());
+}
+
+#[test]
 fn a_cookie_session_saves_a_find_or_columns_only_by_a_post_with_the_session_token_and_a_user() {
     let site = Site::new("token");
     let factory = &site.world.factory;

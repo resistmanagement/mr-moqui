@@ -605,3 +605,22 @@ test("a grid's current row is aria-selected as the focus moves, and Enter on a r
         host.remove();
     }
 });
+
+test("a list's filters are the favorite whose filters they are, whatever the order, the sort or how a field compares", () => {
+    const key = moqui.flowFindKey;
+    const names = ["partyTypeEnumId", "tagId", "since", "accountName"];
+    const favorite = { formListFindId: "100", partyTypeEnumId: "PtyPerson,PtyOrganization", orderByField: "accountName" };
+    const form = { partyTypeEnumId: ["PtyOrganization", "PtyPerson"], partyTypeEnumId_op: "in", tagId: null, tagId_op: "in",
+        since_period: null, accountName: "", accountName_op: "contains", accountName_ic: "Y", orderByField: ["name"], pageSize: "40" };
+    assert.equal(key(form, names, "accountName"), "partyTypeEnumId=PtyOrganization,PtyPerson");
+    assert.equal(key(form, names, "accountName"), key(favorite, names, "accountName"));
+    assert.notEqual(key(Object.assign({}, form, { tagId: ["T1"] }), names, "accountName"), key(favorite, names, "accountName"),
+        "another filter set is not the favorite");
+    assert.equal(key(Object.assign({}, form, { accountName: "Blue" }), names, "accountName"), key(favorite, names, "accountName"),
+        "the search box is not part of a favorite");
+    assert.equal(key({ since_period: "Year", since_poffset: "0", since_from: "" }, names), "since_period=Year&since_poffset=0");
+    assert.equal(key({ tagId: "T1", tagId_not: "Y" }, names), "tagId=T1&tagId_not=Y", "a Not filter is another favorite");
+    assert.equal(key({ tagId: "T1", tagId_not: "N" }, names), "tagId=T1");
+    assert.equal(key({ tagId_op: "in", tagId_not: "Y" }, names), "", "a field with no value is no filter");
+    assert.equal(key({}, names), "");
+});

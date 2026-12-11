@@ -572,11 +572,32 @@
         if (!startApp || (pathname !== base && pathname !== base + "/")) return pathname;
         return base + "/" + startApp;
     };
+    // A toast (Quasar Notify). With the theme's toasts.pauseOnHover (qvt.toastTiming) a timed toast keeps its time while the pointer
+    // is on it, so a long message can be read: this timer closes it in place of Quasar's, and the toast carries data-m-toast and
+    // --m-toast-ms (its time) so the theme can draw the time left, a bar that stops on hover. Returns Quasar's close function.
+    let toastCount = 0;
+    moqui.toastPauseOnHover = false;
     const notify = (options) => {
         const vm = rootVm();
-        if (vm && vm.$q) vm.$q.notify(options);
-        else console.info(options.message);
+        if (!(vm && vm.$q)) { console.info(options.message); return undefined; }
+        const ms = options.timeout === undefined ? 5000 : Number(options.timeout);
+        if (!moqui.toastPauseOnHover || !(ms > 0)) return vm.$q.notify(options);
+        const id = "m-toast-" + (++toastCount);
+        const close = vm.$q.notify(Object.assign({}, options, { timeout: 0, progress: false, group: false,
+            attrs: Object.assign({}, options.attrs, { "data-m-toast": id, style: "--m-toast-ms:" + ms + "ms" }) }));
+        let left = ms;
+        let since = Date.now();
+        let timer = setTimeout(() => close(), left);
+        const hold = () => { if (timer) { clearTimeout(timer); timer = null; left = Math.max(0, left - (Date.now() - since)); } };
+        const resume = () => { if (!timer) { since = Date.now(); timer = setTimeout(() => close(), Math.max(left, 800)); } };
+        // Quasar draws it on the next tick
+        setTimeout(() => {
+            const el = root.document && root.document.querySelector('[data-m-toast="' + id + '"]');
+            if (el) { el.addEventListener("mouseenter", hold); el.addEventListener("mouseleave", resume); }
+        }, 0);
+        return close;
     };
+    moqui.toast = notify;
     const addNotify = (message, type, link, icon) => { if (rootVm()) rootVm().addNotify(message, type, link, icon); };
 
     /* ========== notify and error handling ========== */
@@ -3256,9 +3277,31 @@
     // The last search typed in a flowing list's box, by the list's form id: the screen is drawn again for the search, and the new
     // box takes the cursor and the letters typed while the answer was on its way.
     const flowSearchState = {};
-    // the favorite a list's filters were changed from, by the list's form id ({id}): changed filters leave the favorite (the address
-    // has no formListFindId), and the Favorites button and menu offer to save them back to it
-    const flowFindState = {};
+    // A favorite's editor to open once the list is drawn with its filters (Edit in the Favorites menu), by the list's form id.
+    const flowEditFind = {};
+    // A list's filters as a key, to tell the favorite they are (a favorite is its filters): the filter fields that have
+    // a value (with their range parts and a Not), each value's parts sorted. How a field compares (_op, _ic) is the form's
+    // default more often than not and is left out, as are the search field, the sort and the page. Pure, for the node tests.
+    moqui.flowFindKey = (values, filterNames, searchField) => {
+        const source = values || {};
+        const keys = Object.keys(source);
+        const norm = (value) => [].concat(value).map((part) => (part === null || part === undefined ? "" : String(part))).join(",")
+            .split(",").map((part) => part.trim()).filter((part) => part.length).sort().join(",");
+        const parts = [];
+        (filterNames || []).forEach((name) => {
+            if (!name || name === searchField) return;
+            const own = keys.filter((key) => key === name || key.indexOf(name + "_") === 0);
+            if (!own.some((key) => !/_(op|ic|not)$/.test(key) && norm(source[key]).length)) return;
+            own.forEach((key) => {
+                const text = norm(source[key]);
+                if (!text.length || /_(op|ic)$/.test(key) || (/_not$/.test(key) && text !== "Y")) return;
+                parts.push(key + "=" + text);
+            });
+        });
+        return parts.sort().join("&");
+    };
+    // A favorite to delete once the list is drawn with its filters in the address (it was on by its id), by the list's form id.
+    const flowDeleteFind = {};
 
     // The toolbar of a flowing list, inside the list's find form (m-form-link, injected as mForm): Favorites (the saved finds),
     // the active filters as chips, each with its pop-up, Edit (a side panel with every filter), Filter (the menu of the find
@@ -3276,7 +3319,8 @@
             const typed = this.searchField ? flowSearchState[this.formId] : null;
             const current = this.mForm && this.searchField ? String(this.mForm.fields[this.searchField] || "") : "";
             return { search: typed && Date.now() - typed.at < 5000 ? typed.value : current, open: null, pending: null, snapshot: null, applying: false,
-                drawer: false, drawerRows: [], filterQuery: "", favName: "", renameId: null, renameText: "", queued: null };
+                drawer: false, panel: "edit", editItem: null, renaming: false, favShare: false, postMessage: "",
+                drawerRows: [], filterQuery: "", favName: "", queued: null };
         },
         computed: {
             active() { return this.filters.filter((f) => f.summary); },
@@ -3286,42 +3330,44 @@
                 return this.filters.filter((f) => !q || String(f.title).toLowerCase().indexOf(q) >= 0);
             },
             addable() { return this.filters.filter((f) => this.drawerRows.indexOf(f) < 0); },
-            activeItem() { return this.finds && this.finds.active ? this.finds.items.find((item) => item.id === this.finds.active) || null : null; },
-            // the user's favorite whose filters were changed and not saved
-            editedItem() {
-                const state = flowFindState[this.formId];
-                if (!this.finds || this.finds.active || !state) return null;
-                return this.finds.items.find((item) => item.id === state.id && item.mine) || null;
+            // The favorite the list's filters are: a favorite is its filters, so it is on while the filters are
+            // exactly its own (the one the page was opened with, or one whose filters are those set) and off once one changes.
+            // (a default favorite the server named while the address has filters of its own is not on: the filters are compared)
+            matchItem() {
+                if (!this.finds || !this.active.length) return null;
+                const now = this.findKey(this.fields());
+                if (!now) return null;
+                const same = this.finds.items.filter((item) => this.findKey(item.params) === now);
+                return same.find((item) => item.id === this.finds.active) || same.find((item) => item.mine) || same[0] || null;
             },
-            favItem() { return this.activeItem || this.editedItem; }
+            // the theme's team a favorite is shared with (STRT_QUASAR_CONFIG favorites.shareGroup), when it has one
+            shareGroup() {
+                const favorites = moqui.config && moqui.config.quasar && moqui.config.quasar.favorites;
+                return favorites && favorites.shareGroup ? String(favorites.shareGroup) : "";
+            },
+            hasDefault() { return !!(this.finds && this.finds.items.some((item) => item.isDefault)); }
         },
         template:
             '<div class="m-flow-toolbar">' +
             '<div class="m-flow-left">' +
                 // the screen's own choices for the list (a container with the m-list-lead style before it): Group by, Task assignees
                 '<div ref="lead" class="m-flow-lead"></div>' +
-                // Favorites: the saved finds, hidden while filters of no favorite are on; a favorite that is on names it
-                '<q-btn v-if="finds && (!chips.length || favItem)" flat no-caps class="m-flow-tbtn" :class="{\'m-flow-on\': !!favItem}" icon="sym_o_star" :label="activeItem ? activeItem.label : editedItem ? editedItem.label + \' *\' : t(\'Favorites\')" icon-right="expand_more">' +
-                    '<q-menu class="m-flow-menu m-flow-favmenu" anchor="bottom left" self="top left" :offset="[0, 6]" @hide="renameId = null"><div class="m-flow-menu-body">' +
-                        '<div v-if="!finds.items.length" class="m-flow-menu-empty">{{t(\'No favorites yet. Filter the list, then choose Edit and Add to favorites.\')}}</div>' +
-                        '<div v-for="item in finds.items" :key="item.id" class="m-flow-fav" :class="{\'m-flow-fav-on\': item.id === finds.active}">' +
-                            '<template v-if="renameId === item.id">' +
-                                '<q-input dense outlined autofocus v-model="renameText" class="col" @focus="$event.target.select()" @keyup.enter="renameFind(item)" @keyup.esc="renameId = null"></q-input>' +
-                                '<q-btn flat dense no-caps color="primary" :label="t(\'Save\')" @click="renameFind(item)"></q-btn>' +
-                            '</template><template v-else>' +
-                                '<a class="m-flow-fav-name" href="#" v-close-popup @click.prevent="applyFind(item)">{{item.label}}<span v-if="editedItem && item.id === editedItem.id" class="m-flow-fav-edited"> · {{t(\'changed\')}}</span></a>' +
-                                '<span v-if="item.isDefault" class="m-flow-fav-tag">{{t(\'Default\')}}</span><span v-if="!item.mine" class="m-flow-fav-tag">{{t(\'Shared\')}}</span>' +
-                                '<q-btn flat round dense size="sm" icon="more_vert" class="m-flow-kebab" :aria-label="t(\'Favorite actions\')" @click.stop>' +
-                                    '<q-menu class="m-flow-menu" anchor="bottom right" self="top right"><q-list dense class="m-flow-actions-list">' +
-                                        '<q-item v-if="item.mine" clickable @click="startRename(item)"><q-item-section avatar><q-icon name="sym_o_edit"></q-icon></q-item-section><q-item-section>{{t(\'Rename\')}}</q-item-section></q-item>' +
-                                        '<q-item v-if="editedItem && item.id === editedItem.id" clickable v-close-popup @click="updateFind(item)"><q-item-section avatar><q-icon name="sym_o_save"></q-icon></q-item-section><q-item-section>{{t(\'Save current filter\')}}</q-item-section></q-item>' +
-                                        '<q-item clickable v-close-popup @click="copyFind(item)"><q-item-section avatar><q-icon name="sym_o_content_copy"></q-icon></q-item-section><q-item-section>{{t(\'Save a copy\')}}</q-item-section></q-item>' +
-                                        '<q-item clickable v-close-popup @click="defaultFind(item)"><q-item-section avatar><q-icon name="sym_o_keep"></q-icon></q-item-section><q-item-section>{{item.isDefault ? t(\'Remove as default\') : t(\'Make default\')}}</q-item-section></q-item>' +
-                                        '<q-item v-if="item.mine" clickable v-close-popup class="m-flow-danger" @click="deleteFind(item)"><q-item-section avatar><q-icon name="sym_o_delete"></q-icon></q-item-section><q-item-section>{{t(\'Delete\')}}</q-item-section></q-item>' +
-                                    '</q-list></q-menu></q-btn>' +
-                            '</template>' +
+                // Favorites: the saved finds, shown while no filter is on (a favorite on shows as its filters' chips)
+                '<q-btn v-if="finds && !chips.length" flat no-caps class="m-flow-tbtn" icon="sym_o_star" :label="t(\'Favorites\')" icon-right="expand_more">' +
+                    '<q-menu class="m-flow-menu m-flow-favmenu" anchor="bottom left" self="top left" :offset="[0, 6]"><div class="m-flow-menu-body">' +
+                        '<div v-if="!finds.items.length" class="m-flow-menu-empty">{{t(\'No favorites yet. Filter the list, then choose Add to favorites.\')}}</div>' +
+                        '<div v-for="item in finds.items" :key="item.id" class="m-flow-fav">' +
+                            '<a class="m-flow-fav-name" href="#" v-close-popup @click.prevent="applyFind(item)">{{item.label}}</a>' +
+                            '<span v-if="item.isDefault" class="m-flow-fav-tag">{{t(\'Default\')}}</span><span v-if="item.shared || !item.mine" class="m-flow-fav-tag">{{t(\'Shared\')}}</span>' +
+                            '<q-btn flat round dense size="sm" icon="more_vert" class="m-flow-kebab" :aria-label="t(\'Open actions menu\')" @click.stop>' +
+                                '<q-menu class="m-flow-menu" anchor="bottom right" self="top right"><q-list dense class="m-flow-actions-list">' +
+                                    '<q-item v-if="item.mine" clickable v-close-popup @click="editFind(item)"><q-item-section avatar><q-icon name="sym_o_edit"></q-icon></q-item-section><q-item-section>{{t(\'Edit\')}}</q-item-section></q-item>' +
+                                    '<q-item clickable v-close-popup @click="copyFind(item)"><q-item-section avatar><q-icon name="sym_o_content_copy"></q-icon></q-item-section><q-item-section>{{t(\'Save a copy\')}}</q-item-section></q-item>' +
+                                    '<q-item v-if="item.mine && shareGroup" clickable v-close-popup @click="shareFind(item, !item.shared)"><q-item-section avatar><q-icon :name="item.shared ? \'sym_o_visibility_off\' : \'sym_o_visibility\'"></q-icon></q-item-section><q-item-section>{{item.shared ? t(\'Unshare with team\') : t(\'Share with team\')}}</q-item-section></q-item>' +
+                                    '<q-item clickable v-close-popup @click="defaultFind(item)"><q-item-section avatar><q-icon name="sym_o_keep"></q-icon></q-item-section><q-item-section>{{item.isDefault ? t(\'Remove as default\') : t(\'Make default\')}}</q-item-section></q-item>' +
+                                    '<q-item v-if="item.mine" clickable v-close-popup class="m-flow-danger" @click="deleteFind(item)"><q-item-section avatar><q-icon name="sym_o_delete"></q-icon></q-item-section><q-item-section>{{t(\'Delete\')}}</q-item-section></q-item>' +
+                                '</q-list></q-menu></q-btn>' +
                         '</div>' +
-                        '<div v-if="activeItem" class="m-flow-menu-foot"><a href="#" v-close-popup @click.prevent="clearFind">{{t(\'Show all, no favorite\')}}</a></div>' +
                     '</div></q-menu></q-btn>' +
                 // the filters that are on, and the one being added
                 '<div v-for="f in chips" :key="f.name" class="m-flow-chip" :class="{\'m-flow-chip-open\': open === f.name, \'m-flow-chip-new\': !f.summary}">' +
@@ -3340,6 +3386,8 @@
                             '<q-item-section>{{f.title}}</q-item-section><q-item-section v-if="f.summary" side><q-icon name="check" size="16px" color="primary"></q-icon></q-item-section></q-item>' +
                         '<q-item v-if="!menuFilters.length"><q-item-section class="m-flow-muted">{{t(\'No matching fields\')}}</q-item-section></q-item></q-list>' +
                     '</div></q-menu></q-btn>' +
+                // with filters on: the favorite they are (its editor), else Add to favorites
+                '<q-btn v-if="finds && active.length" flat no-caps class="m-flow-tbtn" :class="{\'m-flow-on\': !!matchItem}" :icon="matchItem ? \'star\' : \'sym_o_star\'" :label="matchItem ? matchItem.label : t(\'Add to favorites\')" @click="matchItem ? openDrawer() : openSave()"></q-btn>' +
             '</div>' +
             '<div class="m-flow-right">' +
                 '<div ref="views" class="m-flow-views"></div>' +
@@ -3352,27 +3400,55 @@
                     '<template v-slot:prepend><q-icon name="search" size="20px"></q-icon></template>' +
                     '<template v-slot:append><q-icon v-if="search" name="close" size="18px" class="cursor-pointer" :aria-label="t(\'Clear search\')" @click="search = \'\'; searchNow()"></q-icon></template></q-input>' +
             '</div>' +
-            // Edit filter: every filter in one side panel
-            '<q-dialog v-model="drawer" position="right" full-height class="m-flow-drawer" @hide="drawerHidden"><q-card class="m-flow-drawer-card">' +
-                '<div class="m-flow-drawer-head"><span>{{t(\'Edit filter\')}}</span><q-btn flat round dense icon="close" v-close-popup :aria-label="t(\'Close\')"></q-btn></div>' +
-                '<div class="m-flow-drawer-body" @keyup.enter="enterApply">' +
-                    '<div v-if="!drawerRows.length" class="m-flow-menu-empty">{{t(\'No filters yet. Add one below.\')}}</div>' +
-                    '<div v-for="f in drawerRows" :key="f.name" class="m-flow-drawer-row">' +
-                        '<div class="m-flow-drawer-row-head"><span>{{f.title}}</span><q-btn flat round dense size="sm" icon="sym_o_delete" :aria-label="t(\'Remove filter\')" @click="dropRow(f)"></q-btn></div>' +
-                        '<slot :name="\'f_\' + f.name"></slot>' +
+            // the side panel: Add to favorites, or Edit (the favorite the filters are, else Edit filter)
+            '<q-dialog v-model="drawer" position="right" full-height class="m-flow-drawer" @hide="drawerHidden"><q-card class="m-flow-drawer-card m-flow-drawer-filter">' +
+                '<template v-if="panel === \'save\'">' +
+                    '<div class="m-flow-drawer-head"><span class="m-flow-drawer-title">{{t(\'Add to favorites\')}}</span><q-space></q-space>' +
+                        '<q-btn flat no-caps dense color="primary" icon="sym_o_edit" :label="t(\'Edit\')" class="m-flow-head-link" @click="panel = \'edit\'"></q-btn>' +
+                        '<q-btn flat round dense icon="close" v-close-popup :aria-label="t(\'Close\')"></q-btn></div>' +
+                    '<div class="m-flow-drawer-body" @keyup.enter.stop="saveFavorite">' +
+                        '<label class="m-flow-field-label" for="m-flow-favname">{{t(\'Name\')}}</label>' +
+                        '<q-input dense outlined autofocus v-model="favName" for="m-flow-favname" :placeholder="t(\'Enter a name\')"></q-input>' +
+                        '<q-toggle v-if="shareGroup" v-model="favShare" :label="t(\'Share filter with team\')" class="m-flow-share"></q-toggle>' +
                     '</div>' +
-                    '<q-btn v-if="addable.length" flat no-caps color="primary" icon="add" :label="t(\'Add filter\')" class="m-flow-addfilter">' +
-                        '<q-menu class="m-flow-menu"><q-list dense class="m-flow-filterlist"><q-item v-for="f in addable" :key="f.name" clickable v-close-popup @click="drawerRows.push(f)"><q-item-section>{{f.title}}</q-item-section></q-item></q-list></q-menu></q-btn>' +
-                    '<div v-if="finds" class="m-flow-favsave">' +
-                        '<q-input dense outlined v-model="favName" :placeholder="t(\'Favorite name\')" class="col" @keyup.enter.stop="saveFavorite"></q-input>' +
-                        '<q-btn flat no-caps color="primary" icon="sym_o_star" :label="t(\'Add to favorites\')" :disable="!favName.trim()" @click="saveFavorite"></q-btn>' +
+                    '<div class="m-flow-drawer-foot"><q-btn unelevated no-caps color="primary" :label="t(\'Save & apply\')" :disable="!favName.trim()" @click="saveFavorite"></q-btn>' +
+                        '<q-btn outline no-caps color="primary" :label="t(\'Cancel\')" v-close-popup></q-btn></div>' +
+                '</template>' +
+                '<template v-else>' +
+                    '<div class="m-flow-drawer-head">' +
+                        '<template v-if="editItem">' +
+                            '<q-input v-if="renaming" dense outlined autofocus v-model="favName" class="m-flow-rename" :aria-label="t(\'Name\')" @focus="$event.target.select()" @keyup.enter.stop="renaming = false" @keyup.esc.stop="renaming = false" @blur="renaming = false"></q-input>' +
+                            '<template v-else><span class="m-flow-drawer-title">{{favName || editItem.label}}</span>' +
+                                '<q-btn flat round dense size="sm" icon="sym_o_edit" :aria-label="t(\'Rename\')" @click="renaming = true"></q-btn></template>' +
+                            '<q-space></q-space><q-toggle v-if="shareGroup" v-model="favShare" :label="t(\'Share filter with team\')" class="m-flow-share"></q-toggle>' +
+                        '</template>' +
+                        '<template v-else><span class="m-flow-drawer-title">{{t(\'Edit filter\')}}</span><q-space></q-space></template>' +
+                        '<q-btn flat round dense icon="close" v-close-popup :aria-label="t(\'Close\')"></q-btn></div>' +
+                    '<div class="m-flow-drawer-body" @keyup.enter="enterApply">' +
+                        '<div v-if="!drawerRows.length" class="m-flow-menu-empty">{{t(\'No filters yet. Add one below.\')}}</div>' +
+                        '<div v-for="(f, at) in drawerRows" :key="f.name" class="m-flow-drawer-row">' +
+                            '<div class="m-flow-drawer-row-head"><span v-if="at" class="m-flow-and">{{t(\'And\')}}</span><span>{{f.title}}</span><q-space></q-space>' +
+                                '<q-btn flat round dense size="sm" icon="sym_o_delete" :aria-label="t(\'Remove filter\')" @click="dropRow(f)"></q-btn></div>' +
+                            '<slot :name="\'f_\' + f.name"></slot>' +
+                        '</div>' +
+                        '<div class="m-flow-drawer-links">' +
+                            '<q-btn v-if="addable.length" flat no-caps dense color="primary" icon="sym_o_add_circle" :label="t(\'Add filter\')" class="m-flow-addfilter">' +
+                                '<q-menu class="m-flow-menu"><q-list dense class="m-flow-filterlist"><q-item v-for="f in addable" :key="f.name" clickable v-close-popup @click="drawerRows.push(f)"><q-item-section>{{f.title}}</q-item-section></q-item></q-list></q-menu></q-btn>' +
+                            '<q-btn v-if="finds && !editItem" flat no-caps dense color="primary" icon="sym_o_star" :label="t(\'Add to favorites\')" @click="openSave()"></q-btn>' +
+                        '</div>' +
                     '</div>' +
-                    '<div v-if="favItem && favItem.mine" class="m-flow-favupdate"><q-btn flat no-caps color="primary" icon="sym_o_save" :label="t(\'Save to\') + \' “\' + favItem.label + \'”\'" @click="updateFind(favItem)"></q-btn></div>' +
-                '</div>' +
-                '<div class="m-flow-drawer-foot"><q-btn unelevated no-caps color="primary" :label="t(\'Apply\')" @click="apply"></q-btn><q-btn outline no-caps color="primary" :label="t(\'Cancel\')" v-close-popup></q-btn>' +
-                    '<q-space></q-space><q-btn outline no-caps color="negative" :label="t(\'Clear all\')" @click="clearAll"></q-btn></div>' +
+                    '<div class="m-flow-drawer-foot">' +
+                        '<template v-if="editItem"><q-btn unelevated no-caps color="primary" :label="t(\'Save & apply\')" @click="updateFind(editItem)"></q-btn>' +
+                            '<q-btn outline no-caps color="primary" :label="t(\'Save a copy\')" @click="copyFind(editItem, true)"></q-btn>' +
+                            '<q-btn outline no-caps color="primary" :label="t(\'Cancel\')" v-close-popup></q-btn><q-space></q-space>' +
+                            '<q-btn outline no-caps color="negative" :label="t(\'Delete\')" @click="deleteFind(editItem)"></q-btn></template>' +
+                        '<template v-else><q-btn unelevated no-caps color="primary" :label="t(\'Apply\')" @click="apply"></q-btn>' +
+                            '<q-btn outline no-caps color="primary" :label="t(\'Cancel\')" v-close-popup></q-btn><q-space></q-space>' +
+                            '<q-btn outline no-caps color="negative" :label="t(\'Clear all\')" @click="clearAll"></q-btn></template>' +
+                    '</div>' +
+                '</template>' +
             '</q-card></q-dialog>' +
-            '<m-form v-if="finds" ref="post" :action="finds.saveUrl" class="hidden" @submitted="posted"></m-form>' +
+            '<m-form v-if="finds" ref="post" :action="finds.saveUrl" :submit-message="postMessage" class="hidden" @submitted="posted"></m-form>' +
             '</div>',
         methods: {
             t: flowT,
@@ -3391,12 +3467,14 @@
             submit() {
                 if (!this.mForm) return;
                 this.applying = true;
-                if (this.activeItem) flowFindState[this.formId] = { id: this.activeItem.id };
-                // new filters stand for themselves, not for the favorite they started from; the rows come a page at a time as the
-                // list scrolls, so the page and its size are not part of the address
-                delete this.fields().formListFindId;
-                delete this.fields().pageIndex;
-                delete this.fields().pageSize;
+                // the filters stand for themselves, not for the favorite they started from (the favorite is on while they are its
+                // own, matchItem); the user's default favorite is not added to them (_clear). The rows come a page at a time as
+                // the list scrolls, so the page and its size are not part of the address.
+                const fields = this.fields();
+                delete fields.formListFindId;
+                if (this.hasDefault) fields.formListFindId = "_clear";
+                delete fields.pageIndex;
+                delete fields.pageSize;
                 this.mForm.submitGo();
             },
             openChip(f) {
@@ -3436,10 +3514,25 @@
                 this.drawer = false;
                 this.submit();
             },
+            // Edit: every filter in the side panel; when they are the user's own favorite, its editor (name, sharing, Save & apply)
             openDrawer() {
                 this.snap();
                 this.drawerRows = this.active.slice();
+                const item = this.matchItem && this.matchItem.mine ? this.matchItem : null;
+                this.editItem = item;
+                this.favName = item ? item.label : "";
+                this.favShare = !!(item && item.shared);
+                this.renaming = false;
+                this.panel = "edit";
+                this.drawer = true;
+            },
+            // Add to favorites: a name and sharing for the filters as they are (with the side panel's changes when it is open)
+            openSave() {
+                if (!this.drawer) { this.snap(); this.drawerRows = this.active.slice(); }
+                this.editItem = null;
                 this.favName = "";
+                this.favShare = false;
+                this.panel = "save";
                 this.drawer = true;
             },
             dropRow(f) {
@@ -3449,6 +3542,8 @@
             drawerHidden() {
                 if (!this.applying) this.restore();
                 this.drawerRows = [];
+                this.editItem = null;
+                this.renaming = false;
             },
             clearAll() {
                 this.filters.forEach((f) => this.clearField(f.name));
@@ -3476,13 +3571,25 @@
                 this.submit();
             },
             print() { root.print(); },
-            // Favorites: the saved finds, applied by their id and changed through the screen's formSaveFind transition
-            applyFind(item) { delete flowFindState[this.formId]; this.$root.setUrl(this.finds.base + "?formListFindId=" + encodeURIComponent(item.id)); },
-            clearFind() { delete flowFindState[this.formId]; this.$root.setUrl(this.finds.base + "?formListFindId=_clear"); },
-            // the filters as they are in the form, for a favorite
+            // Favorites: the saved finds, changed through the screen's formSaveFind transition. A favorite is applied as its filters
+            // (the address holds them, not the favorite), so its filters stay when it is changed or deleted, and a default favorite
+            // is not added to them (_clear).
+            applyFind(item) {
+                const values = this.plainParams(item.params);
+                if (this.hasDefault) values.formListFindId = "_clear";
+                this.$root.setUrl(this.finds.base + (Object.keys(values).length ? "?" + moqui.objToSearch(values) : ""));
+            },
+            // Edit in the Favorites menu: the favorite's filters, then its editor
+            editFind(item) {
+                flowEditFind[this.formId] = { id: item.id, at: Date.now() };
+                this.applyFind(item);
+            },
+            findKey(values) { return moqui.flowFindKey(values, this.filters.map((f) => f.name), this.searchField); },
+            // the filters as they are in the form, for a favorite (not the search box)
             findValues() {
                 const values = this.plainParams(this.fields());
                 ["moquiFormName", "pageIndex", "pageSize", "moquiSessionToken"].forEach((key) => { delete values[key]; });
+                if (this.searchField) Object.keys(values).forEach((key) => { if (key === this.searchField || key.indexOf(this.searchField + "_") === 0) delete values[key]; });
                 return values;
             },
             plainParams(params) {
@@ -3490,40 +3597,57 @@
                 delete out.formListFindId;
                 return out;
             },
-            post(values) {
+            shareValues(on) { return this.shareGroup ? { ShareFind: on ? "Y" : "N", userGroupId: this.shareGroup } : {}; },
+            post(values, message) {
                 const form = this.$refs.post;
                 if (!form) return;
+                this.postMessage = message || "";
                 Object.keys(form.fields).forEach((key) => { delete form.fields[key]; });
                 Object.assign(form.fields, values);
                 form.submitGo();
             },
             posted(resp) { if (!(resp && resp.screenUrl) && this.$root.reloadSubscreens) this.$root.reloadSubscreens(); },
-            startRename(item) { this.renameId = item.id; this.renameText = item.label; },
-            renameFind(item) {
-                const text = this.renameText.trim();
-                this.renameId = null;
-                if (!text || text === item.label) return;
-                this.post(Object.assign(this.plainParams(item.params), { formLocation: this.finds.formLocation, formListFindId: item.id, _findDescription: text }));
-            },
-            updateFind(item) {
-                delete flowFindState[this.formId];
-                this.applying = true;
-                this.post(Object.assign(this.findValues(), { formLocation: this.finds.formLocation, formListFindId: item.id, _findDescription: item.label }));
-            },
-            copyFind(item) { this.post(Object.assign(this.plainParams(item.params), { formLocation: this.finds.formLocation, _findDescription: item.label + " " + this.t("(copy)") })); },
-            defaultFind(item) {
-                if (item.isDefault) this.post({ formListFindId: item.id, ClearDefault: "Y" });
-                else this.post({ formLocation: this.finds.formLocation, formListFindId: item.id, MakeDefault: "Y" });
-            },
-            deleteFind(item) {
-                moqui.confirmAction(this.t("Delete the favorite") + " “" + item.label + "”?").then((ok) => { if (ok) this.post({ formListFindId: item.id, DeleteFind: "Y" }); });
-            },
+            // Add to favorites: saved, then on as the list's filters
             saveFavorite() {
                 const name = this.favName.trim();
                 if (!name || !this.finds) return;
-                delete flowFindState[this.formId];
                 this.applying = true;
-                this.post(Object.assign(this.findValues(), { formLocation: this.finds.formLocation, _findDescription: name }));
+                this.drawer = false;
+                this.post(Object.assign(this.findValues(), { formLocation: this.finds.formLocation, _findDescription: name },
+                    this.favShare ? this.shareValues(true) : {}), this.t("Filter saved to favorites"));
+            },
+            // the favorite's editor: its filters as the panel has them, its name and its sharing
+            updateFind(item) {
+                this.applying = true;
+                this.drawer = false;
+                this.post(Object.assign(this.findValues(), { formLocation: this.finds.formLocation, formListFindId: item.id,
+                    _findDescription: this.favName.trim() || item.label }, this.shareValues(this.favShare)), this.t("Filter saved"));
+            },
+            copyFind(item, fromPanel) {
+                const values = fromPanel ? this.findValues() : this.plainParams(item.params);
+                if (fromPanel) { this.applying = true; this.drawer = false; }
+                this.post(Object.assign(values, { formLocation: this.finds.formLocation, _findDescription: (fromPanel && this.favName.trim() ? this.favName.trim() : item.label) + " " + this.t("(copy)") }),
+                    this.t("Filter saved to favorites"));
+            },
+            shareFind(item, on) {
+                this.post(Object.assign({ formListFindId: item.id }, this.shareValues(on)), on ? this.t("Filter shared with the team") : this.t("Filter no longer shared"));
+            },
+            defaultFind(item) {
+                if (item.isDefault) this.post({ formListFindId: item.id, ClearDefault: "Y" }, this.t("Default removed"));
+                else this.post({ formLocation: this.finds.formLocation, formListFindId: item.id, MakeDefault: "Y" }, this.t("Default set"));
+            },
+            // at once, with a message; the list keeps the filters it has (on by the favorite's id, they go into the
+            // address first, and the favorite is deleted once the list is drawn with them)
+            deleteFind(item) {
+                if (this.finds.active === item.id && this.mForm) {
+                    flowDeleteFind[this.formId] = { id: item.id, at: Date.now() };
+                    this.applying = true;
+                    this.drawer = false;
+                    this.submit();
+                    return;
+                }
+                this.drawer = false;
+                this.post({ formListFindId: item.id, DeleteFind: "Y" }, this.t("Filter deleted"));
             },
             // the screen's buttons for the list (a container with the m-list-actions style before it) move into the toolbar's row, and
             // so does the views switch of the list's m-list-views (list, board, calendar), which keeps the toolbar in every view
@@ -3552,6 +3676,17 @@
         },
         mounted() {
             this.adoptActions();
+            const deleting = flowDeleteFind[this.formId];
+            if (deleting) {
+                delete flowDeleteFind[this.formId];
+                if (Date.now() - deleting.at < 10000 && this.finds && this.finds.items.some((item) => item.id === deleting.id))
+                    this.$nextTick(() => this.post({ formListFindId: deleting.id, DeleteFind: "Y" }, this.t("Filter deleted")));
+            }
+            const editing = flowEditFind[this.formId];
+            if (editing) {
+                delete flowEditFind[this.formId];
+                if (Date.now() - editing.at < 10000) this.$nextTick(() => { if (this.matchItem && this.matchItem.id === editing.id) this.openDrawer(); });
+            }
             const typed = flowSearchState[this.formId];
             if (this.searchField && typed && typed.focus && Date.now() - typed.at < 5000) {
                 typed.focus = false;
@@ -9922,7 +10057,7 @@
                 const clipboard = root.navigator && root.navigator.clipboard;
                 if (!clipboard) return;
                 clipboard.writeText(this.text || "").then(() => {
-                    if (this.$q && this.$q.notify) this.$q.notify({ message: moqui.l10n ? moqui.l10n.localize("Copied") : "Copied", type: "positive", timeout: 1200 });
+                    notify({ message: moqui.l10n ? moqui.l10n.localize("Copied") : "Copied", type: "positive", timeout: 1200 });
                 }, (err) => console.warn("m-markdown: the markdown was not copied", err));
             },
             scrollTo(id) {
@@ -13258,7 +13393,7 @@
                 this.reLoginOtp = null;
                 this.reLoginMfaData = null;
                 const msg = "Background login successful";
-                this.$q.notify({ timeout: 12000, type: "positive", message: msg });
+                notify({ timeout: 12000, type: "positive", message: msg });
                 this.addNotify(msg, "positive");
                 // the new session may be another user's view of the apps
                 this.loadShellData();
@@ -13317,7 +13452,7 @@
                 let curUrl = cur.pathWithParams;
                 const questIdx = curUrl.indexOf("?");
                 if (questIdx > 0) {
-                    const excludeKeys = ["pageIndex", "orderBySelect", "orderByField", "moquiSessionToken"];
+                    const excludeKeys = ["pageIndex", "pageSize", "orderBySelect", "orderByField", "moquiSessionToken", "formListFindId"];
                     const parmList = curUrl.substring(questIdx + 1).split("&");
                     curUrl = curUrl.substring(0, questIdx);
                     let dpCount = 0;
@@ -13755,6 +13890,16 @@
     // A theme's menu timing, "menus": {"transitionDuration": ms} in its STRT_QUASAR_CONFIG: a menu, a select's list, a button's
     // menu and a field's pop-up calendar open and close in that time instead of Quasar's 300ms (0: at once).
     // The defaults change before the app starts, so every such menu takes them; one that sets its own duration keeps it.
+    // A theme's toasts (STRT_QUASAR_CONFIG "toasts"): how long each kind stays, {positive, info, negative} in ms (moqui.notifyOpts,
+    // notifyOptsInfo, notifyOptsError), and pauseOnHover (moqui.toast).
+    qvt.toastTiming = (toasts) => {
+        if (!moqui.isPlainObject(toasts)) return;
+        const set = (opts, value) => { if (value !== undefined && value !== null && value !== "" && Number(value) > 0) opts.timeout = Number(value); };
+        set(moqui.notifyOpts, toasts.positive);
+        set(moqui.notifyOptsInfo, toasts.info);
+        set(moqui.notifyOptsError, toasts.negative);
+        if (toasts.pauseOnHover !== undefined) moqui.toastPauseOnHover = toasts.pauseOnHover === true;
+    };
     qvt.menuTiming = (quasar, menus) => {
         const ms = menus && menus.transitionDuration;
         if (ms === undefined || ms === null || ms === "" || isNaN(Number(ms)) || !quasar) return;
@@ -13853,6 +13998,7 @@
         // Quasar's own icons (select arrows, pagination, expansion) as Material Symbols, outlined (the sym_o_* names; qapps.xml loads the set)
         if (root.Quasar.IconSet && root.Quasar.IconSet.materialSymbolsOutlined) quasarOptions.iconSet = root.Quasar.IconSet.materialSymbolsOutlined;
         qvt.menuTiming(root.Quasar, config.quasar && config.quasar.menus);
+        qvt.toastTiming(config.quasar && config.quasar.toasts);
         app.use(root.Quasar, quasarOptions);
         Object.keys(qvt.components).forEach((name) => app.component(name, qvt.components[name]));
         qvt.app = app;

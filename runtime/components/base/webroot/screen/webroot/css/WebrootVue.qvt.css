@@ -1542,7 +1542,6 @@ html.m-call-panel-open #m-canvas > .q-page, html.m-call-panel-open .m-shell-view
 .m-flow-favmenu .m-flow-menu-body { width: 350px; max-height: 380px; overflow: auto; }
 .m-flow-fav { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 4px 0 8px; border-radius: 8px; }
 .m-flow-fav:hover { background: var(--m-flow-hover); }
-.m-flow-fav-on { background: var(--m-flow-accent-bg); }
 .m-flow-fav-name { flex: 1 1 auto; overflow: hidden; color: var(--m-flow-text); font-size: 14px; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
 .m-flow-fav-tag { color: var(--m-flow-muted); font-size: 12px; }
 .m-flow-kebab.q-btn { color: var(--m-flow-muted); }
@@ -1601,23 +1600,32 @@ html.m-call-panel-open #m-canvas > .q-page, html.m-call-panel-open .m-shell-view
 .m-flow-pop-actions { margin-top: 12px; }
 .m-flow-pop-actions .q-btn, .m-flow-drawer-foot .q-btn { height: 40px; min-height: 40px; padding: 0 20px; border-radius: 12px; font-size: 14px; font-weight: 600; }
 /* the side panels: Edit filter and Table settings */
-.m-flow-drawer-card { display: flex; flex-direction: column; width: 480px; max-width: 100vw; height: 100%; border-radius: 0 !important; color: #26334d; }
-.m-flow-drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 14px 24px; border-bottom: 1px solid #e2e8f0; font-size: 20px; font-weight: 700; }
-.m-flow-drawer-body { flex: 1 1 auto; overflow: auto; padding: 16px 24px; }
+.m-flow-drawer-card { display: flex; flex-direction: column; width: 480px; max-width: 100vw; height: 100%; border-radius: 10px 0 0 10px !important; color: #26334d; }
+.m-flow-drawer-filter { width: 800px; max-width: 100vw !important; }
+/* full height at the window's right edge */
+.m-flow-drawer .q-dialog__inner--right { padding: 0; }
+.m-flow-drawer .m-flow-drawer-card { max-height: 100vh !important; }
+.m-flow-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 68px; padding: 12px 20px 12px 32px; border-bottom: 1px solid #e2e8f0;
+    font-size: 20px; font-weight: 600; }
+.m-flow-drawer-title { overflow: hidden; color: #0f172a; font-size: 20px; line-height: 24px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.m-flow-head-link.q-btn { font-size: 14px; font-weight: 600; }
+.m-flow-share { font-size: 14px; font-weight: 400; white-space: nowrap; }
+.m-flow-rename { flex: 0 1 360px; font-size: 16px; font-weight: 400; }
+.m-flow-field-label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 600; }
+.m-flow-drawer-body .m-flow-share { margin: 16px 0 0 -10px; }
+.m-flow-and { margin-right: 8px; color: #697991; font-weight: 400; }
+.m-flow-drawer-links { display: flex; align-items: center; gap: 20px; margin-top: 4px; }
+.m-flow-drawer-links .q-btn { font-weight: 600; }
+.m-flow-drawer-body { flex: 1 1 auto; overflow: auto; padding: 24px 32px; }
 .m-flow-drawer-sub { margin-bottom: 8px; font-size: 14px; font-weight: 700; }
 .m-flow-drawer-row { margin-bottom: 12px; padding: 6px 12px 12px; border-radius: 12px; background: #f8fafc; }
 .m-flow-drawer-row-head { display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 600; }
 .m-flow-addfilter.q-btn { font-weight: 600; border-radius: 12px; }
-.m-flow-favsave { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding-top: 16px; border-top: 1px solid #e2e8f0; }
-.m-flow-favsave .q-btn { font-weight: 600; border-radius: 12px; }
 .m-flow-views:empty { display: none; }
 .m-flow-views .m-list-views-bar { margin: 0; }
 .m-flow-views .m-list-views-toggle { border: 1px solid var(--m-flow-line); border-radius: 12px; overflow: hidden; height: 40px; }
 .m-flow-views .m-list-views-toggle .q-btn { min-height: 38px; padding: 0 12px; }
-.m-flow-favupdate { margin-top: 8px; }
-.m-flow-favupdate .q-btn { font-weight: 600; border-radius: 12px; }
-.m-flow-fav-edited { color: var(--m-flow-muted); font-weight: 400; }
-.m-flow-drawer-foot { padding: 16px 24px; border-top: 1px solid #e2e8f0; }
+.m-flow-drawer-foot { padding: 16px 32px; border-top: 1px solid #e2e8f0; }
 .m-flow-colrow { display: flex; align-items: center; gap: 6px; height: 40px; margin-bottom: 6px; padding: 0 12px 0 4px; border: 1px solid #e2e8f0;
     border-radius: 8px; background: #fff; font-size: 14px; }
 .m-flow-colrow[draggable="true"] { cursor: grab; }

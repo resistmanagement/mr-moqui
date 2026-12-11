@@ -1735,8 +1735,10 @@
                     const params = {};
                     const saved = find.findParameters;
                     if (saved) Object.keys(saved).forEach((key) => { params[key] = saved[key]; });
-                    finds.items.push({ id, label: String(find.description || id), isDefault: id === defaultId, mine: String(find.isByUserId) === "true", params });
+                    finds.items.push({ id, label: String(find.description || id), isDefault: id === defaultId, mine: String(find.isByUserId) === "true", shared: String(find.isShared) === "true", params });
                 });
+                // the user's own first, then the team's, each by name
+                finds.items = finds.items.filter((item) => item.mine).concat(finds.items.filter((item) => !item.mine));
             }
             const exportUrl = (mode, filename) => sri.getScreenUrlInstance().cloneUrlInstance().removeParameter("moquiRowBase").removeParameter("pageIndex").addParameter("renderMode", mode).addParameter("pageNoLimit", "true").addParameter("lastStandalone", "true").addParameter("saveFilename", filename).getUrlWithParams();
             const exports = [];
