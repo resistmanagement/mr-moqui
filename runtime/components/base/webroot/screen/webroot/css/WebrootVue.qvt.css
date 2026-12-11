@@ -1560,6 +1560,17 @@ html.m-call-panel-open #m-canvas > .q-page, html.m-call-panel-open .m-shell-view
 .m-flow-filterlist { max-height: 320px; overflow: auto; }
 .m-flow-filterlist .q-item { min-height: 36px; border-radius: 8px; color: var(--m-flow-text); font-size: 14px; }
 .m-flow-pop-body { width: 360px; padding: 12px 16px 16px; }
+/* a date filter in a chip: its quick choices beside a range calendar (m-date-period) */
+.m-flow-pop-body:has(.m-date-presets) { width: auto; }
+.m-date-presets { gap: 12px; align-items: flex-start; }
+.m-date-presets-list { min-width: 136px; padding: 2px 0; }
+.m-date-presets-list .q-item { min-height: 28px; border-radius: 8px; padding: 2px 10px; font-size: 14px; }
+.m-date-presets-list .m-date-presets-on { background: rgba(25, 118, 210, 0.1); color: var(--q-primary); font-weight: 600; }
+.m-date-presets-any { color: rgba(0, 0, 0, 0.6); }
+.m-date-presets-cal { min-width: 0; }
+.m-date-presets-date { box-shadow: none; width: 268px; min-width: 0; }
+.m-date-presets-date .q-date__view { padding: 4px 4px 0; min-height: 0; }
+.m-date-presets-range { font-size: 13px; color: rgba(0, 0, 0, 0.6); padding: 6px 8px 0; min-height: 22px; }
 .m-flow-pop-actions, .m-flow-drawer-foot { display: flex; align-items: center; gap: 8px; }
 .m-flow-pop-actions { margin-top: 12px; }
 .m-flow-pop-actions .q-btn, .m-flow-drawer-foot .q-btn { height: 40px; min-height: 40px; padding: 0 20px; border-radius: 12px; font-size: 14px; font-weight: 600; }

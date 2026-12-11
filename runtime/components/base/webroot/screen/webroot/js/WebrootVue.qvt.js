@@ -3238,6 +3238,8 @@
     component("m-flow-toolbar", {
         name: "mFlowToolbar",
         inject: { mForm: { default: null } },
+        // a date filter in a chip shows its quick choices and a range calendar (m-date-period)
+        provide() { return { mFlowPop: true }; },
         props: { formId: String, filters: { type: Array, default: () => [] }, searchField: String, searchOp: Object, searchLabel: String,
             finds: Object, exports: { type: Array, default: () => [] }, resetFields: Object, activeFind: Boolean },
         data() {
@@ -3919,25 +3921,30 @@
             size: String, format: String, tooltip: String, form: String, required: Boolean, rules: Array, disable: Boolean, autoYear: String,
             minuteStep: { type: Number, default: 5 } },
         emits: ["update:modelValue"],
+        // The calendar opens under the field, from a click in it (typing and the date keys still work, the input keeps the focus)
+        // or from its button (the calendar takes the focus and gives it back to the button); the mask fills only while typing, and
+        // an empty field reads "Select date". A value can be cleared unless the field is required.
+        data() { return { focused: false, dateOpen: false, dateFocus: false }; },
         template:
             '<q-input dense outlined stack-label hide-bottom-space no-error-icon :label="label" :model-value="local" @update:model-value="onInput" :rules="allRules"' +
-                    ' :mask="inputMask" fill-mask :for="id" :name="name" :form="form" :disable="disable" :size="sizeVal"' +
-                    ' style="max-width:max-content;" :bg-color="bg" v-bind="errorAttrs">' +
+                    ' :mask="inputMask" :fill-mask="focused" :placeholder="focused ? undefined : placeholderText" :for="id" :name="name" :form="form" :disable="disable" :size="sizeVal"' +
+                    ' :clearable="!required && !disable && hasValue" clear-icon="close" class="m-date-time" style="max-width:max-content;" :bg-color="bg" v-bind="errorAttrs"' +
+                    ' @focus="focused = true" @blur="focused = false" @click="openFromField">' +
                 '<template v-slot:prepend v-if="hasDate">' +
-                    '<q-btn flat round dense size="sm" icon="event" :disable="disable" :aria-label="pickerLabel(\'Choose date for {field}\')" @keydown.enter.stop @click.stop>' +
-                        '<q-popup-proxy ref="qDateProxy" cover transition-show="scale" transition-hide="scale">' +
-                            '<q-date :model-value="local" @update:model-value="onDate" :mask="formatVal" today-btn></q-date>' +
-                        '</q-popup-proxy>' +
-                    '</q-btn>' +
+                    '<q-btn flat round dense size="sm" icon="sym_o_calendar_today" :disable="disable" :aria-label="pickerLabel(\'Choose date for {field}\')" @keydown.enter.stop @click.stop="openDate(true)"></q-btn>' +
                 '</template>' +
                 '<template v-slot:append v-if="hasTime">' +
                     '<q-btn flat round dense size="sm" icon="access_time" :disable="disable" :aria-label="pickerLabel(\'Choose time for {field}\')" @keydown.enter.stop @click.stop>' +
-                        '<q-popup-proxy ref="qTimeProxy" cover transition-show="scale" transition-hide="scale">' +
+                        '<q-popup-proxy ref="qTimeProxy" anchor="bottom right" self="top right" :offset="[0, 4]" class="m-date-menu" transition-show="jump-down" transition-hide="jump-up">' +
                             '<q-time :model-value="local" @update:model-value="onTime" :mask="formatVal" format24h now-btn></q-time>' +
                         '</q-popup-proxy>' +
                     '</q-btn>' +
                 '</template>' +
                 '<template v-slot:after><slot name="after"></slot></template>' +
+                '<q-menu v-if="hasDate" ref="qDateProxy" v-model="dateOpen" no-parent-event :no-focus="!dateFocus" :no-refocus="!dateFocus" anchor="bottom left" self="top left"' +
+                        ' :offset="[0, 4]" class="m-date-menu" transition-show="jump-down" transition-hide="jump-up">' +
+                    '<q-date :model-value="local" @update:model-value="onDate" :mask="formatVal" today-btn></q-date>' +
+                '</q-menu>' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
             '</q-input>',
         computed: {
@@ -3948,6 +3955,12 @@
                 return this.type === "time" ? "HH:mm" : (this.type === "date" ? "YYYY-MM-DD" : "YYYY-MM-DD HH:mm");
             },
             inputMask() { return this.formatVal.replace(/\w/g, "#"); },
+            // a value typed or chosen, not the empty mask
+            hasValue() { return /\d/.test(String(this.local || "")); },
+            placeholderText() {
+                const text = this.type === "time" ? "Select time" : (this.type === "date" ? "Select date" : "Select date and time");
+                return moqui.l10n ? moqui.l10n.localize(text) : text;
+            },
             sizeVal() { if (this.size && this.size.length) return this.size; return this.type === "time" ? "9" : (this.type === "date" ? "10" : "16"); },
             allRules() {
                 const rules = this.rules ? this.rules.slice() : [];
@@ -3976,7 +3989,14 @@
                 event.stopPropagation();
                 this.onInput(next);
             },
-            onDate(value) { this.onInput(value); if (this.$refs.qDateProxy) this.$refs.qDateProxy.hide(); },
+            // the calendar from the button (focus moves into it) or from a click in the field (the input keeps the focus)
+            openDate(focus) { if (this.disable || !this.hasDate) return; this.dateFocus = !!focus; this.dateOpen = focus ? !this.dateOpen : true; },
+            openFromField(event) {
+                const target = event && event.target;
+                if (target && target.closest && target.closest("button, .q-field__focusable-action, .q-field__append, .q-field__prepend")) return;
+                this.openDate(false);
+            },
+            onDate(value) { this.onInput(value); this.dateOpen = false; },
             onTime(value) { this.onInput(value); if (this.$refs.qTimeProxy) this.$refs.qTimeProxy.hide(); }
         }
     });
@@ -4083,13 +4103,35 @@
         return [text(range[0]), text(Math.max(range[0], range[1] - DAY))];
     };
 
+    // The quick choices of a date filter in a list's filter chip (m-flow-toolbar): a period and offset each, or a range ending
+    // yesterday (before today).
+    moqui.datePresets = [{ label: "Today", period: "day", offset: "0" }, { label: "Yesterday", period: "day", offset: "-1" },
+        { label: "This week", period: "week", offset: "0" }, { label: "Last week", period: "week", offset: "-1" }, { label: "Next week", period: "week", offset: "1" },
+        { label: "This month", period: "month", offset: "0" }, { label: "Last month", period: "month", offset: "-1" }, { label: "Next month", period: "month", offset: "1" },
+        { label: "This quarter", period: "quarter", offset: "0" }, { label: "Last quarter", period: "quarter", offset: "-1" },
+        { label: "This year", period: "year", offset: "0" }, { label: "Last year", period: "year", offset: "-1" }, { label: "Before today", before: true }];
+
     component("m-date-period", {
         name: "mDatePeriod",
+        // in a list's filter chip (m-flow-toolbar) it is the quick choices beside a calendar that picks a range, for date
+        // filters; elsewhere a base date with a period and offset, or a from and thru date
+        inject: { mFlowPop: { default: false } },
         props: { fields: { type: Object, required: true }, name: { type: String, required: true }, id: String, allowEmpty: Boolean,
             fromThruType: { type: String, default: "date" }, form: String, tooltip: String, label: String },
         data() { return { fromThruMode: false, fieldsOriginal: Object.assign({}, this.fields) }; },
         template:
-            '<div v-if="fromThruMode" class="row">' +
+            '<div v-if="mFlowPop" class="m-date-presets row no-wrap" :id="id">' +
+                '<q-list dense class="m-date-presets-list">' +
+                    '<q-item v-for="preset in presets" :key="preset.label" clickable dense :active="presetActive(preset)" active-class="m-date-presets-on" @click="choosePreset(preset)">' +
+                        '<q-item-section>{{preset.text}}</q-item-section></q-item>' +
+                    '<q-item clickable dense class="m-date-presets-any" @click="clearAll"><q-item-section>{{presetLabels.any}}</q-item-section></q-item>' +
+                '</q-list>' +
+                '<div class="m-date-presets-cal column">' +
+                    '<q-date :model-value="rangeValue" @update:model-value="chooseRange" range minimal mask="YYYY-MM-DD" class="m-date-presets-date"></q-date>' +
+                    '<div class="m-date-presets-range">{{rangeText}}</div>' +
+                '</div>' +
+            '</div>' +
+            '<div v-else-if="fromThruMode" class="row">' +
                 '<m-date-time :name="name+\'_from\'" :id="id+\'_from\'" :label="label+\' From\'" :form="form" :type="fromThruType" v-model="fields[name+\'_from\']"></m-date-time>' +
                 '<q-icon class="q-my-auto" name="remove"></q-icon>' +
                 '<m-date-time :name="name+\'_thru\'" :id="id+\'_thru\'" :label="label+\' Thru\'" :form="form" :type="fromThruType" v-model="fields[name+\'_thru\']">' +
@@ -4138,6 +4180,27 @@
             chosenPeriod() { const period = this.fields[this.name + "_period"]; return period === undefined || period === null ? "" : String(period); },
             chosenOffset() { const offset = this.fields[this.name + "_poffset"]; return offset === undefined || offset === null ? "" : String(offset); },
             periodOptions() { return moqui.datePeriods.map((option) => ({ value: option.value, label: locText(option.label) })); },
+            presets() { return moqui.datePresets.map((preset) => Object.assign({ text: locText(preset.label) }, preset)); },
+            presetLabels() { return { any: locText("Any date") }; },
+            // the calendar's range: the from and thru dates, or the dates of the chosen period
+            rangeValue() {
+                const day = (v) => /^\d{4}-\d\d-\d\d/.test(String(v || "")) ? String(v).slice(0, 10) : null;
+                let from = day(this.fields[this.name + "_from"]), thru = day(this.fields[this.name + "_thru"]);
+                if (this.chosenPeriod) {
+                    const range = moqui.periodRange(this.chosenPeriod, this.chosenOffset || "0", this.fields[this.name + "_pdate"]);
+                    if (range) { from = range[0]; thru = range[1]; }
+                }
+                if (from && thru) return from === thru ? from : { from, to: thru };
+                return from || thru || null;
+            },
+            rangeText() {
+                if (this.periodText) return this.periodDates || this.periodText;
+                const from = this.fields[this.name + "_from"], thru = this.fields[this.name + "_thru"];
+                if (!from && !thru) return locText("Any date");
+                if (!from) return locText("Through") + " " + String(thru).slice(0, 10);
+                if (!thru) return locText("From") + " " + String(from).slice(0, 10);
+                return String(from).slice(0, 10) + " – " + String(thru).slice(0, 10);
+            },
             // each offset as the range it gives with the chosen period ("Last 90 Days" for -3 with 30 Days), else This, Last, 2 Back
             offsetOptions() {
                 return moqui.dateOffsets.map((option) => ({ value: option.value,
@@ -4164,6 +4227,28 @@
             },
             hideDate() { if (this.$refs.qDateProxy) this.$refs.qDateProxy.hide(); },
             clearAll() { ["_pdate", "_poffset", "_period", "_from", "_thru"].forEach((suffix) => { this.fields[this.name + suffix] = null; }); },
+            presetActive(preset) {
+                if (preset.before) return !this.chosenPeriod && !this.fields[this.name + "_from"] && String(this.fields[this.name + "_thru"] || "").slice(0, 10) === this.yesterday();
+                return this.chosenPeriod === preset.period && (this.chosenOffset || "0") === preset.offset;
+            },
+            yesterday() {
+                const today = moqui.l10n && moqui.l10n.dayKey ? moqui.l10n.dayKey(Date.now()) : new Date().toISOString().slice(0, 10);
+                return moqui.periodRange("day", "-1", today)[0];
+            },
+            // a quick choice is a period (the server's), or before today a range through yesterday
+            choosePreset(preset) {
+                this.clearAll();
+                if (preset.before) this.fields[this.name + "_thru"] = this.yesterday();
+                else { this.fields[this.name + "_period"] = preset.period; this.fields[this.name + "_poffset"] = preset.offset; }
+            },
+            // a day or a range picked on the calendar
+            chooseRange(value) {
+                this.clearAll();
+                if (!value) return;
+                const from = typeof value === "string" ? value : value.from, thru = typeof value === "string" ? value : value.to;
+                this.fields[this.name + "_from"] = from;
+                this.fields[this.name + "_thru"] = thru;
+            },
             changed(name) { return moqui.equalsOrPlaceholder(this.fields[name], this.fieldsOriginal[name]) ? "" : (this.$q.dark.isActive ? "blue-10" : "blue-1"); }
         },
         mounted() {
