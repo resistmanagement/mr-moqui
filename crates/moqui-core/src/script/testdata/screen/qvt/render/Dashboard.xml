@@ -28,5 +28,10 @@
             <nav-card title="Hidden tile" text="Not shown" link="Orders" condition="showHidden"/>
             <nav-card title="Counted" text="${openCount} open" icon="fa fa-hashtag"/>
         </dashboard>
+        <dashboard id="Periods">
+            <number-card title="Due" value="5" link="Orders">
+                <button-menu text="Today"><link url="Orders?due=today" text="Today"/><link url="Orders?due=week" text="This week"/></button-menu>
+            </number-card>
+        </dashboard>
     </widgets>
 </screen>

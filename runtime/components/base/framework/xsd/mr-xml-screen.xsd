@@ -1739,8 +1739,10 @@ along with this software (see the LICENSE.md file). If not, see
         counts (IronStone style-guide §8.2). In qvt an m-number-card, a q-card flat bordered with the title as text-overline
         and the value as text-h5; in a server-static screen the attributes are bound over the screen's actions data, as a
         label's text is. In html a plain card (the link an anchor); in text "Title: value (delta)". The attributes may
-        hold ${} expressions.
+        hold ${} expressions. A button-menu child, in qvt only, shows in the card's top right corner: the choice the card
+        counts by (Today, Tomorrow, In a week), each link the same screen with its parameter; its clicks stay its own.
     </xs:documentation></xs:annotation><xs:complexType>
+        <xs:sequence><xs:element ref="button-menu" minOccurs="0"/></xs:sequence>
         <xs:attribute name="id" type="xs:string"/>
         <xs:attribute name="title" type="xs:string" use="required"><xs:annotation><xs:documentation>The label, localized
             (Open orders).</xs:documentation></xs:annotation></xs:attribute>

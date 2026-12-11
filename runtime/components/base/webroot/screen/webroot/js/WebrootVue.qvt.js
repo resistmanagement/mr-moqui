@@ -9700,7 +9700,8 @@
     // The number-card element (style-guide §8.2): a q-card flat bordered with the title as text-overline, the value (text-h5 for
     // size md, h6 for sm, h4 for lg), the delta in the tone of numberCardDelta, a sparkline of its recent values (numbers with
     // commas, drawn with moqui.sparklinePath) and the icon; with href the whole card is a link,
-    // m-link for a screen (the shell's setUrl) and a plain anchor when external.
+    // m-link for a screen (the shell's setUrl) and a plain anchor when external. The default slot (a button-menu: the choice the
+    // card counts by) sits in the top right corner, its clicks kept from the card's link.
     component("m-number-card", {
         name: "mNumberCard",
         props: { title: String, value: [String, Number], delta: [String, Number], deltaGood: { type: String, default: "up" },
@@ -9734,6 +9735,7 @@
                             '<svg v-if="sparkPath" class="m-number-card-spark" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true">' +
                                 '<path :d="sparkPath" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"></path></svg>' +
                         '</div>' +
+                        '<div v-if="$slots.default" class="m-number-card-actions" @click.stop.prevent><slot></slot></div>' +
                         '<m-menu-icon v-if="icon" :name="icon" size="sm" class="m-number-card-icon"></m-menu-icon>' +
                     '</q-card-section>' +
                 '</q-card>' +

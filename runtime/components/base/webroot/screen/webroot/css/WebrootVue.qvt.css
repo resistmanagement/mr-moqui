@@ -653,6 +653,8 @@ form.q-form.m-status-form, .m-status-form { display: inline-flex; width: auto; }
 .m-number-card-title.ellipsis { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:break-word; }
 .m-number-card-value { line-height:1.25; font-weight:500; overflow-wrap:anywhere; }
 .m-number-card-icon { opacity:0.6; margin-left:8px; }
+.m-number-card-actions { margin:-6px -8px 0 8px; flex:none; }
+.m-number-card-actions .q-btn-dropdown { font-weight:600; }
 .m-number-card-link .m-number-card { transition:box-shadow 150ms ease, border-color 150ms ease, transform 150ms ease; }
 .m-number-card-link:hover .m-number-card, .m-number-card-link:focus-visible .m-number-card { border-color:var(--q-primary); }
 .m-number-card-link:focus-visible { outline:none; }

@@ -2461,7 +2461,12 @@
                 if (!(found && found.screenUrl)) out.external = true;
             }
         };
-        const numberCard = (n) => {
+        // Its button-menu child (the choice it counts by) follows in the default slot; a condition is a v-if around the card.
+        const numberCardOpen = (n) => {
+            w((at(n, "condition") ? '<template v-if="' + e(X(at(n, "condition"), n, "condition")) + '">' : "") + "<m-number-card" + A(numberCardAttrs(n)) + ">");
+        };
+        const numberCardClose = (n) => { w("</m-number-card>" + (at(n, "condition") ? "</template>" : "") + "\n"); };
+        const numberCardAttrs = (n) => {
             const out = {};
             plainAttr(out, "id", at(n, "id"), n);
             textAttr(out, "title", at(n, "title"), n, true);
@@ -2473,8 +2478,9 @@
             if (at(n, "size")) out.size = at(n, "size");
             plainAttr(out, "sparkline", at(n, "sparkline"), n);
             plainAttr(out, "class", at(n, "style"), n);
-            w(withCondition(n, "<m-number-card" + A(out) + "></m-number-card>\n"));
+            return out;
         };
+        const numberCard = (n) => { w(withCondition(n, "<m-number-card" + A(numberCardAttrs(n)) + "></m-number-card>\n")); };
         // A nav-card as ScreenQvt.js writes it, bound over the scope as a number-card: the title and the text localized, the link
         // a screen link; its child links follow in the default slot, each a text link (st.textLinks), and a condition is a v-if
         // around the card.
@@ -2578,7 +2584,7 @@
             containerDialog, dynamicDialog, dynamicContainer, tree, subscreensPanel, subscreensTabs, image, label: labelWidget,
             link: (n, inField) => link(n, inField), editable, formSingle, formList, rowOpen, colOpen, fieldGroup, fieldGroupClose, quasarColor,
             split, js: js_, widgetFns, imageTag, xmlCondition, sectionPaginate, sectionIterateOpen, buttonMenuOpen, buttonMenuItem, buttonMenuClose, screenContext,
-            numberCard, navCardOpen, navCardClose, dashboardOpen, chatter, recordFiles, splitOpen, htmlView, markdownView, statusBar,
+            numberCard, numberCardOpen, numberCardClose, navCardOpen, navCardClose, dashboardOpen, chatter, recordFiles, splitOpen, htmlView, markdownView, statusBar,
             codeView, reportWidget, mapView
         };
         Object.defineProperty(globalThis, "$mqQvtS", { value: h, configurable: true });
@@ -2739,6 +2745,8 @@
     const linkMacro = stmt((node) => `$s.link(${wlit(node, true)}, ${!!(node.parent && node.parent.name.endsWith("-field"))});\n`);
     const widget = (name, withChildren) => stmt((node) => call(name, node, withChildren));
     // A nav-card: the card, then its child links in its default slot.
+    const numberCardMacro = stmt((node, children) => node.children.length
+        ? `$s.numberCardOpen(${wlit(node, false)});\n${children}$s.numberCardClose(${wlit(node, false)});\n` : `$s.numberCard(${wlit(node, false)});\n`);
     const navCardMacro = stmt((node, children) => `$s.navCardOpen(${wlit(node, false)});\n${children}$s.navCardClose(${wlit(node, false)});\n`);
     const noteMacro = (kind, what) => stmt((node) => `sri.staticNote(${lit(kind)}, ${lit(node.name)}, ${lit(what + " " + (attr(node, "name") || attr(node, "location")) + " was not resolved")});\n`);
 
@@ -2794,7 +2802,7 @@
         // Computed for the viewer on each request, so a screen with one is not a static template (it renders server-merged).
         "report-embed": stmt(() => { throw new Error("report-embed renders data for the viewer, which a static template does not hold"); }),
         "dashboard": dashboardMacro,
-        "number-card": widget("numberCard", false),
+        "number-card": numberCardMacro,
         "nav-card": navCardMacro,
         "status-bar": widget("statusBar", true),
         "chatter": widget("chatter", false),

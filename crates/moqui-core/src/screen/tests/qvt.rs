@@ -212,6 +212,19 @@ fn the_screen_context_and_the_shell_providers() {
     }
 }
 
+/// A number-card's button-menu child (the choice it counts by, as Insights' period) is written in the card's default slot,
+/// so the card shows it in its top right corner; html and text write the card alone.
+#[test]
+fn a_number_card_carries_its_button_menu_in_its_slot() {
+    let out = check("Dashboard", &[]);
+    let at = out.find(r#"<m-number-card title="Due" value="5" href="/Orders"><q-btn-dropdown"#).unwrap_or_else(|| panic!("{out}"));
+    let card = &out[at..];
+    let end = card.find("</m-number-card>").unwrap_or_else(|| panic!("{out}"));
+    assert!(card[..end].contains("This week") && card[..end].contains("</q-btn-dropdown>"), "{out}");
+    let text = render_mode("Dashboard", "", "text", &[]);
+    assert!(text.contains("Due: 5") && !text.contains("This week"), "{text}");
+}
+
 /// `dashboard` is a grid of cells, one per child (a card whose condition is false leaves an empty cell the style sheet
 /// hides), and `number-card` an m-number-card: the title localized and encoded, the value and delta expanded, a link to a
 /// screen as its path with the query, a link elsewhere external, the sparkline passed on. The html mode writes plain cards,

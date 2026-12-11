@@ -2716,16 +2716,21 @@
             }
             return { href, external };
         };
-        const numberCard = (n) => {
-            if (at(n, "condition") && !cond(at(n, "condition"))) return;
+        // Its button-menu child, the choice the card counts by (a period), follows in the default slot, which the card shows in its
+        // top right corner; false, and nothing, for a false condition.
+        const numberCardOpen = (n) => {
+            if (at(n, "condition") && !cond(at(n, "condition"))) return false;
             const value = (text) => (text && text !== "null" ? text : null);
             const { href, external } = cardLink(n);
             w("<m-number-card" + A({
                 id: nodeId(n) || null, title: value(x(at(n, "title"))), value: value(xn(at(n, "value"))), delta: value(xn(at(n, "delta"))),
                 "delta-good": at(n, "delta-good") || null, icon: value(xn(at(n, "icon"))), href, external, size: at(n, "size") || null,
                 sparkline: value(xn(at(n, "sparkline"))), class: xn(at(n, "style")) || null
-            }) + "></m-number-card>\n");
+            }) + ">");
+            return true;
         };
+        const numberCardClose = () => { w("</m-number-card>\n"); };
+        const numberCard = (n) => { if (numberCardOpen(n)) numberCardClose(); };
         // A nav-card (plans/archive/Tools-Fancy.md B6): an m-nav-card with the title and the text localized and the link as a number-card's;
         // its child links follow in the default slot, each a text link (st.textLinks). False, and nothing, for a false condition.
         const navCardOpen = (n) => {
@@ -2763,7 +2768,7 @@
             formList, rowCellOpen, rowCellClose, valueText, sectionPaginate, headerCell, stamp,
             accordion: (id, active) => { st.accordion = id; st.accIndex = 0; st.accActive = active; },
             endAccordion: () => { st.accordion = ""; },
-            quasarColor, icon, iconTag, tooltipTag, tonal, btnKind, js: js_, screenContext, numberCard, navCardOpen, navCardClose, chatter, recordFiles, splitOpen, htmlView, statusBar,
+            quasarColor, icon, iconTag, tooltipTag, tonal, btnKind, js: js_, screenContext, numberCard, numberCardOpen, numberCardClose, navCardOpen, navCardClose, chatter, recordFiles, splitOpen, htmlView, statusBar,
             markdownView,
             codeView
         };
@@ -3369,6 +3374,13 @@
         const inField = node.parent && node.parent.name.endsWith("-field");
         return `$v.link(${wlit(node, true)}, ${inField});\n`;
     });
+    // A number-card: the card, then its button-menu (a choice it counts by) in its default slot.
+    const numberCardMacro = stmt((node, children) => js`
+        if ($v.numberCardOpen(${wlit(node, false)})) {
+            ${children}
+            $v.numberCardClose();
+        }
+    `);
     // A nav-card: the card, then its child links in its default slot.
     const navCardMacro = stmt((node, children) => js`
         if ($v.navCardOpen(${wlit(node, false)})) {
@@ -3443,7 +3455,7 @@
         "map-view": mapViewWidget,
         "report-embed": reportWidget,
         "dashboard": dashboardMacro,
-        "number-card": widget("numberCard", false),
+        "number-card": numberCardMacro,
         "nav-card": navCardMacro,
         "chatter": widget("chatter", false),
         "record-files": widget("recordFiles", false),

@@ -1883,6 +1883,8 @@ fn a_number_card_carries_its_link() {
             card("Revenue {{x}} & more", ""),
             card("Plain", ""),
             card("Held orders", "/Orders?statusId=Held"),
+            // a card's button-menu child is the browser's; tui keeps the card and its link
+            card("Due", "/Orders"),
         ],
         "{body}"
     );

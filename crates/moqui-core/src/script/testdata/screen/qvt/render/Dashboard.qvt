@@ -14,3 +14,8 @@
 </div><div class="m-dashboard-item"><m-nav-card id="Late" title="Late" href="https://example.com/late" external class="wide"></m-nav-card>
 </div><div class="m-dashboard-item"></div><div class="m-dashboard-item"><m-nav-card title="Counted" text="42 open" icon="fa fa-hashtag"></m-nav-card>
 </div></div>
+<div id="Periods" class="m-dashboard q-mx-sm"><div class="m-dashboard-item"><m-number-card title="Due" value="5" href="/Orders"><q-btn-dropdown dense unelevated no-caps toggle-aria-label="Today" content-class="m-button-menu" class="m-btn-tonal text-primary"><template v-slot:label>Today</template><q-list><q-item class="m-button-menu-item"><q-item-section><m-link href="/Orders?due=today"><q-btn dense unelevated no-caps class="m-btn-tonal text-primary m-link">Today</q-btn></m-link>
+</q-item-section></q-item><q-item class="m-button-menu-item"><q-item-section><m-link href="/Orders?due=week"><q-btn dense unelevated no-caps class="m-btn-tonal text-primary m-link">This week</q-btn></m-link>
+</q-item-section></q-item></q-list></q-btn-dropdown>
+</m-number-card>
+</div></div>

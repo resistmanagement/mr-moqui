@@ -11294,8 +11294,8 @@
               }, 8, ["class"]))
             }
         } },
-        "m-number-card": { hash: "3dd0e8f", make: function (Vue) {
-            const { toDisplayString: _toDisplayString, createElementVNode: _createElementVNode, normalizeClass: _normalizeClass, resolveComponent: _resolveComponent, createVNode: _createVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, createBlock: _createBlock, withCtx: _withCtx, resolveDynamicComponent: _resolveDynamicComponent } = Vue
+        "m-number-card": { hash: "4595b5b1", make: function (Vue) {
+            const { toDisplayString: _toDisplayString, createElementVNode: _createElementVNode, normalizeClass: _normalizeClass, resolveComponent: _resolveComponent, createVNode: _createVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderSlot: _renderSlot, withModifiers: _withModifiers, createBlock: _createBlock, withCtx: _withCtx, resolveDynamicComponent: _resolveDynamicComponent } = Vue
 
             return function render(_ctx, _cache) {
               const _component_q_icon = _resolveComponent("q-icon")
@@ -11355,22 +11355,31 @@
                                 ]))
                               : _createCommentVNode("", true)
                           ]),
+                          (_ctx.$slots.default)
+                            ? (_openBlock(), _createElementBlock("div", {
+                                key: 0,
+                                class: "m-number-card-actions",
+                                onClick: _withModifiers(() => {}, ["stop","prevent"])
+                              }, [
+                                _renderSlot(_ctx.$slots, "default")
+                              ], 8, ["onClick"]))
+                            : _createCommentVNode("", true),
                           (_ctx.icon)
                             ? (_openBlock(), _createBlock(_component_m_menu_icon, {
-                                key: 0,
+                                key: 1,
                                 name: _ctx.icon,
                                 size: "sm",
                                 class: "m-number-card-icon"
                               }, null, 8, ["name"]))
                             : _createCommentVNode("", true)
                         ]),
-                        _: 1
+                        _: 3
                       })
                     ]),
-                    _: 1
+                    _: 3
                   }, 8, ["class"])
                 ]),
-                _: 1
+                _: 3
               }, 8, ["href", "class"]))
             }
         } },
