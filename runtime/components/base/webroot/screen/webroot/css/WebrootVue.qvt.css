@@ -1560,6 +1560,30 @@ html.m-call-panel-open #m-canvas > .q-page, html.m-call-panel-open .m-shell-view
 .m-flow-filterlist { max-height: 320px; overflow: auto; }
 .m-flow-filterlist .q-item { min-height: 36px; border-radius: 8px; color: var(--m-flow-text); font-size: 14px; }
 .m-flow-pop-body { width: 360px; padding: 12px 16px 16px; }
+/* a drop-down's menu (m-drop-down): with several values a check box on each option and Clear selected at its end */
+.m-select-opt-check { padding-right: 8px !important; min-width: 0 !important; }
+/* the values chosen in a drop-down that takes several: plain text, each with a small x to take it away */
+.m-select-val { display: inline-flex; align-items: center; gap: 2px; margin: 2px 10px 2px 0; font-size: 14px; line-height: 20px; white-space: nowrap; }
+.m-select-val-x { font-size: 14px; border-radius: 4px; cursor: pointer; color: rgba(0, 0, 0, 0.5); }
+.m-select-val-x:hover { color: rgba(0, 0, 0, 0.87); background: rgba(0, 0, 0, 0.06); }
+.m-select-opt-check .q-checkbox, .m-select-list-check { pointer-events: none; }
+.m-select-clear { display: flex; align-items: center; gap: 6px; padding: 10px 14px; border-top: 1px solid rgba(0, 0, 0, 0.12); cursor: pointer;
+    font-size: 14px; color: rgba(0, 0, 0, 0.6); position: sticky; bottom: 0; background: inherit; }
+.m-select-clear:hover, .m-select-clear:focus-visible { color: var(--q-primary); outline: none; }
+/* a drop-down in a list's filter chip: a search over a list to tick (m-drop-down in m-flow-toolbar) */
+.m-flow-pop-body:has(.m-select-list) { width: 300px; padding: 8px 8px 12px; }
+.m-flow-pop-body:has(.m-select-list) > .m-flow-field > .q-ma-sm { margin: 0; }
+.m-flow-pop-body:has(.m-select-list) .m-flow-pop-actions { padding: 0 8px; }
+.m-select-list-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 10px; border-bottom: 1px solid rgba(0, 0, 0, 0.12); margin-bottom: 4px; cursor: text; }
+.m-select-list-icon { color: rgba(0, 0, 0, 0.5); }
+.m-select-list-search { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; font: inherit; font-size: 14px; color: inherit; padding: 0; }
+.m-select-list-items { max-height: 288px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.m-select-list-item { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 4px 6px 8px; border-radius: 8px; cursor: pointer;
+    font-size: 14px; line-height: 20px; outline: none; }
+.m-select-list-item:hover, .m-select-list-item:focus-visible { background: rgba(0, 0, 0, 0.05); }
+.m-select-list-item--on { background: rgba(25, 118, 210, 0.08); }
+.m-select-list-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-select-list-empty { padding: 10px 8px; font-size: 14px; color: rgba(0, 0, 0, 0.5); }
 /* a date filter in a chip: its quick choices beside a range calendar (m-date-period) */
 .m-flow-pop-body:has(.m-date-presets) { width: auto; }
 .m-date-presets { gap: 12px; align-items: flex-start; }

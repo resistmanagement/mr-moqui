@@ -116,14 +116,21 @@ impl EntityFind {
             context.extend(defaults.clone());
         }
         // nor an order from the input on a field it takes no condition on (a skip-fields one too, SEC-AI-08)
+        // a list of fields (orderByField given more than once, as a list's toolbar sends a two-field order) is in its order
         let order_by = input
             .get("orderByField")
-            .map(to_plain_string)
+            .map(|value| match value {
+                Value::List(items) => items.iter().map(to_plain_string).collect::<Vec<_>>().join(","),
+                other => to_plain_string(other),
+            })
             .map(|text| {
+                // a skip-fields field the screen's own default-order-by names may still order the list (Contacts sorts by
+                // last name and searches it its own way); others may not
+                let ordered_by_default: BTreeSet<String> = default_order_by.split(',').map(order_field_name).collect();
                 text.split(',')
                     .filter(|part| {
                         let name = order_field_name(part);
-                        !access.hidden(&name) && !skip.contains(&name)
+                        !access.hidden(&name) && (!skip.contains(&name) || ordered_by_default.contains(&name))
                     })
                     .collect::<Vec<_>>()
                     .join(",")
@@ -346,7 +353,28 @@ fn text_condition(name: &str, field: &SearchField, input: &BTreeMap<String, Valu
     };
     let text = to_plain_string(&value);
     let condition = match op.as_str() {
+        // several values chosen (a drop-down with allow-multiple): any of them, as Java's factory makes an equals of a collection IN
+        "equals" if !value_empty && matches!(&value, Value::List(items) if items.len() > 1) => {
+            let Value::List(items) = &value else { unreachable!() };
+            let mut typed = Vec::with_capacity(items.len());
+            for item in items {
+                typed.push(match item {
+                    Value::String(raw) => reported(field, convert(raw, field))?,
+                    other => other.clone(),
+                });
+            }
+            if not {
+                or_null(name, Condition::not_in(name, typed))
+            } else {
+                Condition::is_in(name, typed)
+            }
+        }
         "equals" if !value_empty => {
+            // one value chosen in a drop-down that allows several is that value
+            let value = match &value {
+                Value::List(items) if items.len() == 1 => items[0].clone(),
+                other => other.clone(),
+            };
             let typed = match &value {
                 Value::String(raw) => reported(field, convert(raw, field))?,
                 other => other.clone(),

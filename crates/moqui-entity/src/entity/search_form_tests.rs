@@ -76,6 +76,58 @@ fn operators_build_the_conditions_java_builds() {
 }
 
 #[test]
+fn an_order_given_as_a_list_keeps_its_fields_in_order() {
+    let mut input = BTreeMap::new();
+    input.insert(
+        "orderByField".to_string(),
+        Value::List(vec![Value::string("testMedium"), Value::string("-testId")]),
+    );
+    let found = find().search_form_map(&input, &BTreeMap::new(), "", "", false).unwrap();
+    assert_eq!(found.context.get("orderByField"), Some(&Value::string("testMedium,-testId")));
+}
+
+#[test]
+fn a_skipped_field_orders_only_when_the_default_order_names_it() {
+    let order = |default_order_by: &str| {
+        let input = input(&[("orderByField", "testMedium,testId")]);
+        let found = find().search_form_map(&input, &BTreeMap::new(), "testMedium", default_order_by, false).unwrap();
+        found.context.get("orderByField").cloned()
+    };
+    assert_eq!(order("testMedium"), Some(Value::string("testMedium,testId")));
+    assert_eq!(order("testId"), Some(Value::string("testId")));
+}
+
+#[test]
+fn several_values_of_a_field_are_any_of_them() {
+    // a drop-down with allow-multiple posts a list: two values or more are IN (with not, NOT IN or null), one is equals
+    let list = |items: &[&str]| Value::List(items.iter().map(|item| Value::string(*item)).collect());
+    let mut two = BTreeMap::new();
+    two.insert("testId".to_string(), list(&["A", "B"]));
+    let found = find().search_form_map(&two, &BTreeMap::new(), "", "", false).unwrap();
+    assert_eq!(
+        conditions(&found),
+        [Condition::is_in("testId", vec![Value::string("A"), Value::string("B")])]
+    );
+    two.insert("testId_not".to_string(), Value::string("Y"));
+    let found = find().search_form_map(&two, &BTreeMap::new(), "", "", false).unwrap();
+    assert_eq!(
+        conditions(&found),
+        [Condition::or(vec![
+            Condition::not_in("testId", vec![Value::string("A"), Value::string("B")]),
+            Condition::is_null("testId")
+        ])]
+    );
+    let mut one = BTreeMap::new();
+    one.insert("testId".to_string(), list(&["A"]));
+    let found = find().search_form_map(&one, &BTreeMap::new(), "", "", false).unwrap();
+    assert_eq!(conditions(&found), [Condition::equals("testId", Value::string("A"))]);
+    let mut none = BTreeMap::new();
+    none.insert("testId".to_string(), list(&[]));
+    let found = find().search_form_map(&none, &BTreeMap::new(), "", "", false).unwrap();
+    assert!(conditions(&found).is_empty());
+}
+
+#[test]
 fn ignore_case_is_not_for_in_and_not_also_finds_the_empty_rows() {
     // Java attaches `_ic` to equals, like, contains and begins only.
     assert_eq!(

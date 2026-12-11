@@ -69,8 +69,12 @@ pub(crate) fn comparison(field: &str, operator: &str, value: Value) -> Result<Co
     let operator = normalized_operator(operator);
     let condition = match operator {
         "equals" | "=" if value.is_null() => Condition::is_null(field),
+        // equals of a list is any of its values, and not-equals none of them, as Java's factory makes an equals of a collection
+        // IN: a drop-down with allow-multiple posts a list, one value or several
+        "equals" | "=" if matches!(value, Value::List(_)) => Condition::is_in(field, list_values(value)),
         "equals" | "=" => Condition::equals(field, value),
         "not-equals" | "!=" | "<>" if value.is_null() => Condition::is_not_null(field),
+        "not-equals" | "!=" | "<>" if matches!(value, Value::List(_)) => Condition::not_in(field, list_values(value)),
         "not-equals" | "!=" | "<>" => Condition::not_equals(field, value),
         "less" | "<" => Condition::less(field, value),
         "greater" | ">" => Condition::greater(field, value),
@@ -624,4 +628,27 @@ fn get_data_documents(call: &mut Call<'_>) -> Result<Ret, HostError> {
     let documents = crate::entity::document::data_documents(&facade, &call.text_or_empty(0), condition, from, thru)
         .map_err(HostError::Lib)?;
     Ok(Ret::Value(Value::List(documents.into_iter().map(Value::Map).collect())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equals_of_a_list_is_any_of_its_values() {
+        // a drop-down with allow-multiple posts a list: equals of it is IN, not-equals NOT IN, as Java's factory
+        let list = Value::List(vec![Value::string("A"), Value::string("B")]);
+        assert_eq!(
+            comparison("statusId", "equals", list.clone()).unwrap(),
+            Condition::is_in("statusId", vec![Value::string("A"), Value::string("B")])
+        );
+        assert_eq!(
+            comparison("statusId", "not-equals", list).unwrap(),
+            Condition::not_in("statusId", vec![Value::string("A"), Value::string("B")])
+        );
+        assert_eq!(
+            comparison("statusId", "", Value::string("A")).unwrap(),
+            Condition::equals("statusId", Value::string("A"))
+        );
+    }
 }

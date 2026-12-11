@@ -3399,7 +3399,7 @@
                 this.submit();
             },
             // Enter in a text field applies; in a drop-down it picks an option
-            enterApply(event) { if (!(event.target && event.target.closest && event.target.closest(".q-select"))) this.apply(); },
+            enterApply(event) { if (!(event.target && event.target.closest && event.target.closest(".q-select, .m-select-list"))) this.apply(); },
             apply() {
                 this.open = null;
                 this.drawer = false;
@@ -4461,28 +4461,99 @@
             // added after the server's (the mobile app's phone contacts in Chat's new-chat pickers)
             optionsExtra: Function },
         emits: ["update:modelValue"],
-        data() { return { curOptions: this.options, allOptions: this.options, lastSearch: null, loading: false }; },
-        // Selected text stays visible: hide-selected suppresses the chips as well as a single value.
+        // in a list's filter chip (m-flow-toolbar provides mFlowPop) the options are a list to tick, with a search above them
+        inject: { mFlowPop: { default: false } },
+        data() { return { curOptions: this.options, allOptions: this.options, lastSearch: null, loading: false, listSearch: "" }; },
+        // Selected text stays visible: hide-selected suppresses the chips as well as a single value. The menu opens under the field
+        // (m-select-menu for a theme); with several values each option has a check box and the menu ends with Clear selected.
         template:
-            '<q-select ref="qSelect" :model-value="modelValue" @update:model-value="handleInput"' +
+            '<div v-if="inline" class="m-select-list" :id="id">' +
+                '<label v-if="showSearch" class="m-select-list-head"><q-icon name="search" size="18px" class="m-select-list-icon"></q-icon>' +
+                    '<input ref="listInput" v-model="listSearch" class="m-select-list-search" type="text" autocomplete="off" :placeholder="t(\'Search\')"' +
+                        ' :aria-label="label ? t(\'Search\') + \' \' + label : t(\'Search\')" @keydown.down.prevent="focusItem(0)" @keydown.enter.prevent.stop></label>' +
+                '<div class="m-select-list-items" role="listbox" :aria-label="label || name" :aria-multiselectable="multiple ? \'true\' : undefined">' +
+                    '<div v-for="(opt, index) in listOptions" :key="String(opt.value)" role="option" tabindex="-1" class="m-select-list-item"' +
+                            ' :class="{\'m-select-list-item--on\': isChosen(opt.value)}" :aria-selected="isChosen(opt.value) ? \'true\' : \'false\'"' +
+                            ' @click="toggleValue(opt.value)" @keydown.enter.prevent.stop="toggleValue(opt.value)" @keydown.space.prevent="toggleValue(opt.value)"' +
+                            ' @keydown.down.prevent="focusItem(index + 1)" @keydown.up.prevent="focusItem(index - 1)">' +
+                        '<q-checkbox v-if="multiple" dense size="xs" :model-value="isChosen(opt.value)" tabindex="-1" class="m-select-list-check"></q-checkbox>' +
+                        '<q-radio v-else dense size="xs" :model-value="isChosen(opt.value) ? \'on\' : \'\'" val="on" tabindex="-1" class="m-select-list-check"></q-radio>' +
+                        '<span class="m-select-list-label">{{opt.label}}</span>' +
+                    '</div>' +
+                    '<div v-if="!listOptions.length" class="m-select-list-empty">{{loading ? t(\'Loading\') : t(\'No results\')}}</div>' +
+                '</div>' +
+            '</div>' +
+            '<q-select v-else ref="qSelect" :model-value="modelValue" @update:model-value="handleInput"' +
                     ' dense outlined options-dense use-input :use-chips="multiple" :name="name" :for="id" :form="form"' +
                     ' :input-debounce="serverSearch ? serverDelay : 100" @filter="filterFn" :clearable="allowEmpty||multiple" :disable="disable"' +
                     ' :multiple="multiple" :emit-value="!onSelectGoTo" map-options behavior="menu" :new-value-mode="combo ? \'add-unique\' : undefined"' +
+                    ' :menu-offset="[0, 4]" :popup-content-class="multiple ? \'m-select-menu m-select-menu--multi\' : \'m-select-menu\'" @popup-hide="onPopupHide"' +
                     ' :rules="[val => (required ? hasValue(val) : (allowEmpty||multiple||combo||val===\'\'||(val&&val.length)))||t(\'Please select an option\')]"' +
                     ' stack-label hide-bottom-space no-error-icon :label="label || undefined" :loading="loading" :bg-color="bg" :options="curOptions" v-bind="errorAttrs">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
+                '<template v-if="multiple" v-slot:selected-item="scope"><span class="m-select-val">{{scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt}}' +
+                    '<q-icon v-if="!disable" name="close" class="m-select-val-x" role="button" :aria-label="t(\'Remove\') + \' \' + (scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt)"' +
+                        ' @click.stop="scope.removeAtIndex(scope.index)"></q-icon></span></template>' +
+                '<template v-if="multiple" v-slot:option="scope"><q-item v-bind="scope.itemProps" class="m-select-opt">' +
+                    '<q-item-section side class="m-select-opt-check"><q-checkbox dense size="xs" :model-value="scope.selected" tabindex="-1"></q-checkbox></q-item-section>' +
+                    '<q-item-section><q-item-label>{{scope.opt && scope.opt.label !== undefined ? scope.opt.label : scope.opt}}</q-item-label></q-item-section></q-item></template>' +
+                '<template v-if="multiple" v-slot:after-options><div v-if="hasValue(modelValue)" class="m-select-clear" role="button" tabindex="0"' +
+                    ' @click.stop="clearChosen" @keydown.enter.prevent.stop="clearChosen"><q-icon name="close" size="16px"></q-icon>{{t(\'Clear selected\')}}</div></template>' +
                 '<template v-slot:no-option><q-item><q-item-section class="text-grey">No results</q-item-section></q-item></template>' +
                 '<template v-if="$slots.after" v-slot:after><slot name="after"></slot></template>' +
             '</q-select>',
+        computed: {
+            inline() { return !!this.mFlowPop && !this.combo && !this.onSelectGoTo; },
+            // a short list (Yes / No, a few priorities) needs no search above it
+            showSearch() { return !!this.serverSearch || ((this.allOptions || []).length > 6); },
+            // the options the list shows: the server's for what was typed, else those whose label has it
+            listOptions() {
+                const all = (this.serverSearch ? this.curOptions : this.allOptions) || [];
+                const shown = all.filter((option) => option && option.value !== null && option.value !== undefined && option.value !== "");
+                const needle = this.listSearch.trim().toLowerCase();
+                if (!needle || this.serverSearch) return shown;
+                return shown.filter((option) => String(option.label).toLowerCase().indexOf(needle) >= 0);
+            },
+            chosenValues() {
+                const value = this.modelValue;
+                if (Array.isArray(value)) return value.map(String);
+                if (value === null || value === undefined || value === "") return [];
+                return this.multiple ? String(value).split(",") : [String(value)];
+            }
+        },
         watch: { options(list) {
             // A parent form render can recreate its empty initial-options array. The remote search owns
             // its loaded pages; do not discard them when that unchanged seed is rendered again.
             if (this.serverSearch && this.optionsUrl) {
                 if (list && list.length) this.setNewOptions(list);
             } else { this.curOptions = list; this.allOptions = list; }
+        },
+        // the list in a filter chip asks the server for what was typed, after a pause
+        listSearch(term) {
+            if (!this.inline || !this.serverSearch) return;
+            clearTimeout(this.listTimer);
+            this.listTimer = setTimeout(() => this.populateFromUrl({ term }), this.serverDelay);
         } },
         methods: {
             t(text) { return moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text; },
+            isChosen(value) { return this.chosenValues.indexOf(String(value)) >= 0; },
+            // a tick adds or takes away a value; with one value allowed a choice replaces the last, and a second click clears it
+            toggleValue(value) {
+                if (this.multiple) {
+                    const chosen = this.chosenValues.slice();
+                    const index = chosen.indexOf(String(value));
+                    if (index >= 0) chosen.splice(index, 1); else chosen.push(String(value));
+                    this.$emit("update:modelValue", chosen);
+                } else this.$emit("update:modelValue", this.isChosen(value) ? null : value);
+            },
+            focusItem(index) {
+                const items = this.$el && this.$el.querySelectorAll ? this.$el.querySelectorAll(".m-select-list-item") : [];
+                if (index < 0) { if (this.$refs.listInput) this.$refs.listInput.focus(); return; }
+                if (items[Math.min(index, items.length - 1)]) items[Math.min(index, items.length - 1)].focus();
+            },
+            clearChosen() { this.$emit("update:modelValue", null); this.maybeSubmit(); },
+            // what was typed to find values goes when the menu closes, so the field shows only the values chosen
+            onPopupHide() { const select = this.$refs.qSelect; if (this.multiple && select && select.updateInputValue) select.updateInputValue("", true); },
             hasValue(value) { return Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined && value !== ""; },
             handleInput(value) {
                 if (this.onSelectGoTo && this.onSelectGoTo.length) {
@@ -4592,7 +4663,14 @@
                 } else this.$emit("update:modelValue", null);
             },
         },
+        beforeUnmount() { clearTimeout(this.listTimer); },
         mounted() {
+            if (this.inline) {
+                // the list shows the options at once: the server's first page, or all of them
+                if (this.optionsUrl && this.optionsUrl.length) this.populateFromUrl(this.serverSearch ? { term: "" } : undefined);
+                this.$nextTick(() => { if (this.$refs.listInput) this.$refs.listInput.focus(); else this.focusItem(0); });
+                return;
+            }
             const input = this.$el && this.$el.querySelector && this.$el.querySelector("input");
             if (input) quickEntry(this.$el, input, () => this.loading);
             if (this.serverSearch && !this.optionsUrl) console.error("m-drop-down in form " + this.form + " has no options-url but has server-search");

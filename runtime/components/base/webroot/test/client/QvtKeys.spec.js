@@ -117,6 +117,55 @@ feature("date keys step an m-date-time input; its q-date and q-time keep their o
     },
 })
 
+feature("a drop-down in a list's filter chip is a list to tick: several values, a search, keys, and one value as radio buttons", {
+    expect() {
+        const eight = "[{value:'AL',label:'Alabama'},{value:'AK',label:'Alaska'},{value:'AZ',label:'Arizona'},{value:'AR',label:'Arkansas'}," +
+            "{value:'CA',label:'California'},{value:'CO',label:'Colorado'},{value:'CT',label:'Connecticut'},{value:'DE',label:'Delaware'}]"
+        // the list toolbar (m-flow-toolbar) provides mFlowPop to the fields in its chips; this stands in for it
+        const page = mount(`<div><test-flow-pop><m-drop-down id="many" name="many" v-model="many" multiple :options="${eight}"></m-drop-down></test-flow-pop>
+            <test-flow-pop><m-drop-down id="one" name="one" v-model="one" allow-empty :options="${states}"></m-drop-down></test-flow-pop></div>`,
+            { many: null, one: null },
+            `moqui.qvt.components["test-flow-pop"] = { provide() { return { mFlowPop: true }; }, template: "<div><slot></slot></div>" };`)
+        const item = (list, n) => `#${list} .m-select-list-item:nth-child(${n})`
+        page.locator(item("many", 1)).click()
+        page.locator(item("many", 3)).click()
+        assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AL", "AZ"], "each tick adds its value")
+        page.locator(item("many", 1)).click()
+        assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AZ"], "a second tick takes the value away")
+        assert.equal(page.evaluate(() => document.querySelectorAll("#many .m-select-list-item--on").length), 1, "the chosen row is marked")
+        page.locator("#many input").fill("alas")
+        page.waitFor(() => document.querySelectorAll("#many .m-select-list-item").length === 1)
+        page.locator("#many input").press("ArrowDown")
+        page.keyboard.press(" ")
+        assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AZ", "AK"], "ARROW DOWN from the search reaches the list, SPACE ticks")
+        page.keyboard.press("Enter")
+        assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AZ"], "ENTER on a row ticks it too, and does not apply the filter")
+        assert.equal(page.evaluate(() => document.querySelector("#one .m-select-list-search")), null, "a short list has no search")
+        assert.equal(page.evaluate(() => document.querySelectorAll("#one .q-radio").length), 3, "one value is chosen with radio buttons")
+        page.locator(item("one", 2)).click()
+        assert.equal(page.evaluate(() => window.vm.one), "AK")
+        page.locator(item("one", 3)).click()
+        assert.equal(page.evaluate(() => window.vm.one), "AZ", "a choice replaces the last")
+        page.locator(item("one", 3)).click()
+        assert.equal(page.evaluate(() => window.vm.one), null, "clicking the chosen one again clears it")
+    },
+})
+
+feature("a drop-down that takes several shows a check box on each option and Clear selected, and plain values with an x", {
+    expect() {
+        const page = mount(`<div><m-drop-down id="many" name="many" v-model="many" multiple :options="${states}"></m-drop-down></div>`, { many: ["AK"] })
+        page.locator("#many").click()
+        page.getByRole("option", { name: "Alabama" }).click()
+        assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AK", "AL"])
+        assert.equal(page.evaluate(() => document.querySelectorAll(".m-select-menu .q-checkbox").length), 3, "each option has a check box")
+        assert.equal(page.evaluate(() => Array.from(document.querySelectorAll(".m-select-val")).map((v) => v.firstChild.textContent).join("|")), "Alaska|Alabama")
+        page.evaluate(() => { document.querySelector(".m-select-val .m-select-val-x").click(); return true })
+        assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AL"], "the x takes its value away")
+        page.getByRole("button", { name: "Clear selected" }).click()
+        page.waitFor(() => !window.vm.many || window.vm.many.length === 0)
+    },
+})
+
 feature("remote choices retain a selection through form renders and search pages, and clear it for changed dependencies", {
     expect() {
         const page = mount(`<div><m-drop-down id="remote" name="remote" v-model="fields.one" allow-empty server-search :server-min-length="0"
@@ -152,7 +201,8 @@ feature("remote choices retain a selection through form renders and search pages
 
         // A multiple selection must be visible before submit, after a parent render, and after a refused save.
         const chipLabel = () => page.evaluate(()=>{
-            const chip=document.querySelector('#multiple-remote').closest('.q-field').querySelector('.q-chip');
+            // a value chosen in a drop-down that takes several shows as plain text with a small x (m-select-val), not a chip
+            const chip=document.querySelector('#multiple-remote').closest('.q-field').querySelector('.m-select-val');
             return chip && chip.getBoundingClientRect().width>0 ? chip.textContent : '';
         })
         page.locator("#multiple-remote").fill("Zebra")
