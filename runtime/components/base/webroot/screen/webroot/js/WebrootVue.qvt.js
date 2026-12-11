@@ -1124,7 +1124,10 @@
             let text = value === null || value === undefined || value === "" ? (none === undefined || none === null ? "" : String(none)) : value;
             if (Array.isArray(text)) return multiple ? text.map(String) : text.length ? String(text[0]) : "";
             text = String(text);
-            if (text.charAt(0) === "[") text = text.substring(1, text.length - 1).replace(/ /g, "");
+            const listed = text.charAt(0) === "[";
+            if (listed) text = text.substring(1, text.length - 1).replace(/ /g, "");
+            // a single choice's text stays whole, commas and all (Smith, John); of a list value, its first part
+            if (!multiple && !listed) return text;
             const list = text ? text.split(",") : [];
             return multiple ? list : list.length ? list[0] : "";
         },

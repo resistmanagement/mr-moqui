@@ -613,7 +613,8 @@ test("the helpers a template calls", () => {
     assert.equal(mq.parseNumber("1,234.5"), 1234.5);
     assert.equal(mq.parseNumber("1,234"), 1234);
     assert.deepEqual(mq.cur("A,B", true, ""), ["A", "B"]);
-    assert.equal(mq.cur("A,B", false, ""), "A");
+    // a single choice's text stays whole, commas and all (a contact named "Smith, John"); a list value gives its first part
+    assert.equal(mq.cur("Smith, John", false, ""), "Smith, John");
     assert.equal(mq.cur("[A, B]", false, ""), "A");
     assert.equal(mq.cur(null, false, "N/A"), "N/A");
     assert.deepEqual(mq.cur(["x"], true, ""), ["x"]);

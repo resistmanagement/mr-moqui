@@ -12213,7 +12213,7 @@ module.exports = {
             // chat's mail line, by room
             folded: {}, feed: { view: null, list: [], next: null, loading: false, loaded: false, seq: 0 }, mailLines: {},
             // a dm link's unsaved message to people with no direct chat yet: {userIds, name, text, busy, encrypted}
-            pendingDirect: null,
+            pendingDirect: null, composeOpened: null,
             // that message, sent by the room once createDirect made it: {roomId, body}
             firstMessage: null,
             // my other devices' requests to verify with this one (a new device being set up, §6.5), dismissed here, and those
@@ -12333,8 +12333,23 @@ module.exports = {
         },
         // All: Pinned, then Recent, Phone (the rooms of a phone number, CrtExternal) and Bridged (rooms a bridge carries to
         // another network), each folding (Comms-Messaging §3); a group's label shows when there is more than one
+        // the sections rail (an app's choice, moqui.chatRail = 'sections', or rail=sections in the URL): a team chat as
+        // Channels (the rooms, pinned first) and Direct messages, each with its action at its foot (Add channel, Send direct
+        // message), no filter chips, no rooms of a record (CrtRecord: the app shows those with it) and none the app hides
+        // (moqui.chatRailHide)
+        railSections() { return this.params.rail === 'sections' || (typeof moqui !== 'undefined' && moqui.chatRail === 'sections'); },
         groups() {
             const shown = this.shownRooms;
+            if (this.railSections && !String(this.search || '').trim()) {
+                const byPin = (a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0);
+                // an app may keep its own rooms out of the team rail (moqui.chatRailHide(room), as plete its client chats)
+                const hide = typeof moqui !== 'undefined' && typeof moqui.chatRailHide === 'function' ? moqui.chatRailHide : () => false;
+                const channels = shown.filter((room) => (room.roomTypeEnumId === 'CrtPrivate' || room.roomTypeEnumId === 'CrtPublic') && !room.record && !hide(room)).sort(byPin);
+                const direct = shown.filter((room) => room.roomTypeEnumId === 'CrtDirect' || room.roomTypeEnumId === 'CrtExternal').sort(byPin);
+                const unreadOf = (rows) => rows.filter((room) => this.countsOf(room).unread || this.countsOf(room).mentions).length;
+                return [{ key: 'channels', label: t('Channels'), rows: channels, unread: unreadOf(channels), action: { label: t('Add channel'), run: () => this.openNewRoom() } },
+                    { key: 'direct', label: t('Direct messages'), rows: direct, unread: unreadOf(direct), action: { label: t('Send direct message'), run: () => this.openNewDirect() } }];
+            }
             if (this.filter !== 'all' || String(this.search || '').trim()) return [{ key: 'found', label: null, rows: shown }];
             const pinned = shown.filter((room) => room.isPinned);
             const rest = shown.filter((room) => !room.isPinned);
@@ -12609,6 +12624,11 @@ module.exports = {
                 return;
             }
             if (p.shareText) { this.share = { open: true, text: String(p.shareText).slice(0, 4000), roomId: null }; return; }
+            // an app's Create new: compose=room opens New room, compose=direct New direct message, once per link
+            if ((p.compose === 'room' || p.compose === 'direct') && this.composeOpened !== p.compose + (p.chatRoomId || '')) {
+                this.composeOpened = p.compose + (p.chatRoomId || '');
+                this.$nextTick(() => { if (p.compose === 'room') this.openNewRoom(); else this.openNewDirect(); });
+            } else if (!p.compose) this.composeOpened = null;
             this.roomId = p.chatRoomId || null;
             this.seq = p.eventSeq ? Number(p.eventSeq) : null;
             this.thread = p.thread ? Number(p.thread) : null;
@@ -13135,10 +13155,10 @@ module.exports = {
                       style: _normalizeStyle({height: _ctx.height + 'px'})
                     }, [
                       _withDirectives(_createElementVNode("div", {
-                        class: "column no-wrap",
+                        class: _normalizeClass(["column no-wrap m-chat-rail", _ctx.railSections ? 'm-chat-rail-sections' : '']),
                         style: _normalizeStyle(_ctx.stacked ? 'width:100%' : 'width:300px;min-width:300px')
                       }, [
-                        _createElementVNode("div", { class: "row items-center no-wrap q-px-sm q-pt-sm q-pb-xs" }, [
+                        _createElementVNode("div", { class: "row items-center no-wrap q-px-sm q-pt-sm q-pb-xs m-chat-rail-head" }, [
                           _createVNode(_component_q_btn, {
                             flat: "",
                             dense: "",
@@ -13480,7 +13500,7 @@ module.exports = {
                           }, 8, ["aria-label"])
                         ]),
                         _createElementVNode("div", {
-                          class: "q-px-sm q-pb-xs",
+                          class: "q-px-sm q-pb-xs m-chat-rail-find",
                           onKeydown: _withKeys($event => (_ctx.search = ''), ["esc"])
                         }, [
                           _createVNode(_component_m_text_line, {
@@ -13491,36 +13511,41 @@ module.exports = {
                             label: _ctx.t('Find a room or person')
                           }, null, 8, ["modelValue", "onUpdate:modelValue", "label"])
                         ], 40, ["onKeydown"]),
-                        _createElementVNode("div", { class: "row q-px-sm q-pb-xs" }, [
-                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.filterItems, (item) => {
-                            return (_openBlock(), _createBlock(_component_q_chip, {
-                              key: item.value,
-                              dense: "",
-                              clickable: "",
-                              outline: _ctx.filter !== item.value,
-                              color: _ctx.filter === item.value ? 'primary' : undefined,
-                              "text-color": _ctx.filter === item.value ? 'white' : undefined,
-                              class: "q-ml-none q-mr-xs q-my-none",
-                              "data-filter": item.value,
-                              onClick: $event => (_ctx.filter = item.value)
-                            }, {
-                              default: _withCtx(() => [
-                                _createTextVNode(_toDisplayString(item.label), 1),
-                                (item.count)
-                                  ? (_openBlock(), _createElementBlock("span", {
-                                      key: 0,
-                                      class: "q-ml-xs text-weight-bold"
-                                    }, _toDisplayString(item.count), 1))
-                                  : _createCommentVNode("", true)
-                              ]),
-                              _: 2
-                            }, 1032, ["outline", "color", "text-color", "data-filter", "onClick"]))
-                          }), 128))
-                        ]),
+                        (!_ctx.railSections)
+                          ? (_openBlock(), _createElementBlock("div", {
+                              key: 0,
+                              class: "row q-px-sm q-pb-xs"
+                            }, [
+                              (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.filterItems, (item) => {
+                                return (_openBlock(), _createBlock(_component_q_chip, {
+                                  key: item.value,
+                                  dense: "",
+                                  clickable: "",
+                                  outline: _ctx.filter !== item.value,
+                                  color: _ctx.filter === item.value ? 'primary' : undefined,
+                                  "text-color": _ctx.filter === item.value ? 'white' : undefined,
+                                  class: "q-ml-none q-mr-xs q-my-none",
+                                  "data-filter": item.value,
+                                  onClick: $event => (_ctx.filter = item.value)
+                                }, {
+                                  default: _withCtx(() => [
+                                    _createTextVNode(_toDisplayString(item.label), 1),
+                                    (item.count)
+                                      ? (_openBlock(), _createElementBlock("span", {
+                                          key: 0,
+                                          class: "q-ml-xs text-weight-bold"
+                                        }, _toDisplayString(item.count), 1))
+                                      : _createCommentVNode("", true)
+                                  ]),
+                                  _: 2
+                                }, 1032, ["outline", "color", "text-color", "data-filter", "onClick"]))
+                              }), 128))
+                            ]))
+                          : _createCommentVNode("", true),
                         _createVNode(_component_q_separator),
                         (_ctx.feedShown)
                           ? (_openBlock(), _createElementBlock("div", {
-                              key: 0,
+                              key: 1,
                               class: "col scroll m-chat-feed",
                               style: {"min-height":"0"},
                               "data-feed": _ctx.filter,
@@ -13724,7 +13749,7 @@ module.exports = {
                                   : _createCommentVNode("", true)
                             ], 40, ["data-feed", "onScroll"]))
                           : (_openBlock(), _createElementBlock("div", {
-                              key: 1,
+                              key: 2,
                               class: "col scroll",
                               style: {"min-height":"0"}
                             }, [
@@ -14021,13 +14046,46 @@ module.exports = {
                                               ]),
                                               _: 2
                                             }, 1032, ["active", "data-room", "onClick"]))
-                                          }), 128))
+                                          }), 128)),
+                                          (group.action && !(_ctx.folded[group.key] && group.label))
+                                            ? (_openBlock(), _createBlock(_component_q_item, {
+                                                key: 1,
+                                                dense: "",
+                                                clickable: "",
+                                                class: "q-py-none q-px-md m-chat-group-action",
+                                                "data-group-action": group.key,
+                                                onClick: $event => (group.action.run())
+                                              }, {
+                                                default: _withCtx(() => [
+                                                  _createVNode(_component_q_item_section, {
+                                                    avatar: "",
+                                                    style: {"min-width":"24px"}
+                                                  }, {
+                                                    default: _withCtx(() => [
+                                                      _createVNode(_component_q_icon, {
+                                                        name: "sym_o_add_circle",
+                                                        size: "18px",
+                                                        color: "primary"
+                                                      })
+                                                    ]),
+                                                    _: 1
+                                                  }),
+                                                  _createVNode(_component_q_item_section, { class: "text-primary text-weight-medium" }, {
+                                                    default: _withCtx(() => [
+                                                      _createTextVNode(_toDisplayString(group.action.label), 1)
+                                                    ]),
+                                                    _: 2
+                                                  }, 1024)
+                                                ]),
+                                                _: 2
+                                              }, 1032, ["data-group-action", "onClick"]))
+                                            : _createCommentVNode("", true)
                                         ], 64))
                                       }), 128))
                                     ]),
                                     _: 1
                                   })),
-                              (_ctx.loaded && !_ctx.rooms.length)
+                              (_ctx.loaded && !_ctx.rooms.length && !_ctx.railSections)
                                 ? (_openBlock(), _createElementBlock("div", {
                                     key: 2,
                                     class: "column items-center q-pa-lg text-center"
@@ -14071,7 +14129,7 @@ module.exports = {
                                     ]))
                                   : _createCommentVNode("", true)
                             ]))
-                      ], 4), [
+                      ], 6), [
                         [_vShow, !_ctx.single && (!_ctx.stacked || !(_ctx.roomId || _ctx.pendingDirect))]
                       ]),
                       (!_ctx.stacked && !_ctx.single)

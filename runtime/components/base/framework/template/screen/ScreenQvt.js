@@ -467,7 +467,9 @@
             if (shown && plainSub && st.rowTexts) st.rowTexts.set(widget, shown);
             let plain = shown ? shown[1] : sri.getFieldValuePlainString(field, "");
             if (blank(plain)) plain = xn(v.noCurrent);
-            if (plain && plain.charAt(0) === "[") plain = plain.substring(1, plain.length - 1).replace(/ /g, "");
+            // a list value ([a, b]) is its parts; a single choice's text otherwise stays whole, commas and all (Smith, John)
+            const listed = !!plain && plain.charAt(0) === "[";
+            if (listed) plain = plain.substring(1, plain.length - 1).replace(/ /g, "");
             const kind = v.kind;
             // the two kinds of a list's cells first, with no list of the plain value's parts
             if (kind === "display") {
@@ -495,7 +497,7 @@
                 if (xn(at(widget, "allow-multiple")) === "true") {
                     out[name] = current;
                     out[name + "_op"] = "in";
-                } else out[name] = current && current.length ? current[0] : null;
+                } else out[name] = !plain ? null : listed ? current[0] : plain;
                 if (xn(at(widget, "show-not")) === "true") out[name + "_not"] = ctx(name + "_not") || "N";
             } else if (kind === "text-line" || kind === "text-area" || kind === "lookup") {
                 out[name] = sri.getFieldValueString(widget);
@@ -855,10 +857,12 @@
             const options = sri.getFieldOptions(n);
             let current = sri.getFieldValuePlainString(fieldOf(n), "");
             if (!current) current = xn(at(n, "no-current-selected-key"));
-            if (current.indexOf("[") === 0) current = current.substring(1, current.length - 1).replace(/ /g, "");
+            const listed = current.indexOf("[") === 0;
+            if (listed) current = current.substring(1, current.length - 1).replace(/ /g, "");
             const currentList = current ? current.split(",") : [];
             if (multiple) current = "";
-            else current = currentList[0] || "";
+            // a single choice's text stays whole, commas and all (Smith, John); of a list value, its first part
+            else if (listed) current = currentList[0] || "";
             // with an empty value not allowed the first option is the value, as m-drop-down's mount gives it: but with
             // required-manual-select only for one option that does not submit on select, so the user chooses among more
             const manual = at(n, "required-manual-select") === "true" && (at(n, "submit-on-select") === "true" || options.size !== 1);
