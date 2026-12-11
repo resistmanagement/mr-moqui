@@ -2402,7 +2402,7 @@
             v.fields.forEach((f) => need(f.name));
             ["group-field", "sum-field"].forEach((name) => need(ab(name)));
             groupNames.forEach(need);
-            ["start-field", "end-field", "title-field", "color-field", "all-day-field", "resource-field"].forEach((name) => need(ac(name)));
+            ["start-field", "end-field", "title-field", "color-field", "all-day-field", "resource-field", "context-field", "tag-field", "link-field"].forEach((name) => need(ac(name)));
             ["parent-field", "child-count-field"].forEach((name) => need(atr(name)));
             rollupNames.forEach(need);
             const plain = (value) => (value === null || value === undefined ? null : typeof value === "object" ? String(value) : value);
@@ -2456,6 +2456,10 @@
                     boardCfg.columns.forEach((column) => { if (Object.prototype.hasOwnProperty.call(labels, column.value)) column.label = labels[column.value]; });
                     boardCfg.columnLabels = labels;
                 }
+                // column-notes: the lines under a column's title, by column value
+                const notes = v.notes ? v.notes() : null;
+                if (notes && Object.keys(notes).length) boardCfg.columnNotes = notes;
+                if (ab("collapsible") === "true") boardCfg.collapsible = true;
                 // group-fields: the Group by choice, each field with its title and, for a status field, its statuses and flow
                 if (v.groups.length) {
                     boardCfg.groups = v.groups.map((part) => {
@@ -2485,6 +2489,8 @@
                 calendarCfg = {
                     startField: ac("start-field"), endField: ac("end-field") || null, titleField: ac("title-field") || v.title.name, colorField: colorField || null,
                     allDayField: ac("all-day-field") || null, resourceField: ac("resource-field") || null, keyFields: v.keys.calendar, modes: listOf(ac("modes")),
+                    contextField: ac("context-field") || null, tagField: ac("tag-field") || null, linkField: ac("link-field") || null, spans: ac("spans") === "true",
+                    firstDay: /^[0-6]$/.test(ac("first-day") || "") ? Number(ac("first-day")) : null,
                     transition: url ? url.path : null, parameters: url ? Object.assign({}, url.getParameterMap(), hidden) : null,
                     createTransition: create ? create.path : null, createParameters: create ? Object.assign({}, create.getParameterMap(), hidden) : null,
                     createScreen: screen && !screen.getDisableLink() ? screen.getUrlWithParams() : null, colors
@@ -3119,7 +3125,8 @@
             "groups": [${groupNames.length > 1 ? groupNames.map(label).join(", ") : ""}],
             "rollups": [${names(of(tree, "rollup-fields")).map(label).join(", ")}],
             "moves": {"board": ${moveCode(board, "view-board")}, "tree": ${moveCode(tree, "view-tree")}},
-            "labels": ${board && attr(board, "column-labels") ? `() => (${S.columnLabelsCode(attr(board, "column-labels"), `view-board of form-list ${attr(node, "name")}`)})` : "null"}}`;
+            "labels": ${board && attr(board, "column-labels") ? `() => (${S.columnLabelsCode(attr(board, "column-labels"), `view-board of form-list ${attr(node, "name")}`)})` : "null"},
+            "notes": ${board && attr(board, "column-notes") ? `() => (${S.columnNotesCode(attr(board, "column-notes"), `view-board of form-list ${attr(node, "name")}`)})` : "null"}}`;
     };
 
     // A form-list for the runtime: its attributes and its hidden-parameters, which every form of the list posts

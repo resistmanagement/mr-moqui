@@ -837,6 +837,44 @@ return $out;
 })(${value}, ${whole ? "false" : "true"})`;
     };
 
+    // The code of a board's column-notes: one ${} expression of a Map or object from a column value to its notes (a list of maps
+    // with text and optionally icon, url and tip, a list of texts or one text), as plain objects {value: [{text, icon, url, tip}]};
+    // an expression that fails is logged as an error naming the screen and the board and gives no notes.
+    const columnNotesCode = (text, what) => {
+        const whole = /^\s*\$\{([\s\S]*)\}\s*$/.exec(text || "");
+        if (!whole) return "({})";
+        return `(($l) => {
+const $out = {};
+const $str = ($v) => ($v == null ? "" : String($v).trim());
+const $note = ($n) => {
+if ($n == null) return null;
+if (typeof $n !== "object") { const $t = $str($n); return $t ? {text: $t} : null; }
+const $get = ($k) => ($n instanceof Map ? $n.get($k) : $n[$k]);
+const $o = {text: $str($get("text"))};
+for (const $k of ["icon", "url", "tip", "color"]) { const $x = $str($get($k)); if ($x) $o[$k] = $x; }
+return $o.text || $o.icon ? $o : null;
+};
+const $list = ($v) => ($v == null ? [] : typeof $v === "string" ? [$v] : (Array.isArray($v) || (typeof $v === "object" && typeof $v[Symbol.iterator] === "function" && !($v instanceof Map))) ? Array.from($v) : [$v]);
+const $put = ($k, $v) => {
+const $key = $str($k);
+const $notes = $list($v).map($note).filter(Boolean);
+if ($key && $notes.length) Object.defineProperty($out, $key, {value: $notes, enumerable: true, writable: true, configurable: true});
+};
+if ($l == null) return $out;
+if ($l instanceof Map) { for (const [$k, $v] of $l) $put($k, $v); }
+else if (typeof $l === "object") { for (const $k of Object.keys($l)) $put($k, $l[$k]); }
+return $out;
+})((() => {
+try {
+return ec.resource.expression(${jsString(whole[1])}, "");
+} catch ($err) {
+const $where = (() => { try { const $s = sri.getActiveScreenDef(); return String(($s && $s.location) || ""); } catch ($e) { return ""; } })();
+ec.logger.error(${jsString(`The column-notes of the ${what} in screen `)} + $where + ${jsString(" failed, its columns have no notes: ")} + $err);
+return null;
+}
+})())`;
+    };
+
     // The code of a status-bar's labels, its stages' titles by status id as columnLabelsCode gives a board's (the same text and
     // values), or null without labels.
     const statusLabelsCode = (node) => (attr(node, "labels") ?
@@ -891,6 +929,6 @@ return $out;
     return {
         beginLits, endLits, hoist, allElements, opaqueElements, unknownElementCode, expandExpr, expandNoL10nExpr, reportPropsExpr, reportRenderExpr, htmlViewTextFn, htmlViewTextExpr, markdownTextExpr, statusTextExpr, mapViewExpr, mapViewHtmlFn, mapViewLinesFn, nodeLit, bareLit, conditionGuard, write, indent, widgetsSource,
         setCode, widgetless, fieldChain, hideGuard, titleText, localizedTitle, fieldLit, renderTextCode, renderModeHelpers, renderModeTypeMatches, chooseRenderModeText, anyMacros,
-        displayValueExpr, linkTextExpr, labelTextExpr, dateTimeFormat, listFieldHiddenWidget, takesInput, bufferedListRows, cellNeedsContext, formListColumns, headerSub, headerFindField, heldCode, columnLabelsCode, statusLabelsCode, parseOrder, exprEnd, noops, shortcutOf, statusShortcutsOf, showsOnly: T.showsOnly
+        displayValueExpr, linkTextExpr, labelTextExpr, dateTimeFormat, listFieldHiddenWidget, takesInput, bufferedListRows, cellNeedsContext, formListColumns, headerSub, headerFindField, heldCode, columnLabelsCode, columnNotesCode, statusLabelsCode, parseOrder, exprEnd, noops, shortcutOf, statusShortcutsOf, showsOnly: T.showsOnly
     };
 })

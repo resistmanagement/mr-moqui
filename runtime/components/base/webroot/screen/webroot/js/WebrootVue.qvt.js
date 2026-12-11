@@ -3214,7 +3214,8 @@
 
     // The toolbar of a flowing list, inside the list's find form (m-form-link, injected as mForm): Favorites (the saved finds),
     // the active filters as chips, each with its pop-up, Edit (a side panel with every filter), Filter (the menu of the find
-    // fields), and on the right the screen's buttons (a container with the m-list-actions style before the list), export,
+    // fields), the screen's own choices first (a container with the m-list-lead style before the list, such as a Group by),
+    // and on the right the screen's buttons (a container with the m-list-actions style before the list), export,
     // print and the search box. The find fields are the slots f_<field name>, drawn in a chip's pop-up and in the side panel.
     component("m-flow-toolbar", {
         name: "mFlowToolbar",
@@ -3247,6 +3248,8 @@
         template:
             '<div class="m-flow-toolbar">' +
             '<div class="m-flow-left">' +
+                // the screen's own choices for the list (a container with the m-list-lead style before it): Group by, Task assignees
+                '<div ref="lead" class="m-flow-lead"></div>' +
                 // Favorites: the saved finds, hidden while filters of no favorite are on; a favorite that is on names it
                 '<q-btn v-if="finds && (!chips.length || favItem)" flat no-caps class="m-flow-tbtn" :class="{\'m-flow-on\': !!favItem}" icon="sym_o_star" :label="activeItem ? activeItem.label : editedItem ? editedItem.label + \' *\' : t(\'Favorites\')" icon-right="expand_more">' +
                     '<q-menu class="m-flow-menu m-flow-favmenu" anchor="bottom left" self="top left" :offset="[0, 6]" @hide="renameId = null"><div class="m-flow-menu-body">' +
@@ -3477,18 +3480,23 @@
                 const bar = this.$el.closest && this.$el.closest(".m-list-views");
                 const switcher = bar && Array.from(bar.children).find((kid) => kid.classList.contains("m-list-views-bar"));
                 if (switcher && this.$refs.views) this.$refs.views.appendChild(switcher);
-                const host = this.$refs.actions;
-                if (!host) return;
-                let node = this.$el;
-                // up to the screen's page: a list inside views (m-list-views) and a checkbox set is a dozen levels below it
-                for (let depth = 0; node && node.parentElement && depth < 20; depth++) {
-                    for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
-                        const found = sib.classList.contains("m-list-actions") ? sib : sib.querySelector(".m-list-actions");
-                        if (found) { host.appendChild(found); return; }
+                // the nearest container of the style before the list, up to the screen's page (a list inside views, m-list-views,
+                // and a checkbox set is a dozen levels below it)
+                const adopt = (host, style) => {
+                    if (!host) return;
+                    let node = this.$el;
+                    for (let depth = 0; node && node.parentElement && depth < 20; depth++) {
+                        for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+                            const found = sib.classList.contains(style) ? sib : sib.querySelector("." + style);
+                            if (found) { host.appendChild(found); return; }
+                        }
+                        node = node.parentElement;
+                        if (node.classList && (node.classList.contains("q-page") || node.hasAttribute("data-screen-root"))) break;
                     }
-                    node = node.parentElement;
-                    if (node.classList && (node.classList.contains("q-page") || node.hasAttribute("data-screen-root"))) break;
-                }
+                };
+                // the screen's choices go first on the left (m-list-lead), its buttons on the right (m-list-actions)
+                adopt(this.$refs.lead, "m-list-lead");
+                adopt(this.$refs.actions, "m-list-actions");
             }
         },
         mounted() {
@@ -7095,24 +7103,47 @@
             inApp: !!onPath && index >= appIndex, group: kind === "find" ? "" : (entry.group || ""),
             count: kind === "find" ? "" : (entry.count || "")
         });
-        const walk = (index) => {
+        const walk = (index, offMenu) => {
             const entry = list[index];
             if (!entry) return;
             const subscreens = Array.isArray(entry.subscreens) ? entry.subscreens.filter(Boolean) : [];
             const finds = Array.isArray(entry.savedFinds) ? entry.savedFinds.filter(Boolean) : [];
-            if (!(hasRoot && index === 0)) rows.push(row(entry, index, null, true, index === lastIndex && !findActive));
+            if (!(hasRoot && index === 0)) rows.push(Object.assign(row(entry, index, null, true, index === lastIndex && !findActive), offMenu ? { offMenu: true } : {}));
             if (subscreens.length) {
                 subscreens.forEach((subscreen) => {
-                    if (subscreen.active && list[index + 1]) walk(index + 1);
+                    if (subscreen.active && list[index + 1]) walk(index + 1, offMenu || !subscreen.menuInclude);
                     else rows.push(Object.assign(row(subscreen, index + 1, null, false, false), { inApp: index >= appIndex }));
                 });
             } else if (finds.length) {
                 finds.forEach((find) => rows.push(Object.assign(row(find, index + 1, "find", false, !!find.active), { inApp: index >= appIndex })));
             } else if (index < lastIndex) {
-                walk(index + 1);
+                walk(index + 1, offMenu);
             }
         };
-        walk(0);
+        walk(0, false);
+        // a theme's menu of menu items only (moqui.drawerMenuOnly, as an app whose records open from their lists): a screen on
+        // the path that is no menu item (menu-include="false": a record, its tabs) is left out with what is under it, and its
+        // list is current in its place (the sibling of its name in the plural: Account's Accounts), else the nearest menu item
+        // above it, so the menu marks the list the record was opened from
+        if (moqui.drawerMenuOnly) {
+            const hiddenCurrent = rows.some((item) => item.offMenu && item.current);
+            // the record's list: the first screen off the menu (Account) has a sibling of its name in the plural (Accounts)
+            const first = rows.find((item) => item.offMenu);
+            let list = null;
+            if (first) {
+                const path = String(first.key || "");
+                const parent = path.slice(0, path.lastIndexOf("/") + 1);
+                const name = path.slice(parent.length);
+                list = name ? rows.find((item) => !item.offMenu && item.level === first.level && String(item.key || "").startsWith(parent)
+                    && [name + "s", name + "es"].includes(String(item.key).slice(parent.length).split("?")[0])) : null;
+            }
+            for (let i = rows.length - 1; i >= 0; i--) if (rows[i].offMenu) rows.splice(i, 1);
+            if (hiddenCurrent) {
+                const onPath = rows.filter((item) => item.onPath);
+                if (list) list.current = true;
+                else if (onPath.length) onPath[onPath.length - 1].current = true;
+            }
+        }
         // a screen whose active child is its own list (same title) shows the list in its place: drop the parent row and pull the
         // parent's whole subtree (the list wherever it is among its siblings, and the siblings too) up one level, so the menu never
         // reads "Work items > Work items"; an app keeps its row
@@ -7550,6 +7581,9 @@
                 column.count++;
                 if (cfg.sumField) column.sum += lv.number(item.row[cfg.sumField]);
             });
+            // column-notes: the lines under each column's title
+            const notes = cfg.columnNotes || {};
+            columns.forEach((column) => { column.notes = Object.prototype.hasOwnProperty.call(notes, column.value) && Array.isArray(notes[column.value]) ? notes[column.value] : []; });
             return columns;
         },
 
@@ -7714,6 +7748,8 @@
                 }
                 const colorValue = cfg.colorField ? row[cfg.colorField] : null;
                 out.push({ index: item.index, key: String(item.index), row, title: lv.text(row, cfg.titleField) || lvLocalize("(no title)"), allDay, start: from, end: thru,
+                    context: cfg.contextField ? lv.text(row, cfg.contextField) : "", tag: cfg.tagField ? lv.text(row, cfg.tagField) : "",
+                    link: cfg.linkField ? lvText(row[cfg.linkField]) : "",
                     startDateOnly: start.dateOnly, endDateOnly: end ? end.dateOnly : start.dateOnly, resource,
                     color: cfg.colorField ? lv.colorOf(colorValue, cfg.colors) : "primary" });
             });
@@ -7770,6 +7806,22 @@
     // a row, a card or a tree row (not on a control) loads its detail there with peek=true, Up and Down move to the next row, Escape
     // closes it; the key is in the URL as peekId, and the pane's width is kept for the tab.
     let listViewsCount = 0;
+    // a row of days with its events as bars (view-calendar spans): the days under the bars, and each day's count of the hidden ones
+    const calSpanRow =
+                            '<div v-for="(cell, cellIndex) in week.days" :key="cell.day" class="m-cal-cell" :class="{\'m-cal-cell--out\': !cell.inMonth, \'m-cal-cell--weekend\': cell.weekend, \'m-cal-cell--sel\': selection && selection.day === cell.day}"' +
+                                    ' :style="{gridColumn: (cellIndex + 1), gridRow: \'1 / -1\'}" :data-day="cell.day" data-zone="month" @pointerdown="onCellDown($event, cell.day, \'month\', null)">' +
+                                '<div class="m-cal-daynum"><span :class="{\'m-cal-today\': cell.isToday}" @pointerdown.stop @click.stop="goDay(cell.day)">{{cell.dayNum}}</span></div>' +
+                            '</div>' +
+                            '<div v-for="seg in week.segs" :key="seg.key" class="m-cal-chip m-cal-seg" :class="segClass(seg)" :style="{gridColumn: seg.col + \' / span \' + seg.span, gridRow: seg.lane + 2}"' +
+                                    ' :data-index="seg.ev.index" :role="seg.ev.link ? \'link\' : undefined" @pointerdown.stop="onEventDown($event, seg.ev, \'move\')">' +
+                                '<template v-if="cardEvents"><div class="m-cal-ev-head ellipsis"><span v-if="seg.ev.tag" class="m-cal-ev-tag" :class="tagClass(seg.ev)">{{seg.ev.tag}}</span>{{seg.ev.context}}</div>' +
+                                    '<div class="m-cal-ev-title ellipsis">{{seg.ev.title}}</div></template>' +
+                                '<template v-else-if="seg.ev.allDay"><div class="ellipsis">{{seg.ev.title}}</div></template>' +
+                                '<template v-else><div class="ellipsis"><span class="m-cal-dot" :class="\'bg-\' + seg.ev.color"></span><span class="m-cal-chip-time">{{seg.ev.shortTime}}</span> {{seg.ev.title}}</div></template>' +
+                            '</div>' +
+                            '<div v-for="more in week.more" :key="\'more\' + more.day" class="m-cal-more text-primary" :style="{gridColumn: more.col, gridRow: week.moreRow}"' +
+                                    ' @pointerdown.stop @click.stop="goDay(more.day)">{{labels.seeMore}} <span class="m-muted">({{more.count}})</span></div>';
+
     component("m-list-views", {
         name: "mListViews",
         inject: { mScreen: { default: null } },
@@ -7779,7 +7831,7 @@
             return { current: "list", uid: "mlv" + (++listViewsCount), moved: {}, dirty: false, info: null, infoKey: "", dragging: null, dragEnded: 0,
                 calMode: "", anchor: 0, drag: null, preview: null, selection: null, pop: { open: false, index: null, when: "" }, anchorRect: { left: 0, top: 0, width: 0, height: 0 },
                 create: { open: false, initial: {}, url: "", dateType: "date-time" }, hourPx: 44, nowAbs: 0, range: { key: "", seq: 0, rows: null },
-                groupBy: "", all: { key: "", seq: 0, rows: null }, peekOn: false, peekKey: "", peekWidth: 0, treeKeys: [] };
+                groupBy: "", all: { key: "", seq: 0, rows: null }, peekOn: false, peekKey: "", peekWidth: 0, treeKeys: [], folded: [] };
         },
         template:
             '<div class="m-list-views" :id="id" :class="[\'m-list-views--\' + current, {\'m-list-views--peek\': peekShown}]" :data-view="current">' +
@@ -7810,13 +7862,23 @@
                 // ---- the board ----
                 '<div v-if="current === \'board\'" ref="board" class="m-board row no-wrap" :class="{\'m-board--dragging\': !!dragging}">' +
                     '<div v-for="column in columns" :key="column.value" class="m-board-col column no-wrap" :data-value="column.value"' +
-                            ' :class="dragging ? (column.value === dragging.from ? \'m-board-col--from\' : (dragAllowed(column.value) ? \'m-board-col--target\' : \'m-board-col--blocked\')) : \'\'">' +
+                            ' :class="[dragging ? (column.value === dragging.from ? \'m-board-col--from\' : (dragAllowed(column.value) ? \'m-board-col--target\' : \'m-board-col--blocked\')) : \'\', {\'m-board-col--folded\': isFolded(column.value)}]">' +
                         '<div class="m-board-col-head row items-center no-wrap">' +
+                            '<q-btn v-if="board.collapsible" flat dense round size="sm" class="m-board-col-fold" :icon="isFolded(column.value) ? \'sym_o_unfold_more\' : \'sym_o_unfold_less\'"' +
+                                    ' :aria-label="isFolded(column.value) ? labels.unfold : labels.fold" @click.stop="toggleFold(column.value)"><q-tooltip>{{isFolded(column.value) ? labels.unfold : labels.fold}}</q-tooltip></q-btn>' +
                             '<span class="m-board-col-dot" :class="\'bg-\' + (column.color || \'grey-6\')"></span>' +
                             '<span class="m-board-col-label ellipsis">{{column.label}}</span>' +
                             '<q-badge class="m-board-col-count m-tonal q-ml-xs" :class="column.color ? \'text-\' + column.color : \'text-grey-8\'">{{column.count}}</q-badge>' +
                             '<q-space></q-space>' +
                             '<span v-if="board.sumField" class="m-board-col-sum m-muted">{{sumText(column.sum)}}</span>' +
+                        '</div>' +
+                        '<div v-if="column.notes && column.notes.length && !isFolded(column.value)" class="m-board-col-notes row items-center no-wrap">' +
+                            '<template v-for="(note, ni) in column.notes" :key="ni">' +
+                                '<m-link v-if="note.url" :href="note.url" class="m-board-col-note m-board-col-note--link" :class="note.color ? \'text-\' + note.color : \'\'">' +
+                                    '<q-icon v-if="note.icon" :name="note.icon" size="16px"></q-icon><span v-if="note.text">{{note.text}}</span><q-tooltip v-if="note.tip">{{note.tip}}</q-tooltip></m-link>' +
+                                '<span v-else class="m-board-col-note" :class="note.color ? \'text-\' + note.color : \'\'">' +
+                                    '<q-icon v-if="note.icon" :name="note.icon" size="16px"></q-icon><span v-if="note.text">{{note.text}}</span><q-tooltip v-if="note.tip">{{note.tip}}</q-tooltip></span>' +
+                            '</template>' +
                         '</div>' +
                         '<div class="m-board-cards col" :data-value="column.value">' +
                             '<div v-for="item in column.items" :key="item.index" class="m-board-card" :data-index="item.index" @click="openCard($event, item)"' +
@@ -7842,15 +7904,22 @@
                         '<q-btn-toggle v-if="modeOptions.length > 1" :model-value="calMode" @update:model-value="setMode" dense no-caps unelevated toggle-color="primary" class="m-cal-modes" :options="modeOptions"></q-btn-toggle>' +
                     '</div>' +
                     // month
-                    '<q-card v-if="calMode === \'month\'" flat bordered class="m-cal-month">' +
+                    '<q-card v-if="calMode === \'month\' && calendar && calendar.spans" flat bordered class="m-cal-month m-cal-month--spans">' +
+                        '<div class="row no-wrap m-cal-dow"><div v-for="name in weekdayNames" :key="name" class="col text-center text-caption m-muted">{{name}}</div></div>' +
+                        '<div v-for="week in spanWeeks" :key="week.key" class="m-cal-week m-cal-week--spans" :style="week.style">' + calSpanRow +
+                        '</div>' +
+                    '</q-card>' +
+                    '<q-card v-else-if="calMode === \'month\'" flat bordered class="m-cal-month">' +
                         '<div class="row no-wrap m-cal-dow"><div v-for="name in weekdayNames" :key="name" class="col text-center text-caption m-muted">{{name}}</div></div>' +
                         '<div v-for="week in monthWeeks" :key="week.key" class="row no-wrap m-cal-week">' +
                             '<div v-for="cell in week.days" :key="cell.day" class="col m-cal-cell" :class="{\'m-cal-cell--out\': !cell.inMonth, \'m-cal-cell--sel\': selection && selection.day === cell.day}"' +
                                     ' :data-day="cell.day" data-zone="month" @pointerdown="onCellDown($event, cell.day, \'month\', null)">' +
                                 '<div class="m-cal-daynum"><span :class="{\'m-cal-today\': cell.isToday}" @pointerdown.stop @click.stop="goDay(cell.day)">{{cell.dayNum}}</span></div>' +
                                 '<div v-for="ev in cell.items.slice(0, cell.limit)" :key="ev.key" class="m-cal-chip ellipsis" :class="chipClass(ev)" :data-index="ev.index"' +
-                                        ' @pointerdown.stop="onEventDown($event, ev, \'move\')">' +
-                                    '<template v-if="ev.allDay">{{ev.title}}</template>' +
+                                        ' :role="ev.link ? \'link\' : undefined" @pointerdown.stop="onEventDown($event, ev, \'move\')">' +
+                                    '<template v-if="cardEvents"><div class="m-cal-ev-head ellipsis"><span v-if="ev.tag" class="m-cal-ev-tag" :class="tagClass(ev)">{{ev.tag}}</span>{{ev.context}}</div>' +
+                                        '<div class="m-cal-ev-title ellipsis">{{ev.title}}</div></template>' +
+                                    '<template v-else-if="ev.allDay">{{ev.title}}</template>' +
                                     '<template v-else><span class="m-cal-dot" :class="\'bg-\' + ev.color"></span><span class="m-cal-chip-time">{{ev.shortTime}}</span> {{ev.title}}</template>' +
                                 '</div>' +
                                 '<div v-if="cell.items.length > cell.limit" class="m-cal-more text-primary" @pointerdown.stop @click.stop="goDay(cell.day)">+{{cell.items.length - cell.limit}} {{labels.more}}</div>' +
@@ -7858,6 +7927,14 @@
                         '</div>' +
                     '</q-card>' +
                     // week and day: the time grid, columns of days or, for a day with a resource field, of resources
+                    '<q-card v-else-if="spanDays" flat bordered class="m-cal-month m-cal-month--spans m-cal-spandays">' +
+                        '<div class="m-cal-spandays-head" :style="{gridTemplateColumns: spanDays.style.gridTemplateColumns}">' +
+                            '<div v-for="head in spanDays.head" :key="head.day" class="m-cal-spandays-headcell" :class="{\'text-primary\': head.isToday}" @click="calMode === \'week\' ? goDay(head.day) : null">' +
+                                '<div class="text-weight-medium ellipsis">{{head.top}}</div><div class="text-caption m-muted ellipsis">{{head.label}}</div></div>' +
+                        '</div>' +
+                        '<div v-for="week in [spanDays]" :key="week.key" class="m-cal-week m-cal-week--spans m-cal-week--days" :style="week.style">' + calSpanRow +
+                        '</div>' +
+                    '</q-card>' +
                     '<q-card v-else-if="calMode === \'week\' || calMode === \'day\'" flat bordered class="m-cal-grid">' +
                         '<div class="row no-wrap m-cal-head">' +
                             '<div class="m-cal-gutter"></div>' +
@@ -7868,7 +7945,10 @@
                             '<div class="m-cal-gutter text-caption m-muted">{{labels.allDay}}</div>' +
                             '<div v-for="col in gridCols" :key="col.key" class="col m-cal-allday-cell" :data-day="col.day" :data-res="col.resource" data-zone="allday"' +
                                     ' @pointerdown="onCellDown($event, col.day, \'allday\', col.resource)">' +
-                                '<div v-for="ev in col.allDay" :key="ev.key" class="m-cal-chip ellipsis" :class="chipClass(ev)" :data-index="ev.index" @pointerdown.stop="onEventDown($event, ev, \'move\')">{{ev.title}}</div>' +
+                                '<div v-for="ev in col.allDay" :key="ev.key" class="m-cal-chip ellipsis" :class="chipClass(ev)" :data-index="ev.index" :role="ev.link ? \'link\' : undefined" @pointerdown.stop="onEventDown($event, ev, \'move\')">' +
+                                    '<template v-if="cardEvents"><div class="m-cal-ev-head ellipsis"><span v-if="ev.tag" class="m-cal-ev-tag" :class="tagClass(ev)">{{ev.tag}}</span>{{ev.context}}</div>' +
+                                        '<div class="m-cal-ev-title ellipsis">{{ev.title}}</div></template>' +
+                                    '<template v-else>{{ev.title}}</template></div>' +
                             '</div>' +
                         '</div>' +
                         '<div ref="calScroll" class="m-cal-scroll">' +
@@ -7899,7 +7979,8 @@
                                 '<q-item v-for="ev in group.items" :key="ev.key" clickable class="m-cal-agenda-item" :data-index="ev.index" @click="openEvent($event, ev)">' +
                                     '<q-item-section side class="m-cal-agenda-time text-caption">{{ev.allDay ? labels.allDay : (phone ? ev.shortTime : ev.timeText)}}</q-item-section>' +
                                     '<q-item-section avatar class="m-cal-agenda-dot"><span class="m-cal-dot" :class="\'bg-\' + ev.color"></span></q-item-section>' +
-                                    '<q-item-section><q-item-label>{{ev.title}}</q-item-label><q-item-label v-if="ev.resourceLabel" caption>{{ev.resourceLabel}}</q-item-label></q-item-section>' +
+                                    '<q-item-section><q-item-label><span v-if="ev.tag" class="m-cal-ev-tag q-mr-xs" :class="tagClass(ev)">{{ev.tag}}</span>{{ev.title}}</q-item-label>' +
+                                        '<q-item-label v-if="ev.context" caption>{{ev.context}}</q-item-label><q-item-label v-if="ev.resourceLabel" caption>{{ev.resourceLabel}}</q-item-label></q-item-section>' +
                                 '</q-item>' +
                             '</q-list>' +
                         '</template>' +
@@ -7948,9 +8029,10 @@
             labels() {
                 const l = lvLocalize;
                 return { list: l("List"), board: l("Board"), calendar: l("Calendar"), today: l("Today"), previous: l("Previous"), next: l("Next"), allDay: l("All day"),
-                    more: l("more"), noCards: l("No cards"), noEvents: l("Nothing to show"), newEvent: l("New"), title: l("Title"), starts: l("Starts"), ends: l("Ends"),
+                    more: l("more"), seeMore: l("See more"), noCards: l("No cards"), noEvents: l("Nothing to show"), newEvent: l("New"), title: l("Title"), starts: l("Starts"), ends: l("Ends"),
                     create: l("Create"), month: l("Month"), week: l("Week"), day: l("Day"), agenda: l("List"), tree: l("Tree"), groupBy: l("Group by"), peek: l("Peek"),
-                    peekTip: l("Open a row beside the list"), openFull: l("Open full"), close: l("Close"), peekEmpty: l("Select a row to see it here") };
+                    peekTip: l("Open a row beside the list"), openFull: l("Open full"), close: l("Close"), peekEmpty: l("Select a row to see it here"),
+                    fold: l("Collapse"), unfold: l("Expand") };
             },
             phone() { return !!(this.$q && this.$q.screen && this.$q.screen.lt.sm); },
             viewList() { return moqui.listViews.views(this.views, this.board, this.calendar, this.tree); },
@@ -8016,7 +8098,11 @@
                 return modes.map((mode) => ({ value: mode, label: this.phone ? undefined : this.labels[mode === "list" ? "agenda" : mode], icon: this.phone ? lv.modeIcons[mode] : undefined,
                     attrs: { "data-mode": mode } }));
             },
-            firstDay() { const lang = this.$q && this.$q.lang && this.$q.lang.date; return lang && lang.firstDayOfWeek !== undefined ? Number(lang.firstDayOfWeek) : 0; },
+            firstDay() {
+                if (this.calendar && this.calendar.firstDay !== null && this.calendar.firstDay !== undefined) return this.calendar.firstDay;
+                const lang = this.$q && this.$q.lang && this.$q.lang.date;
+                return lang && lang.firstDayOfWeek !== undefined ? Number(lang.firstDayOfWeek) : 0;
+            },
             // today and the time now in the user's zone, again each minute (nowAbs)
             todayDay() { return moqui.listViews.today(this.timeZone, this.nowAbs || undefined).day; },
             nowMinutes() { return moqui.listViews.today(this.timeZone, this.nowAbs || undefined).minutes; },
@@ -8035,6 +8121,28 @@
                     days: days.map((day) => ({ day, dayNum: lv.ymd(day).d, inMonth: lv.ymd(day).m === month, isToday: day === this.todayDay,
                         items: byDay[day] || [], limit: this.phone ? 2 : 3 }))
                 }));
+            },
+            // context-field or tag-field: each event a card of two lines (its tag and context, then its title)
+            cardEvents() { return !!(this.calendar && (this.calendar.contextField || this.calendar.tagField)); },
+            // spans: each week of the month with its events as bars in lanes (each in the first lane free on all its days, the earliest and
+            // longest first), the lanes past the limit hidden and counted on each day they cover
+            spanWeeks() {
+                const lv = moqui.listViews;
+                const month = lv.ymd(this.anchor).m;
+                const limit = this.phone ? 2 : 3;
+                return lv.monthWeeks(this.anchor, this.firstDay).map((days) => this.spanRow(days, limit, month));
+            },
+            // spans in the week and the day (no resource columns): one row of the days with every lane
+            spanDays() {
+                if (!this.calendar || !this.calendar.spans || this.calendar.resourceField || (this.calMode !== "week" && this.calMode !== "day")) return null;
+                const lv = moqui.listViews;
+                const start = this.calMode === "week" ? lv.weekStart(this.anchor, this.firstDay) : this.anchor;
+                const days = [];
+                for (let i = 0; i < (this.calMode === "week" ? 7 : 1); i++) days.push(start + i);
+                const row = this.spanRow(days, 1000, null);
+                row.head = days.map((day) => ({ day, isToday: day === this.todayDay, top: this.dayFormat(day, { weekday: "long" }),
+                    label: this.dayFormat(day, { month: "short", day: "numeric" }) }));
+                return row;
             },
             // the events on each day they touch, all-day first
             eventsByDay() {
@@ -8137,6 +8245,12 @@
             let group = null;
             try { group = root.sessionStorage.getItem("moqui." + this.prefKey + "_group"); } catch (err) { group = null; }
             if (group && this.groupOptions.some((option) => option.field === group)) this.groupBy = group;
+            // the board's folded columns (collapsible), kept for the user in this browser
+            if (this.board && this.board.collapsible) {
+                let folded = null;
+                try { folded = JSON.parse(root.localStorage.getItem("moqui." + this.prefKey + "_folded") || "null"); } catch (err) { folded = null; }
+                if (Array.isArray(folded)) this.folded = folded.map(String);
+            }
             if (this.peek) {
                 let peekOn = null;
                 let width = null;
@@ -8167,6 +8281,43 @@
             if (this.onRowCurrentBound && this.$el && this.$el.removeEventListener) this.$el.removeEventListener("m-row-current", this.onRowCurrentBound);
         },
         methods: {
+            // the events of a row of days as bars in lanes: each in the first lane free on all its days, the earliest and longest first; the
+            // lanes past limit hidden and counted on each day they cover (month: the month of the anchor, for the days outside it)
+            spanRow(days, limit, month) {
+                const lv = moqui.listViews;
+                {
+                    const first = days[0];
+                    const last = days[days.length - 1];
+                    const touching = this.events.filter((ev) => Math.floor(ev.start / 1440) <= last && Math.floor((ev.end - 1) / 1440) >= first)
+                        .sort((a, b) => Math.max(first, Math.floor(a.start / 1440)) - Math.max(first, Math.floor(b.start / 1440)) ||
+                            (b.end - b.start) - (a.end - a.start) || a.start - b.start || a.index - b.index);
+                    const lanes = [];
+                    const segs = [];
+                    const hidden = {};
+                    touching.forEach((ev) => {
+                        const evFirst = Math.floor(ev.start / 1440);
+                        const evLast = Math.floor((ev.end - 1) / 1440);
+                        const from = Math.max(first, evFirst);
+                        const thru = Math.min(last, evLast);
+                        let lane = lanes.findIndex((busyThru) => busyThru < from);
+                        if (lane < 0) { lane = lanes.length; lanes.push(thru); } else lanes[lane] = thru;
+                        if (lane < limit) segs.push({ key: ev.key + "@" + first, ev, lane, col: from - first + 1, span: thru - from + 1, fromBefore: evFirst < first, toAfter: evLast > last });
+                        else for (let day = from; day <= thru; day++) hidden[day] = (hidden[day] || 0) + 1;
+                    });
+                    const shown = Math.min(limit, lanes.length);
+                    const weekday = (day) => ((day % 7) + 7 + 4) % 7;
+                    return {
+                        key: first,
+                        days: days.map((day) => ({ day, dayNum: lv.ymd(day).d, inMonth: month === null || lv.ymd(day).m === month, isToday: day === this.todayDay,
+                            weekend: weekday(day) === 0 || weekday(day) === 6 })),
+                        segs,
+                        more: Object.keys(hidden).map((day) => ({ day: Number(day), col: Number(day) - first + 1, count: hidden[day] })),
+                        moreRow: shown + 2,
+                        style: { gridTemplateColumns: "repeat(" + days.length + ", minmax(0, 1fr))",
+                            gridTemplateRows: (month === null ? "6px" : "26px") + (shown ? " repeat(" + shown + ", auto)" : "") + " minmax(18px, 1fr)" }
+                    };
+                }
+            },
             setView(name) {
                 if (!name || name === this.current) return;
                 // back to the list after a card or event moved: the list again from the server, so it has what changed
@@ -8497,6 +8648,13 @@
             // ---- calendar ----
             setMode(mode) { if (mode) { this.calMode = mode; this.pop.open = false; } },
             saveCalendar() { try { root.sessionStorage.setItem("moqui." + this.prefKey + "_cal", JSON.stringify({ mode: this.calMode, anchor: this.anchor })); } catch (err) { /* no storage */ } },
+            // ---- folded board columns (view-board collapsible) ----
+            isFolded(value) { return this.folded.includes(String(value)); },
+            toggleFold(value) {
+                const key = String(value);
+                this.folded = this.isFolded(key) ? this.folded.filter((one) => one !== key) : this.folded.concat([key]);
+                try { root.localStorage.setItem("moqui." + this.prefKey + "_folded", JSON.stringify(this.folded)); } catch (err) { /* no storage */ }
+            },
             shift(by) { this.anchor = moqui.listViews.shift(this.anchor, this.calMode, by); },
             goToday() { this.anchor = this.todayDay; },
             goDay(day) { this.anchor = day; if (this.modeOptions.some((option) => option.value === "day")) this.calMode = "day"; },
@@ -8523,7 +8681,13 @@
                 const to = this.clock(ev.end);
                 return startDay === Math.floor(ev.end / 1440) || ev.end % 1440 === 0 ? from + " – " + to : from + " – " + this.dayFormat(Math.floor(ev.end / 1440), { month: "short", day: "numeric" }) + " " + to;
             },
-            chipClass(ev) { return ev.allDay ? ["m-cal-chip--filled", "bg-" + ev.color, moqui.listViews.lightColor(ev.color) ? "text-dark" : "text-white"] : []; },
+            chipClass(ev) {
+                if (this.cardEvents) return ["m-cal-chip--card"];
+                return ev.allDay ? ["m-cal-chip--filled", "bg-" + ev.color, moqui.listViews.lightColor(ev.color) ? "text-dark" : "text-white"] : [];
+            },
+            // a month bar: as a chip, and squared where it goes on into the week before or after
+            segClass(seg) { return this.chipClass(seg.ev).concat([seg.fromBefore ? "m-cal-seg--before" : "", seg.toAfter ? "m-cal-seg--after" : ""]); },
+            tagClass(ev) { return ["bg-" + ev.color, moqui.listViews.lightColor(ev.color) ? "text-dark" : "text-white"]; },
             eventClass(ev) { return ["bg-" + ev.color, moqui.listViews.lightColor(ev.color) ? "text-dark" : "text-white", { "m-cal-event--moving": this.preview && this.preview.index === ev.index }]; },
             eventStyle(place) {
                 const width = 100 / place.lanes;
@@ -8536,9 +8700,15 @@
             },
             // the zone under the pointer: {zone, day, resource, minutes} for a time column (minutes from its top), day and resource for the others
             zoneAt(event) {
-                const el = root.document.elementFromPoint ? root.document.elementFromPoint(event.clientX, event.clientY) : null;
-                const zoneEl = el && el.closest ? el.closest("[data-zone]") : null;
-                if (!zoneEl || !this.$el.contains(zoneEl)) return null;
+                // what is under the pointer, top first: a month bar lies over the days it spans, so the day is under it
+                const els = root.document.elementsFromPoint ? root.document.elementsFromPoint(event.clientX, event.clientY)
+                    : (root.document.elementFromPoint ? [root.document.elementFromPoint(event.clientX, event.clientY)] : []);
+                let zoneEl = null;
+                for (const el of els) {
+                    const found = el && el.closest ? el.closest("[data-zone]") : null;
+                    if (found && this.$el.contains(found)) { zoneEl = found; break; }
+                }
+                if (!zoneEl) return null;
                 const out = { zone: zoneEl.dataset.zone, day: Number(zoneEl.dataset.day), resource: zoneEl.dataset.res === undefined ? null : zoneEl.dataset.res };
                 if (out.zone === "time") {
                     const rect = zoneEl.getBoundingClientRect();
@@ -8644,6 +8814,13 @@
                 });
             },
             openEvent(event, ev, target) {
+                // link-field: the event's record, as a link of the app goes (a ctrl or cmd click in a new tab)
+                if (ev && ev.link) {
+                    const href = moqui.isExternalLink(ev.link) ? ev.link : this.$root.getLinkPath(ev.link);
+                    if (event && (event.ctrlKey || event.metaKey)) root.open(href, "_blank");
+                    else this.$root.setUrl(href);
+                    return;
+                }
                 const el = target || (event && event.currentTarget) || null;
                 const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : { left: event.clientX || 0, top: event.clientY || 0, width: 0, height: 0 };
                 this.anchorRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };

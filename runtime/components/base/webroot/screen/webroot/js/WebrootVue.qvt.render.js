@@ -8429,8 +8429,8 @@
               ]))
             }
         } },
-        "m-flow-toolbar": { hash: "a40e5427", make: function (Vue) {
-            const { toDisplayString: _toDisplayString, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, resolveComponent: _resolveComponent, withKeys: _withKeys, createVNode: _createVNode, createTextVNode: _createTextVNode, withModifiers: _withModifiers, resolveDirective: _resolveDirective, withDirectives: _withDirectives, withCtx: _withCtx, createBlock: _createBlock, normalizeClass: _normalizeClass, createElementVNode: _createElementVNode, renderSlot: _renderSlot } = Vue
+        "m-flow-toolbar": { hash: "fdb618ee", make: function (Vue) {
+            const { createElementVNode: _createElementVNode, toDisplayString: _toDisplayString, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, resolveComponent: _resolveComponent, withKeys: _withKeys, createVNode: _createVNode, createTextVNode: _createTextVNode, withModifiers: _withModifiers, resolveDirective: _resolveDirective, withDirectives: _withDirectives, withCtx: _withCtx, createBlock: _createBlock, normalizeClass: _normalizeClass, renderSlot: _renderSlot } = Vue
 
             return function render(_ctx, _cache) {
               const _component_q_input = _resolveComponent("q-input")
@@ -8449,6 +8449,10 @@
 
               return (_openBlock(), _createElementBlock("div", { class: "m-flow-toolbar" }, [
                 _createElementVNode("div", { class: "m-flow-left" }, [
+                  _createElementVNode("div", {
+                    ref: "lead",
+                    class: "m-flow-lead"
+                  }, null, 512),
                   (_ctx.finds && (!_ctx.chips.length || _ctx.favItem))
                     ? (_openBlock(), _createBlock(_component_q_btn, {
                         key: 0,
@@ -10124,7 +10128,7 @@
               ], 2))
             }
         } },
-        "m-list-views": { hash: "a8cd3e71", make: function (Vue) {
+        "m-list-views": { hash: "40fcc0ce", make: function (Vue) {
             const { renderList: _renderList, Fragment: _Fragment, openBlock: _openBlock, createElementBlock: _createElementBlock, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, resolveComponent: _resolveComponent, withCtx: _withCtx, createVNode: _createVNode, resolveDirective: _resolveDirective, createBlock: _createBlock, withDirectives: _withDirectives, createCommentVNode: _createCommentVNode, normalizeClass: _normalizeClass, renderSlot: _renderSlot, createElementVNode: _createElementVNode, normalizeProps: _normalizeProps, guardReactiveProps: _guardReactiveProps, createSlots: _createSlots, withModifiers: _withModifiers, normalizeStyle: _normalizeStyle } = Vue
 
             return function render(_ctx, _cache) {
@@ -10138,6 +10142,8 @@
               const _component_q_btn_toggle = _resolveComponent("q-btn-toggle")
               const _component_m_list_tree = _resolveComponent("m-list-tree")
               const _component_q_badge = _resolveComponent("q-badge")
+              const _component_q_icon = _resolveComponent("q-icon")
+              const _component_m_link = _resolveComponent("m-link")
               const _component_q_card = _resolveComponent("q-card")
               const _component_q_separator = _resolveComponent("q-separator")
               const _component_q_item_label = _resolveComponent("q-item-label")
@@ -10319,10 +10325,33 @@
                           (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.columns, (column) => {
                             return (_openBlock(), _createElementBlock("div", {
                               key: column.value,
-                              class: _normalizeClass(["m-board-col column no-wrap", _ctx.dragging ? (column.value === _ctx.dragging.from ? 'm-board-col--from' : (_ctx.dragAllowed(column.value) ? 'm-board-col--target' : 'm-board-col--blocked')) : '']),
+                              class: _normalizeClass(["m-board-col column no-wrap", [_ctx.dragging ? (column.value === _ctx.dragging.from ? 'm-board-col--from' : (_ctx.dragAllowed(column.value) ? 'm-board-col--target' : 'm-board-col--blocked')) : '', {'m-board-col--folded': _ctx.isFolded(column.value)}]]),
                               "data-value": column.value
                             }, [
                               _createElementVNode("div", { class: "m-board-col-head row items-center no-wrap" }, [
+                                (_ctx.board.collapsible)
+                                  ? (_openBlock(), _createBlock(_component_q_btn, {
+                                      key: 0,
+                                      flat: "",
+                                      dense: "",
+                                      round: "",
+                                      size: "sm",
+                                      class: "m-board-col-fold",
+                                      icon: _ctx.isFolded(column.value) ? 'sym_o_unfold_more' : 'sym_o_unfold_less',
+                                      "aria-label": _ctx.isFolded(column.value) ? _ctx.labels.unfold : _ctx.labels.fold,
+                                      onClick: _withModifiers($event => (_ctx.toggleFold(column.value)), ["stop"])
+                                    }, {
+                                      default: _withCtx(() => [
+                                        _createVNode(_component_q_tooltip, null, {
+                                          default: _withCtx(() => [
+                                            _createTextVNode(_toDisplayString(_ctx.isFolded(column.value) ? _ctx.labels.unfold : _ctx.labels.fold), 1)
+                                          ]),
+                                          _: 2
+                                        }, 1024)
+                                      ]),
+                                      _: 2
+                                    }, 1032, ["icon", "aria-label", "onClick"]))
+                                  : _createCommentVNode("", true),
                                 _createElementVNode("span", {
                                   class: _normalizeClass(["m-board-col-dot", 'bg-' + (column.color || 'grey-6')])
                                 }, null, 2),
@@ -10338,11 +10367,73 @@
                                 _createVNode(_component_q_space),
                                 (_ctx.board.sumField)
                                   ? (_openBlock(), _createElementBlock("span", {
-                                      key: 0,
+                                      key: 1,
                                       class: "m-board-col-sum m-muted"
                                     }, _toDisplayString(_ctx.sumText(column.sum)), 1))
                                   : _createCommentVNode("", true)
                               ]),
+                              (column.notes && column.notes.length && !_ctx.isFolded(column.value))
+                                ? (_openBlock(), _createElementBlock("div", {
+                                    key: 0,
+                                    class: "m-board-col-notes row items-center no-wrap"
+                                  }, [
+                                    (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(column.notes, (note, ni) => {
+                                      return (_openBlock(), _createElementBlock(_Fragment, { key: ni }, [
+                                        (note.url)
+                                          ? (_openBlock(), _createBlock(_component_m_link, {
+                                              key: 0,
+                                              href: note.url,
+                                              class: _normalizeClass(["m-board-col-note m-board-col-note--link", note.color ? 'text-' + note.color : ''])
+                                            }, {
+                                              default: _withCtx(() => [
+                                                (note.icon)
+                                                  ? (_openBlock(), _createBlock(_component_q_icon, {
+                                                      key: 0,
+                                                      name: note.icon,
+                                                      size: "16px"
+                                                    }, null, 8, ["name"]))
+                                                  : _createCommentVNode("", true),
+                                                (note.text)
+                                                  ? (_openBlock(), _createElementBlock("span", { key: 1 }, _toDisplayString(note.text), 1))
+                                                  : _createCommentVNode("", true),
+                                                (note.tip)
+                                                  ? (_openBlock(), _createBlock(_component_q_tooltip, { key: 2 }, {
+                                                      default: _withCtx(() => [
+                                                        _createTextVNode(_toDisplayString(note.tip), 1)
+                                                      ]),
+                                                      _: 2
+                                                    }, 1024))
+                                                  : _createCommentVNode("", true)
+                                              ]),
+                                              _: 2
+                                            }, 1032, ["href", "class"]))
+                                          : (_openBlock(), _createElementBlock("span", {
+                                              key: 1,
+                                              class: _normalizeClass(["m-board-col-note", note.color ? 'text-' + note.color : ''])
+                                            }, [
+                                              (note.icon)
+                                                ? (_openBlock(), _createBlock(_component_q_icon, {
+                                                    key: 0,
+                                                    name: note.icon,
+                                                    size: "16px"
+                                                  }, null, 8, ["name"]))
+                                                : _createCommentVNode("", true),
+                                              (note.text)
+                                                ? (_openBlock(), _createElementBlock("span", { key: 1 }, _toDisplayString(note.text), 1))
+                                                : _createCommentVNode("", true),
+                                              (note.tip)
+                                                ? (_openBlock(), _createBlock(_component_q_tooltip, { key: 2 }, {
+                                                    default: _withCtx(() => [
+                                                      _createTextVNode(_toDisplayString(note.tip), 1)
+                                                    ]),
+                                                    _: 2
+                                                  }, 1024))
+                                                : _createCommentVNode("", true)
+                                            ], 2))
+                                      ], 64))
+                                    }), 128))
+                                  ]))
+                                : _createCommentVNode("", true),
                               _createElementVNode("div", {
                                 class: "m-board-cards col",
                                 "data-value": column.value
@@ -10370,7 +10461,7 @@
                               ], 8, ["data-value"]),
                               (!column.count)
                                 ? (_openBlock(), _createElementBlock("div", {
-                                    key: 0,
+                                    key: 1,
                                     class: "m-board-empty m-muted"
                                   }, _toDisplayString(_ctx.labels.noCards), 1))
                                 : _createCommentVNode("", true)
@@ -10458,12 +10549,12 @@
                                 }, null, 8, ["model-value", "onUpdate:modelValue", "options"]))
                               : _createCommentVNode("", true)
                           ]),
-                          (_ctx.calMode === 'month')
+                          (_ctx.calMode === 'month' && _ctx.calendar && _ctx.calendar.spans)
                             ? (_openBlock(), _createBlock(_component_q_card, {
                                 key: 0,
                                 flat: "",
                                 bordered: "",
-                                class: "m-cal-month"
+                                class: "m-cal-month m-cal-month--spans"
                               }, {
                                 default: _withCtx(() => [
                                   _createElementVNode("div", { class: "row no-wrap m-cal-dow" }, [
@@ -10474,15 +10565,17 @@
                                       }, _toDisplayString(name), 1))
                                     }), 128))
                                   ]),
-                                  (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.monthWeeks, (week) => {
+                                  (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.spanWeeks, (week) => {
                                     return (_openBlock(), _createElementBlock("div", {
                                       key: week.key,
-                                      class: "row no-wrap m-cal-week"
+                                      class: "m-cal-week m-cal-week--spans",
+                                      style: _normalizeStyle(week.style)
                                     }, [
-                                      (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(week.days, (cell) => {
+                                      (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(week.days, (cell, cellIndex) => {
                                         return (_openBlock(), _createElementBlock("div", {
                                           key: cell.day,
-                                          class: _normalizeClass(["col m-cal-cell", {'m-cal-cell--out': !cell.inMonth, 'm-cal-cell--sel': _ctx.selection && _ctx.selection.day === cell.day}]),
+                                          class: _normalizeClass(["m-cal-cell", {'m-cal-cell--out': !cell.inMonth, 'm-cal-cell--weekend': cell.weekend, 'm-cal-cell--sel': _ctx.selection && _ctx.selection.day === cell.day}]),
+                                          style: _normalizeStyle({gridColumn: (cellIndex + 1), gridRow: '1 / -1'}),
                                           "data-day": cell.day,
                                           "data-zone": "month",
                                           onPointerdown: $event => (_ctx.onCellDown($event, cell.day, 'month', null))
@@ -10493,250 +10586,496 @@
                                               onPointerdown: _withModifiers(() => {}, ["stop"]),
                                               onClick: _withModifiers($event => (_ctx.goDay(cell.day)), ["stop"])
                                             }, _toDisplayString(cell.dayNum), 43, ["onPointerdown", "onClick"])
-                                          ]),
-                                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(cell.items.slice(0, cell.limit), (ev) => {
-                                            return (_openBlock(), _createElementBlock("div", {
-                                              key: ev.key,
-                                              class: _normalizeClass(["m-cal-chip ellipsis", _ctx.chipClass(ev)]),
-                                              "data-index": ev.index,
-                                              onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, ev, 'move')), ["stop"])
-                                            }, [
-                                              (ev.allDay)
-                                                ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
-                                                    _createTextVNode(_toDisplayString(ev.title), 1)
-                                                  ], 64))
-                                                : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
-                                                    _createElementVNode("span", {
-                                                      class: _normalizeClass(["m-cal-dot", 'bg-' + ev.color])
-                                                    }, null, 2),
-                                                    _createElementVNode("span", { class: "m-cal-chip-time" }, _toDisplayString(ev.shortTime), 1),
-                                                    _createTextVNode(" " + _toDisplayString(ev.title), 1)
-                                                  ], 64))
-                                            ], 42, ["data-index", "onPointerdown"]))
-                                          }), 128)),
-                                          (cell.items.length > cell.limit)
-                                            ? (_openBlock(), _createElementBlock("div", {
-                                                key: 0,
-                                                class: "m-cal-more text-primary",
-                                                onPointerdown: _withModifiers(() => {}, ["stop"]),
-                                                onClick: _withModifiers($event => (_ctx.goDay(cell.day)), ["stop"])
-                                              }, "+" + _toDisplayString(cell.items.length - cell.limit) + " " + _toDisplayString(_ctx.labels.more), 41, ["onPointerdown", "onClick"]))
-                                            : _createCommentVNode("", true)
-                                        ], 42, ["data-day", "onPointerdown"]))
+                                          ])
+                                        ], 46, ["data-day", "onPointerdown"]))
+                                      }), 128)),
+                                      (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(week.segs, (seg) => {
+                                        return (_openBlock(), _createElementBlock("div", {
+                                          key: seg.key,
+                                          class: _normalizeClass(["m-cal-chip m-cal-seg", _ctx.segClass(seg)]),
+                                          style: _normalizeStyle({gridColumn: seg.col + ' / span ' + seg.span, gridRow: seg.lane + 2}),
+                                          "data-index": seg.ev.index,
+                                          role: seg.ev.link ? 'link' : undefined,
+                                          onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, seg.ev, 'move')), ["stop"])
+                                        }, [
+                                          (_ctx.cardEvents)
+                                            ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
+                                                _createElementVNode("div", { class: "m-cal-ev-head ellipsis" }, [
+                                                  (seg.ev.tag)
+                                                    ? (_openBlock(), _createElementBlock("span", {
+                                                        key: 0,
+                                                        class: _normalizeClass(["m-cal-ev-tag", _ctx.tagClass(seg.ev)])
+                                                      }, _toDisplayString(seg.ev.tag), 3))
+                                                    : _createCommentVNode("", true),
+                                                  _createTextVNode(_toDisplayString(seg.ev.context), 1)
+                                                ]),
+                                                _createElementVNode("div", { class: "m-cal-ev-title ellipsis" }, _toDisplayString(seg.ev.title), 1)
+                                              ], 64))
+                                            : (seg.ev.allDay)
+                                              ? (_openBlock(), _createElementBlock("div", {
+                                                  key: 1,
+                                                  class: "ellipsis"
+                                                }, _toDisplayString(seg.ev.title), 1))
+                                              : (_openBlock(), _createElementBlock("div", {
+                                                  key: 2,
+                                                  class: "ellipsis"
+                                                }, [
+                                                  _createElementVNode("span", {
+                                                    class: _normalizeClass(["m-cal-dot", 'bg-' + seg.ev.color])
+                                                  }, null, 2),
+                                                  _createElementVNode("span", { class: "m-cal-chip-time" }, _toDisplayString(seg.ev.shortTime), 1),
+                                                  _createTextVNode(" " + _toDisplayString(seg.ev.title), 1)
+                                                ]))
+                                        ], 46, ["data-index", "role", "onPointerdown"]))
+                                      }), 128)),
+                                      (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(week.more, (more) => {
+                                        return (_openBlock(), _createElementBlock("div", {
+                                          key: 'more' + more.day,
+                                          class: "m-cal-more text-primary",
+                                          style: _normalizeStyle({gridColumn: more.col, gridRow: week.moreRow}),
+                                          onPointerdown: _withModifiers(() => {}, ["stop"]),
+                                          onClick: _withModifiers($event => (_ctx.goDay(more.day)), ["stop"])
+                                        }, [
+                                          _createTextVNode(_toDisplayString(_ctx.labels.seeMore) + " ", 1),
+                                          _createElementVNode("span", { class: "m-muted" }, "(" + _toDisplayString(more.count) + ")", 1)
+                                        ], 44, ["onPointerdown", "onClick"]))
                                       }), 128))
-                                    ]))
+                                    ], 4))
                                   }), 128))
                                 ]),
                                 _: 1
                               }))
-                            : (_ctx.calMode === 'week' || _ctx.calMode === 'day')
+                            : (_ctx.calMode === 'month')
                               ? (_openBlock(), _createBlock(_component_q_card, {
                                   key: 1,
                                   flat: "",
                                   bordered: "",
-                                  class: "m-cal-grid"
+                                  class: "m-cal-month"
                                 }, {
                                   default: _withCtx(() => [
-                                    _createElementVNode("div", { class: "row no-wrap m-cal-head" }, [
-                                      _createElementVNode("div", { class: "m-cal-gutter" }),
-                                      (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.gridCols, (col) => {
+                                    _createElementVNode("div", { class: "row no-wrap m-cal-dow" }, [
+                                      (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.weekdayNames, (name) => {
                                         return (_openBlock(), _createElementBlock("div", {
-                                          key: col.key,
-                                          class: _normalizeClass(["col m-cal-head-cell text-center ellipsis", {'m-cal-head-cell--today': col.isToday}]),
-                                          onClick: $event => (col.resource === null ? _ctx.goDay(col.day) : null)
-                                        }, [
-                                          _createElementVNode("div", {
-                                            class: _normalizeClass(["text-caption", col.isToday ? 'text-primary text-weight-medium' : 'm-muted'])
-                                          }, _toDisplayString(col.top), 3),
-                                          _createElementVNode("div", { class: "m-cal-head-label" }, _toDisplayString(col.label), 1)
-                                        ], 10, ["onClick"]))
+                                          key: name,
+                                          class: "col text-center text-caption m-muted"
+                                        }, _toDisplayString(name), 1))
                                       }), 128))
                                     ]),
-                                    _createElementVNode("div", { class: "row no-wrap m-cal-allday" }, [
-                                      _createElementVNode("div", { class: "m-cal-gutter text-caption m-muted" }, _toDisplayString(_ctx.labels.allDay), 1),
-                                      (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.gridCols, (col) => {
-                                        return (_openBlock(), _createElementBlock("div", {
-                                          key: col.key,
-                                          class: "col m-cal-allday-cell",
-                                          "data-day": col.day,
-                                          "data-res": col.resource,
-                                          "data-zone": "allday",
-                                          onPointerdown: $event => (_ctx.onCellDown($event, col.day, 'allday', col.resource))
-                                        }, [
-                                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(col.allDay, (ev) => {
-                                            return (_openBlock(), _createElementBlock("div", {
-                                              key: ev.key,
-                                              class: _normalizeClass(["m-cal-chip ellipsis", _ctx.chipClass(ev)]),
-                                              "data-index": ev.index,
-                                              onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, ev, 'move')), ["stop"])
-                                            }, _toDisplayString(ev.title), 43, ["data-index", "onPointerdown"]))
-                                          }), 128))
-                                        ], 40, ["data-day", "data-res", "onPointerdown"]))
-                                      }), 128))
-                                    ]),
-                                    _createElementVNode("div", {
-                                      ref: "calScroll",
-                                      class: "m-cal-scroll"
-                                    }, [
-                                      _createElementVNode("div", {
-                                        class: "row no-wrap m-cal-hours",
-                                        style: _normalizeStyle({height: (24 * _ctx.hourPx) + 'px'})
+                                    (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.monthWeeks, (week) => {
+                                      return (_openBlock(), _createElementBlock("div", {
+                                        key: week.key,
+                                        class: "row no-wrap m-cal-week"
                                       }, [
-                                        _createElementVNode("div", { class: "m-cal-gutter relative-position" }, [
-                                          (_openBlock(), _createElementBlock(_Fragment, null, _renderList(23, (hour) => {
-                                            return _createElementVNode("div", {
-                                              key: hour,
-                                              class: "m-cal-hour-label text-caption m-muted",
-                                              style: _normalizeStyle({top: (hour * _ctx.hourPx - 8) + 'px'})
-                                            }, _toDisplayString(_ctx.hourLabel(hour)), 5)
-                                          }), 64))
-                                        ]),
-                                        (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.gridCols, (col) => {
+                                        (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(week.days, (cell) => {
                                           return (_openBlock(), _createElementBlock("div", {
-                                            key: col.key,
-                                            class: "col m-cal-col",
-                                            style: _normalizeStyle({backgroundSize: '100% ' + _ctx.hourPx + 'px'}),
-                                            "data-day": col.day,
-                                            "data-res": col.resource,
-                                            "data-zone": "time",
-                                            onPointerdown: $event => (_ctx.onCellDown($event, col.day, 'time', col.resource))
+                                            key: cell.day,
+                                            class: _normalizeClass(["col m-cal-cell", {'m-cal-cell--out': !cell.inMonth, 'm-cal-cell--sel': _ctx.selection && _ctx.selection.day === cell.day}]),
+                                            "data-day": cell.day,
+                                            "data-zone": "month",
+                                            onPointerdown: $event => (_ctx.onCellDown($event, cell.day, 'month', null))
                                           }, [
-                                            (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(col.timed, (place) => {
+                                            _createElementVNode("div", { class: "m-cal-daynum" }, [
+                                              _createElementVNode("span", {
+                                                class: _normalizeClass({'m-cal-today': cell.isToday}),
+                                                onPointerdown: _withModifiers(() => {}, ["stop"]),
+                                                onClick: _withModifiers($event => (_ctx.goDay(cell.day)), ["stop"])
+                                              }, _toDisplayString(cell.dayNum), 43, ["onPointerdown", "onClick"])
+                                            ]),
+                                            (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(cell.items.slice(0, cell.limit), (ev) => {
                                               return (_openBlock(), _createElementBlock("div", {
-                                                key: place.ev.key,
-                                                class: _normalizeClass(["m-cal-event", _ctx.eventClass(place.ev)]),
-                                                style: _normalizeStyle(_ctx.eventStyle(place)),
-                                                "data-index": place.ev.index,
-                                                onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, place.ev, 'move')), ["stop"])
+                                                key: ev.key,
+                                                class: _normalizeClass(["m-cal-chip ellipsis", _ctx.chipClass(ev)]),
+                                                "data-index": ev.index,
+                                                role: ev.link ? 'link' : undefined,
+                                                onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, ev, 'move')), ["stop"])
                                               }, [
-                                                _createElementVNode("div", { class: "m-cal-event-title ellipsis" }, _toDisplayString(place.ev.title), 1),
-                                                ((place.ev.end - place.ev.start) >= 45)
-                                                  ? (_openBlock(), _createElementBlock("div", {
-                                                      key: 0,
-                                                      class: "m-cal-event-time ellipsis"
-                                                    }, _toDisplayString(place.ev.timeText), 1))
-                                                  : _createCommentVNode("", true),
-                                                (_ctx.canMove && !_ctx.phone)
-                                                  ? (_openBlock(), _createElementBlock("div", {
-                                                      key: 1,
-                                                      class: "m-cal-resize",
-                                                      onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, place.ev, 'resize')), ["stop"])
-                                                    }, null, 40, ["onPointerdown"]))
-                                                  : _createCommentVNode("", true)
-                                              ], 46, ["data-index", "onPointerdown"]))
+                                                (_ctx.cardEvents)
+                                                  ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
+                                                      _createElementVNode("div", { class: "m-cal-ev-head ellipsis" }, [
+                                                        (ev.tag)
+                                                          ? (_openBlock(), _createElementBlock("span", {
+                                                              key: 0,
+                                                              class: _normalizeClass(["m-cal-ev-tag", _ctx.tagClass(ev)])
+                                                            }, _toDisplayString(ev.tag), 3))
+                                                          : _createCommentVNode("", true),
+                                                        _createTextVNode(_toDisplayString(ev.context), 1)
+                                                      ]),
+                                                      _createElementVNode("div", { class: "m-cal-ev-title ellipsis" }, _toDisplayString(ev.title), 1)
+                                                    ], 64))
+                                                  : (ev.allDay)
+                                                    ? (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
+                                                        _createTextVNode(_toDisplayString(ev.title), 1)
+                                                      ], 64))
+                                                    : (_openBlock(), _createElementBlock(_Fragment, { key: 2 }, [
+                                                        _createElementVNode("span", {
+                                                          class: _normalizeClass(["m-cal-dot", 'bg-' + ev.color])
+                                                        }, null, 2),
+                                                        _createElementVNode("span", { class: "m-cal-chip-time" }, _toDisplayString(ev.shortTime), 1),
+                                                        _createTextVNode(" " + _toDisplayString(ev.title), 1)
+                                                      ], 64))
+                                              ], 42, ["data-index", "role", "onPointerdown"]))
                                             }), 128)),
-                                            (_ctx.selection && _ctx.selection.zone === 'time' && _ctx.selection.col === col.key)
+                                            (cell.items.length > cell.limit)
                                               ? (_openBlock(), _createElementBlock("div", {
                                                   key: 0,
-                                                  class: "m-cal-selection",
-                                                  style: _normalizeStyle(_ctx.spanStyle(_ctx.selection.start, _ctx.selection.end, col.day))
-                                                }, _toDisplayString(_ctx.selectionText), 5))
-                                              : _createCommentVNode("", true),
-                                            (col.isToday)
-                                              ? (_openBlock(), _createElementBlock("div", {
-                                                  key: 1,
-                                                  class: "m-cal-now",
-                                                  style: _normalizeStyle({top: (_ctx.nowMinutes / 60 * _ctx.hourPx) + 'px'})
-                                                }, null, 4))
+                                                  class: "m-cal-more text-primary",
+                                                  onPointerdown: _withModifiers(() => {}, ["stop"]),
+                                                  onClick: _withModifiers($event => (_ctx.goDay(cell.day)), ["stop"])
+                                                }, "+" + _toDisplayString(cell.items.length - cell.limit) + " " + _toDisplayString(_ctx.labels.more), 41, ["onPointerdown", "onClick"]))
                                               : _createCommentVNode("", true)
-                                          ], 44, ["data-day", "data-res", "onPointerdown"]))
+                                          ], 42, ["data-day", "onPointerdown"]))
                                         }), 128))
-                                      ], 4)
-                                    ], 512)
+                                      ]))
+                                    }), 128))
                                   ]),
                                   _: 1
                                 }))
-                              : (_openBlock(), _createBlock(_component_q_card, {
-                                  key: 2,
-                                  flat: "",
-                                  bordered: "",
-                                  class: "m-cal-agenda"
-                                }, {
-                                  default: _withCtx(() => [
-                                    (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.agenda, (group, groupIndex) => {
-                                      return (_openBlock(), _createElementBlock(_Fragment, {
-                                        key: group.day
+                              : (_ctx.spanDays)
+                                ? (_openBlock(), _createBlock(_component_q_card, {
+                                    key: 2,
+                                    flat: "",
+                                    bordered: "",
+                                    class: "m-cal-month m-cal-month--spans m-cal-spandays"
+                                  }, {
+                                    default: _withCtx(() => [
+                                      _createElementVNode("div", {
+                                        class: "m-cal-spandays-head",
+                                        style: _normalizeStyle({gridTemplateColumns: _ctx.spanDays.style.gridTemplateColumns})
                                       }, [
-                                        (groupIndex > 0)
-                                          ? (_openBlock(), _createBlock(_component_q_separator, { key: 0 }))
-                                          : _createCommentVNode("", true),
-                                        _createElementVNode("div", {
-                                          class: _normalizeClass(["m-cal-agenda-day text-subtitle2 q-px-md q-pt-sm", group.isToday ? 'text-primary' : ''])
-                                        }, _toDisplayString(group.label), 3),
-                                        _createVNode(_component_q_list, {
-                                          dense: "",
-                                          class: "q-pb-xs"
-                                        }, {
-                                          default: _withCtx(() => [
-                                            (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(group.items, (ev) => {
-                                              return (_openBlock(), _createBlock(_component_q_item, {
-                                                key: ev.key,
-                                                clickable: "",
-                                                class: "m-cal-agenda-item",
-                                                "data-index": ev.index,
-                                                onClick: $event => (_ctx.openEvent($event, ev))
-                                              }, {
-                                                default: _withCtx(() => [
-                                                  _createVNode(_component_q_item_section, {
-                                                    side: "",
-                                                    class: "m-cal-agenda-time text-caption"
-                                                  }, {
-                                                    default: _withCtx(() => [
-                                                      _createTextVNode(_toDisplayString(ev.allDay ? _ctx.labels.allDay : (_ctx.phone ? ev.shortTime : ev.timeText)), 1)
+                                        (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.spanDays.head, (head) => {
+                                          return (_openBlock(), _createElementBlock("div", {
+                                            key: head.day,
+                                            class: _normalizeClass(["m-cal-spandays-headcell", {'text-primary': head.isToday}]),
+                                            onClick: $event => (_ctx.calMode === 'week' ? _ctx.goDay(head.day) : null)
+                                          }, [
+                                            _createElementVNode("div", { class: "text-weight-medium ellipsis" }, _toDisplayString(head.top), 1),
+                                            _createElementVNode("div", { class: "text-caption m-muted ellipsis" }, _toDisplayString(head.label), 1)
+                                          ], 10, ["onClick"]))
+                                        }), 128))
+                                      ], 4),
+                                      (_openBlock(true), _createElementBlock(_Fragment, null, _renderList([_ctx.spanDays], (week) => {
+                                        return (_openBlock(), _createElementBlock("div", {
+                                          key: week.key,
+                                          class: "m-cal-week m-cal-week--spans m-cal-week--days",
+                                          style: _normalizeStyle(week.style)
+                                        }, [
+                                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(week.days, (cell, cellIndex) => {
+                                            return (_openBlock(), _createElementBlock("div", {
+                                              key: cell.day,
+                                              class: _normalizeClass(["m-cal-cell", {'m-cal-cell--out': !cell.inMonth, 'm-cal-cell--weekend': cell.weekend, 'm-cal-cell--sel': _ctx.selection && _ctx.selection.day === cell.day}]),
+                                              style: _normalizeStyle({gridColumn: (cellIndex + 1), gridRow: '1 / -1'}),
+                                              "data-day": cell.day,
+                                              "data-zone": "month",
+                                              onPointerdown: $event => (_ctx.onCellDown($event, cell.day, 'month', null))
+                                            }, [
+                                              _createElementVNode("div", { class: "m-cal-daynum" }, [
+                                                _createElementVNode("span", {
+                                                  class: _normalizeClass({'m-cal-today': cell.isToday}),
+                                                  onPointerdown: _withModifiers(() => {}, ["stop"]),
+                                                  onClick: _withModifiers($event => (_ctx.goDay(cell.day)), ["stop"])
+                                                }, _toDisplayString(cell.dayNum), 43, ["onPointerdown", "onClick"])
+                                              ])
+                                            ], 46, ["data-day", "onPointerdown"]))
+                                          }), 128)),
+                                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(week.segs, (seg) => {
+                                            return (_openBlock(), _createElementBlock("div", {
+                                              key: seg.key,
+                                              class: _normalizeClass(["m-cal-chip m-cal-seg", _ctx.segClass(seg)]),
+                                              style: _normalizeStyle({gridColumn: seg.col + ' / span ' + seg.span, gridRow: seg.lane + 2}),
+                                              "data-index": seg.ev.index,
+                                              role: seg.ev.link ? 'link' : undefined,
+                                              onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, seg.ev, 'move')), ["stop"])
+                                            }, [
+                                              (_ctx.cardEvents)
+                                                ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
+                                                    _createElementVNode("div", { class: "m-cal-ev-head ellipsis" }, [
+                                                      (seg.ev.tag)
+                                                        ? (_openBlock(), _createElementBlock("span", {
+                                                            key: 0,
+                                                            class: _normalizeClass(["m-cal-ev-tag", _ctx.tagClass(seg.ev)])
+                                                          }, _toDisplayString(seg.ev.tag), 3))
+                                                        : _createCommentVNode("", true),
+                                                      _createTextVNode(_toDisplayString(seg.ev.context), 1)
                                                     ]),
-                                                    _: 2
-                                                  }, 1024),
-                                                  _createVNode(_component_q_item_section, {
-                                                    avatar: "",
-                                                    class: "m-cal-agenda-dot"
-                                                  }, {
-                                                    default: _withCtx(() => [
+                                                    _createElementVNode("div", { class: "m-cal-ev-title ellipsis" }, _toDisplayString(seg.ev.title), 1)
+                                                  ], 64))
+                                                : (seg.ev.allDay)
+                                                  ? (_openBlock(), _createElementBlock("div", {
+                                                      key: 1,
+                                                      class: "ellipsis"
+                                                    }, _toDisplayString(seg.ev.title), 1))
+                                                  : (_openBlock(), _createElementBlock("div", {
+                                                      key: 2,
+                                                      class: "ellipsis"
+                                                    }, [
                                                       _createElementVNode("span", {
-                                                        class: _normalizeClass(["m-cal-dot", 'bg-' + ev.color])
-                                                      }, null, 2)
-                                                    ]),
-                                                    _: 2
-                                                  }, 1024),
-                                                  _createVNode(_component_q_item_section, null, {
+                                                        class: _normalizeClass(["m-cal-dot", 'bg-' + seg.ev.color])
+                                                      }, null, 2),
+                                                      _createElementVNode("span", { class: "m-cal-chip-time" }, _toDisplayString(seg.ev.shortTime), 1),
+                                                      _createTextVNode(" " + _toDisplayString(seg.ev.title), 1)
+                                                    ]))
+                                            ], 46, ["data-index", "role", "onPointerdown"]))
+                                          }), 128)),
+                                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(week.more, (more) => {
+                                            return (_openBlock(), _createElementBlock("div", {
+                                              key: 'more' + more.day,
+                                              class: "m-cal-more text-primary",
+                                              style: _normalizeStyle({gridColumn: more.col, gridRow: week.moreRow}),
+                                              onPointerdown: _withModifiers(() => {}, ["stop"]),
+                                              onClick: _withModifiers($event => (_ctx.goDay(more.day)), ["stop"])
+                                            }, [
+                                              _createTextVNode(_toDisplayString(_ctx.labels.seeMore) + " ", 1),
+                                              _createElementVNode("span", { class: "m-muted" }, "(" + _toDisplayString(more.count) + ")", 1)
+                                            ], 44, ["onPointerdown", "onClick"]))
+                                          }), 128))
+                                        ], 4))
+                                      }), 128))
+                                    ]),
+                                    _: 1
+                                  }))
+                                : (_ctx.calMode === 'week' || _ctx.calMode === 'day')
+                                  ? (_openBlock(), _createBlock(_component_q_card, {
+                                      key: 3,
+                                      flat: "",
+                                      bordered: "",
+                                      class: "m-cal-grid"
+                                    }, {
+                                      default: _withCtx(() => [
+                                        _createElementVNode("div", { class: "row no-wrap m-cal-head" }, [
+                                          _createElementVNode("div", { class: "m-cal-gutter" }),
+                                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.gridCols, (col) => {
+                                            return (_openBlock(), _createElementBlock("div", {
+                                              key: col.key,
+                                              class: _normalizeClass(["col m-cal-head-cell text-center ellipsis", {'m-cal-head-cell--today': col.isToday}]),
+                                              onClick: $event => (col.resource === null ? _ctx.goDay(col.day) : null)
+                                            }, [
+                                              _createElementVNode("div", {
+                                                class: _normalizeClass(["text-caption", col.isToday ? 'text-primary text-weight-medium' : 'm-muted'])
+                                              }, _toDisplayString(col.top), 3),
+                                              _createElementVNode("div", { class: "m-cal-head-label" }, _toDisplayString(col.label), 1)
+                                            ], 10, ["onClick"]))
+                                          }), 128))
+                                        ]),
+                                        _createElementVNode("div", { class: "row no-wrap m-cal-allday" }, [
+                                          _createElementVNode("div", { class: "m-cal-gutter text-caption m-muted" }, _toDisplayString(_ctx.labels.allDay), 1),
+                                          (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.gridCols, (col) => {
+                                            return (_openBlock(), _createElementBlock("div", {
+                                              key: col.key,
+                                              class: "col m-cal-allday-cell",
+                                              "data-day": col.day,
+                                              "data-res": col.resource,
+                                              "data-zone": "allday",
+                                              onPointerdown: $event => (_ctx.onCellDown($event, col.day, 'allday', col.resource))
+                                            }, [
+                                              (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(col.allDay, (ev) => {
+                                                return (_openBlock(), _createElementBlock("div", {
+                                                  key: ev.key,
+                                                  class: _normalizeClass(["m-cal-chip ellipsis", _ctx.chipClass(ev)]),
+                                                  "data-index": ev.index,
+                                                  role: ev.link ? 'link' : undefined,
+                                                  onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, ev, 'move')), ["stop"])
+                                                }, [
+                                                  (_ctx.cardEvents)
+                                                    ? (_openBlock(), _createElementBlock(_Fragment, { key: 0 }, [
+                                                        _createElementVNode("div", { class: "m-cal-ev-head ellipsis" }, [
+                                                          (ev.tag)
+                                                            ? (_openBlock(), _createElementBlock("span", {
+                                                                key: 0,
+                                                                class: _normalizeClass(["m-cal-ev-tag", _ctx.tagClass(ev)])
+                                                              }, _toDisplayString(ev.tag), 3))
+                                                            : _createCommentVNode("", true),
+                                                          _createTextVNode(_toDisplayString(ev.context), 1)
+                                                        ]),
+                                                        _createElementVNode("div", { class: "m-cal-ev-title ellipsis" }, _toDisplayString(ev.title), 1)
+                                                      ], 64))
+                                                    : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
+                                                        _createTextVNode(_toDisplayString(ev.title), 1)
+                                                      ], 64))
+                                                ], 42, ["data-index", "role", "onPointerdown"]))
+                                              }), 128))
+                                            ], 40, ["data-day", "data-res", "onPointerdown"]))
+                                          }), 128))
+                                        ]),
+                                        _createElementVNode("div", {
+                                          ref: "calScroll",
+                                          class: "m-cal-scroll"
+                                        }, [
+                                          _createElementVNode("div", {
+                                            class: "row no-wrap m-cal-hours",
+                                            style: _normalizeStyle({height: (24 * _ctx.hourPx) + 'px'})
+                                          }, [
+                                            _createElementVNode("div", { class: "m-cal-gutter relative-position" }, [
+                                              (_openBlock(), _createElementBlock(_Fragment, null, _renderList(23, (hour) => {
+                                                return _createElementVNode("div", {
+                                                  key: hour,
+                                                  class: "m-cal-hour-label text-caption m-muted",
+                                                  style: _normalizeStyle({top: (hour * _ctx.hourPx - 8) + 'px'})
+                                                }, _toDisplayString(_ctx.hourLabel(hour)), 5)
+                                              }), 64))
+                                            ]),
+                                            (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.gridCols, (col) => {
+                                              return (_openBlock(), _createElementBlock("div", {
+                                                key: col.key,
+                                                class: "col m-cal-col",
+                                                style: _normalizeStyle({backgroundSize: '100% ' + _ctx.hourPx + 'px'}),
+                                                "data-day": col.day,
+                                                "data-res": col.resource,
+                                                "data-zone": "time",
+                                                onPointerdown: $event => (_ctx.onCellDown($event, col.day, 'time', col.resource))
+                                              }, [
+                                                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(col.timed, (place) => {
+                                                  return (_openBlock(), _createElementBlock("div", {
+                                                    key: place.ev.key,
+                                                    class: _normalizeClass(["m-cal-event", _ctx.eventClass(place.ev)]),
+                                                    style: _normalizeStyle(_ctx.eventStyle(place)),
+                                                    "data-index": place.ev.index,
+                                                    onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, place.ev, 'move')), ["stop"])
+                                                  }, [
+                                                    _createElementVNode("div", { class: "m-cal-event-title ellipsis" }, _toDisplayString(place.ev.title), 1),
+                                                    ((place.ev.end - place.ev.start) >= 45)
+                                                      ? (_openBlock(), _createElementBlock("div", {
+                                                          key: 0,
+                                                          class: "m-cal-event-time ellipsis"
+                                                        }, _toDisplayString(place.ev.timeText), 1))
+                                                      : _createCommentVNode("", true),
+                                                    (_ctx.canMove && !_ctx.phone)
+                                                      ? (_openBlock(), _createElementBlock("div", {
+                                                          key: 1,
+                                                          class: "m-cal-resize",
+                                                          onPointerdown: _withModifiers($event => (_ctx.onEventDown($event, place.ev, 'resize')), ["stop"])
+                                                        }, null, 40, ["onPointerdown"]))
+                                                      : _createCommentVNode("", true)
+                                                  ], 46, ["data-index", "onPointerdown"]))
+                                                }), 128)),
+                                                (_ctx.selection && _ctx.selection.zone === 'time' && _ctx.selection.col === col.key)
+                                                  ? (_openBlock(), _createElementBlock("div", {
+                                                      key: 0,
+                                                      class: "m-cal-selection",
+                                                      style: _normalizeStyle(_ctx.spanStyle(_ctx.selection.start, _ctx.selection.end, col.day))
+                                                    }, _toDisplayString(_ctx.selectionText), 5))
+                                                  : _createCommentVNode("", true),
+                                                (col.isToday)
+                                                  ? (_openBlock(), _createElementBlock("div", {
+                                                      key: 1,
+                                                      class: "m-cal-now",
+                                                      style: _normalizeStyle({top: (_ctx.nowMinutes / 60 * _ctx.hourPx) + 'px'})
+                                                    }, null, 4))
+                                                  : _createCommentVNode("", true)
+                                              ], 44, ["data-day", "data-res", "onPointerdown"]))
+                                            }), 128))
+                                          ], 4)
+                                        ], 512)
+                                      ]),
+                                      _: 1
+                                    }))
+                                  : (_openBlock(), _createBlock(_component_q_card, {
+                                      key: 4,
+                                      flat: "",
+                                      bordered: "",
+                                      class: "m-cal-agenda"
+                                    }, {
+                                      default: _withCtx(() => [
+                                        (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(_ctx.agenda, (group, groupIndex) => {
+                                          return (_openBlock(), _createElementBlock(_Fragment, {
+                                            key: group.day
+                                          }, [
+                                            (groupIndex > 0)
+                                              ? (_openBlock(), _createBlock(_component_q_separator, { key: 0 }))
+                                              : _createCommentVNode("", true),
+                                            _createElementVNode("div", {
+                                              class: _normalizeClass(["m-cal-agenda-day text-subtitle2 q-px-md q-pt-sm", group.isToday ? 'text-primary' : ''])
+                                            }, _toDisplayString(group.label), 3),
+                                            _createVNode(_component_q_list, {
+                                              dense: "",
+                                              class: "q-pb-xs"
+                                            }, {
+                                              default: _withCtx(() => [
+                                                (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(group.items, (ev) => {
+                                                  return (_openBlock(), _createBlock(_component_q_item, {
+                                                    key: ev.key,
+                                                    clickable: "",
+                                                    class: "m-cal-agenda-item",
+                                                    "data-index": ev.index,
+                                                    onClick: $event => (_ctx.openEvent($event, ev))
+                                                  }, {
                                                     default: _withCtx(() => [
-                                                      _createVNode(_component_q_item_label, null, {
+                                                      _createVNode(_component_q_item_section, {
+                                                        side: "",
+                                                        class: "m-cal-agenda-time text-caption"
+                                                      }, {
                                                         default: _withCtx(() => [
-                                                          _createTextVNode(_toDisplayString(ev.title), 1)
+                                                          _createTextVNode(_toDisplayString(ev.allDay ? _ctx.labels.allDay : (_ctx.phone ? ev.shortTime : ev.timeText)), 1)
                                                         ]),
                                                         _: 2
                                                       }, 1024),
-                                                      (ev.resourceLabel)
-                                                        ? (_openBlock(), _createBlock(_component_q_item_label, {
-                                                            key: 0,
-                                                            caption: ""
-                                                          }, {
+                                                      _createVNode(_component_q_item_section, {
+                                                        avatar: "",
+                                                        class: "m-cal-agenda-dot"
+                                                      }, {
+                                                        default: _withCtx(() => [
+                                                          _createElementVNode("span", {
+                                                            class: _normalizeClass(["m-cal-dot", 'bg-' + ev.color])
+                                                          }, null, 2)
+                                                        ]),
+                                                        _: 2
+                                                      }, 1024),
+                                                      _createVNode(_component_q_item_section, null, {
+                                                        default: _withCtx(() => [
+                                                          _createVNode(_component_q_item_label, null, {
                                                             default: _withCtx(() => [
-                                                              _createTextVNode(_toDisplayString(ev.resourceLabel), 1)
+                                                              (ev.tag)
+                                                                ? (_openBlock(), _createElementBlock("span", {
+                                                                    key: 0,
+                                                                    class: _normalizeClass(["m-cal-ev-tag q-mr-xs", _ctx.tagClass(ev)])
+                                                                  }, _toDisplayString(ev.tag), 3))
+                                                                : _createCommentVNode("", true),
+                                                              _createTextVNode(_toDisplayString(ev.title), 1)
                                                             ]),
                                                             _: 2
-                                                          }, 1024))
-                                                        : _createCommentVNode("", true)
+                                                          }, 1024),
+                                                          (ev.context)
+                                                            ? (_openBlock(), _createBlock(_component_q_item_label, {
+                                                                key: 0,
+                                                                caption: ""
+                                                              }, {
+                                                                default: _withCtx(() => [
+                                                                  _createTextVNode(_toDisplayString(ev.context), 1)
+                                                                ]),
+                                                                _: 2
+                                                              }, 1024))
+                                                            : _createCommentVNode("", true),
+                                                          (ev.resourceLabel)
+                                                            ? (_openBlock(), _createBlock(_component_q_item_label, {
+                                                                key: 1,
+                                                                caption: ""
+                                                              }, {
+                                                                default: _withCtx(() => [
+                                                                  _createTextVNode(_toDisplayString(ev.resourceLabel), 1)
+                                                                ]),
+                                                                _: 2
+                                                              }, 1024))
+                                                            : _createCommentVNode("", true)
+                                                        ]),
+                                                        _: 2
+                                                      }, 1024)
                                                     ]),
                                                     _: 2
-                                                  }, 1024)
-                                                ]),
-                                                _: 2
-                                              }, 1032, ["data-index", "onClick"]))
-                                            }), 128))
-                                          ]),
-                                          _: 2
-                                        }, 1024)
-                                      ], 64))
-                                    }), 128)),
-                                    (!_ctx.agenda.length)
-                                      ? (_openBlock(), _createElementBlock("div", {
-                                          key: 0,
-                                          class: "q-pa-md m-muted"
-                                        }, _toDisplayString(_ctx.labels.noEvents), 1))
-                                      : _createCommentVNode("", true)
-                                  ]),
-                                  _: 1
-                                })),
+                                                  }, 1032, ["data-index", "onClick"]))
+                                                }), 128))
+                                              ]),
+                                              _: 2
+                                            }, 1024)
+                                          ], 64))
+                                        }), 128)),
+                                        (!_ctx.agenda.length)
+                                          ? (_openBlock(), _createElementBlock("div", {
+                                              key: 0,
+                                              class: "q-pa-md m-muted"
+                                            }, _toDisplayString(_ctx.labels.noEvents), 1))
+                                          : _createCommentVNode("", true)
+                                      ]),
+                                      _: 1
+                                    })),
                           _createElementVNode("div", {
                             id: _ctx.uid + '_anchor',
                             class: "m-cal-anchor",

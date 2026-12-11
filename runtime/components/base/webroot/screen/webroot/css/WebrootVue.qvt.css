@@ -336,6 +336,10 @@ body.m-float-over-modal .q-menu, body.m-float-over-modal .q-dialog.m-assist-popu
 .m-link.q-btn--flat .q-btn__content { line-height:1.5; }
 /* hidden-form-link: a flat button whose text sits at the left, as a text link's (Quasar centers a button's content) */
 .m-link-left .q-btn__content { justify-content:flex-start; text-align:left; }
+/* a menu item that posts (a hidden-form link, with or without confirmation): its button fills the item, its icon and text at the left as the other items' */
+.m-button-menu-item .m-link-form { width:100%; }
+.m-button-menu-item .m-link-form .q-btn.m-link-left { width:100%; justify-content:flex-start; }
+.m-button-menu-item .m-link-form .q-btn.m-link-left .q-btn__content { flex:1 1 auto; }
 .q-btn.m-btn-tonal { color:var(--m-link); background:color-mix(in srgb, var(--q-primary) 12%, transparent); }
 .q-btn.m-btn-tonal.text-negative { background:color-mix(in srgb, var(--q-negative) 12%, transparent); }
 .q-btn.m-btn-tonal.text-positive { background:color-mix(in srgb, var(--q-positive) 12%, transparent); }
@@ -985,6 +989,19 @@ body.m-chat-single .m-chat-attach-menu .m-chat-attach-more { display:none; }
 .m-board-col-dot { width:8px; height:8px; border-radius:50%; margin-right:6px; flex:none; }
 .m-board-col-label { min-width:0; }
 .m-board-col-sum { font-size:calc(12px * var(--m-fs-small-scale)); margin-left:6px; white-space:nowrap; }
+/* column-notes under a column's title (a stage's automations, a link to its conditions); a folded column (collapsible) is a narrow strip */
+.m-board-col-notes { gap:12px; padding:0 4px 8px; font-size:calc(12px * var(--m-fs-small-scale)); font-weight:600; color:var(--q-primary); }
+.m-board-col-note { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.m-board-col-note--link { text-decoration:none; color:inherit; }
+.m-board-col-note--link:hover { text-decoration:underline; }
+.m-board-col-fold.q-btn { margin:-4px 2px -4px -4px; color:var(--m-muted, #64748b); }
+.m-board-col--folded { flex:0 0 44px; min-width:44px; max-width:44px; padding:6px 2px; }
+.m-board-col--folded .m-board-col-head { flex-direction:column; align-items:center; gap:8px; padding:2px 0; }
+.m-board-col--folded .m-board-col-fold.q-btn { margin:0; }
+.m-board-col--folded .m-board-col-dot, .m-board-col--folded .q-space, .m-board-col--folded .m-board-col-sum { display:none; }
+.m-board-col--folded .m-board-col-label { writing-mode:vertical-rl; transform:rotate(180deg); max-height:60vh; white-space:nowrap; }
+.m-board-col--folded .m-board-col-count { margin:0; }
+.m-board-col--folded .m-board-cards, .m-board-col--folded .m-board-empty { display:none; }
 .m-board-cards { min-height:48px; display:flex; flex-direction:column; gap:6px; }
 .m-board-card { border-radius:6px; padding:8px 10px; background:var(--m-panel-bg); border:1px solid rgba(0,0,0,0.12); cursor:pointer; touch-action:manipulation; }
 .body--dark .m-board-card { border-color:rgba(255,255,255,0.16); }
@@ -1029,6 +1046,26 @@ body.m-chat-single .m-chat-attach-menu .m-chat-attach-more { display:none; }
 .m-cal-chip-time { opacity:0.75; }
 .m-cal-dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; vertical-align:baseline; }
 .m-cal-more { font-size:calc(12px * var(--m-fs-small-scale)); padding:0 4px; cursor:pointer; }
+/* view-calendar context-field/tag-field: an event as a card of two lines, its tag and context over its title */
+.m-cal-chip--card { background:#fff; border:1px solid var(--m-divider); border-radius:6px; padding:3px 8px; line-height:18px; margin:2px 0 0; white-space:normal; }
+.body--dark .m-cal-chip--card { background:rgba(255,255,255,0.06); }
+.m-cal-chip--card:hover { border-color:var(--q-primary); }
+.m-cal-ev-head { font-size:calc(12px * var(--m-fs-small-scale)); line-height:18px; }
+.m-cal-ev-tag { display:inline-block; font-size:calc(11px * var(--m-fs-small-scale)); font-weight:500; line-height:16px; padding:0 6px; border-radius:8px; margin-right:6px; vertical-align:1px; }
+.m-cal-ev-title { font-weight:600; font-size:calc(13px * var(--m-fs-small-scale)); line-height:19px; }
+/* view-calendar spans: a week as a grid of seven columns, its days under the bars of its events */
+.m-cal-week--spans { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); min-height:96px; }
+.m-cal-week--spans .m-cal-cell { min-height:0; }
+.m-cal-week--spans .m-cal-cell + .m-cal-cell { border-left:1px solid var(--m-divider); }
+.m-cal-seg { position:relative; z-index:1; margin:2px 3px 0; min-width:0; overflow:hidden; }
+.m-cal-seg--before { margin-left:0; border-top-left-radius:0; border-bottom-left-radius:0; }
+.m-cal-seg--after { margin-right:0; border-top-right-radius:0; border-bottom-right-radius:0; }
+.m-cal-week--spans .m-cal-more { position:relative; z-index:1; align-self:end; padding:2px 6px 4px; }
+.m-cal-week--days { min-height:480px; }
+.m-cal-week--days .m-cal-daynum { display:none; }
+.m-cal-spandays-head { display:grid; border-bottom:1px solid var(--m-divider); }
+.m-cal-spandays-headcell { padding:6px 8px; min-width:0; cursor:pointer; }
+.m-cal-spandays-headcell + .m-cal-spandays-headcell { border-left:1px solid var(--m-divider); }
 .m-cal-head { border-bottom:1px solid rgba(0,0,0,0.12); }
 .body--dark .m-cal-head { border-bottom-color:rgba(255,255,255,0.16); }
 .m-cal-head-cell { padding:4px 2px; min-width:0; cursor:pointer; }
@@ -1483,6 +1520,9 @@ html.m-call-panel-open #m-canvas > .q-page, html.m-call-panel-open .m-shell-view
 .m-flow-search .q-field__control:before { border-color: var(--m-flow-line); }
 .m-flow-search .q-field__marginal { color: var(--m-flow-muted); }
 .m-flow-search input { font-size: 14px; }
+.m-flow-lead { display: flex; align-items: center; gap: 8px; margin-right: 4px; }
+.m-flow-lead:empty { display: none; }
+.m-flow-lead .m-list-lead, .m-flow-lead .m-list-lead > * { margin: 0 !important; }
 .m-flow-screen-actions { display: flex; align-items: center; gap: 8px; }
 .m-flow-screen-actions:empty { display: none; }
 .m-flow-screen-actions .m-list-actions, .m-flow-screen-actions .m-list-actions > * { margin: 0 !important; }
@@ -1563,6 +1603,14 @@ html.m-call-panel-open #m-canvas > .q-page, html.m-call-panel-open .m-shell-view
 .m-flow-selbtn.q-btn:before { box-shadow: none !important; }
 .m-flow-selbtn.m-flow-selbtn-negative.q-btn { color: var(--q-negative) !important; }
 .m-flow-selactions { padding-left: 12px; border-left: 1px solid #e2e8f0; }
+/* an action whose form sits in the bar (no dialog): its form takes no room of its own, its button looks like the bar's other buttons */
+.m-flow-selactions .q-form, .m-flow-selactions .q-form fieldset { display: flex; align-items: center; margin: 0 !important; padding: 0; border: 0; min-width: 0; }
+.m-flow-selactions .q-form > div, .m-flow-selactions .q-form fieldset > div, .m-flow-selactions .q-form .q-ma-sm { margin: 0 !important; padding: 0 !important; }
+.m-flow-selactions > div:has(> .q-form) { margin: 0 !important; }
+.m-flow-selactions .q-form .q-btn { height: 36px; min-height: 36px; padding: 0 12px; border-radius: 12px; background: transparent !important; color: var(--q-primary) !important;
+    box-shadow: none !important; font-size: 14px; font-weight: 600; text-transform: none; }
+.m-flow-selactions .q-form .q-btn:before { border: 0 !important; box-shadow: none !important; }
+.m-flow-selactions .q-form .q-btn.bg-negative, .m-flow-selactions .q-form .q-btn.text-negative { color: var(--q-negative) !important; }
 /* the table */
 .m-flow-wrap { position: relative; }
 .m-flow-scroll { overflow: auto; border: 1px solid var(--m-flow-line); border-radius: 12px; background: #fff; }

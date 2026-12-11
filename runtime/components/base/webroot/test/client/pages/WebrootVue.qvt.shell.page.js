@@ -1230,6 +1230,33 @@ test("a deeper path is a level more for each screen, the last one current, a scr
     assert.equal(new Set(rows.map((row) => row.key)).size, rows.length);
 });
 
+test("a theme's menu of menu items only (moqui.drawerMenuOnly) leaves out a screen on the path that is no menu item, its list current", () => {
+    const tasks = { name: "Tasks", title: "Tasks", path: "/apps/Hub/Tasks", pathWithParams: "/apps/Hub/Tasks",
+        subscreens: [{ name: "List", title: "Task list", path: "/apps/Hub/Tasks/List", menuInclude: true },
+            { name: "Task", title: "Task", path: "/apps/Hub/Tasks/Task", active: true }] };
+    const task = { name: "Task", title: "Task T1", path: "/apps/Hub/Tasks/Task", pathWithParams: "/apps/Hub/Tasks/Task?taskId=T1",
+        subscreens: [{ name: "Notes", title: "Notes", path: "/apps/Hub/Tasks/Task/Notes", menuInclude: true, active: true }] };
+    const notes = { name: "Notes", title: "Notes", path: "/apps/Hub/Tasks/Task/Notes", pathWithParams: "/apps/Hub/Tasks/Task/Notes?taskId=T1" };
+    // the menu data marks each menu item menuInclude
+    const menu = (entry) => Object.assign({}, entry, { subscreens: entry.subscreens.map((item) => Object.assign({ menuInclude: true }, item)) });
+    const app = menu(hubApp("Tasks"));
+    const root = menu(appsRoot("Hub"));
+    const before = moqui.drawerRows([root, app, tasks, task, notes]);
+    assert.ok(before.some((row) => row.title === "Task T1") && before.some((row) => row.title === "Notes" && row.current));
+    moqui.drawerMenuOnly = true;
+    try {
+        const rows = moqui.drawerRows([root, app, tasks, task, notes]);
+        assert.deepEqual(brief(rows), [["app", 0, "Hub", true, false, true], ["screen", 1, "Home", false, false, true],
+            ["screen", 1, "Tasks", true, true, true], ["screen", 2, "Task list", false, false, true], ["screen", 1, "Admin", false, false, true],
+            ["app", 0, "Orders", false, false, false]]);
+        // a record beside its list (Tasks/Task beside Tasks/Tasks): the list is current
+        const tasksList = Object.assign({}, tasks, { subscreens: [{ name: "Tasks", title: "Task list", path: "/apps/Hub/Tasks/Tasks", menuInclude: true },
+            { name: "Task", title: "Task", path: "/apps/Hub/Tasks/Task", active: true }] });
+        const listed = moqui.drawerRows([root, app, tasksList, task, notes]);
+        assert.deepEqual(brief(listed).slice(2, 4), [["screen", 1, "Tasks", true, false, true], ["screen", 2, "Task list", false, true, true]]);
+    } finally { moqui.drawerMenuOnly = undefined; }
+});
+
 test("a menu group is the caption of the first row of each run of siblings that share it", () => {
     const item = (name, group) => ({ name, title: name, path: "/apps/Hub/" + name, pathWithParams: "/apps/Hub/" + name, group });
     const app = { name: "Hub", title: "Hub", path: "/apps/Hub", pathWithParams: "/apps/Hub",

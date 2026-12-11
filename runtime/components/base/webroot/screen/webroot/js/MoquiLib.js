@@ -832,8 +832,12 @@
                 this.tryReopenCount = 0;
                 this.tryReopen();
             });
+            // A toast for a notification with a title and showAlert true; a theme that tells of its own changes in its own way
+            // names the topics it does not toast in moqui.notifyQuietTopics (they still reach the inbox and listeners).
             this.displayNotify = (jsonObj) => {
                 if (!this.displayEnable) return;
+                const quiet = moqui.notifyQuietTopics;
+                if (quiet && jsonObj.topic && quiet.includes(jsonObj.topic)) return;
                 if (jsonObj.title && jsonObj.showAlert === true) moqui.notifyNotification(jsonObj, moqui.notifyGrowl);
             };
             // Sends message as JSON text; true when it went now, false when it waits for the socket to open (the oldest

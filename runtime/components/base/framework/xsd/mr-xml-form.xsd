@@ -300,6 +300,15 @@ along with this software (see the LICENSE.md file). If not, see
                     an error and the columns keep their descriptions. In a server-static qvt screen the template evaluates a
                     ${} expression in the browser over the screen's scope, and a ${} inside the pairs is not expanded. For
                     example column-labels="WeInPlanning:Draft,WeApproved:Released,WeInProgress:Running".</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="column-notes" type="xs:string"><xs:annotation><xs:documentation>A ${} expression of a map from
+                    column value to the notes shown under that column's title: a list of maps with text, and optionally icon (a
+                    Quasar icon name), url (a link the note follows) and tip (its tooltip), or a list of texts, or one text. A
+                    column it does not name has none. For example the count of a stage's automations and a link to its
+                    conditions. An expression that fails is logged and the columns have no notes. qvt only (not a server-static
+                    screen).</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="collapsible" type="xs:boolean" default="false"><xs:annotation><xs:documentation>Each column has a
+                    button that folds it to a narrow strip with its title and count (and back); the folded columns are kept for
+                    the user in the browser, by the list. qvt only.</xs:documentation></xs:annotation></xs:attribute>
                 <xs:attribute name="status-type-id" type="xs:string"><xs:annotation><xs:documentation>The status type whose
                     statuses are the columns, when the rows may not show every status.</xs:documentation></xs:annotation></xs:attribute>
                 <xs:attribute name="status-flow-id" type="xs:string"><xs:annotation><xs:documentation>The status flow whose
@@ -357,6 +366,20 @@ along with this software (see the LICENSE.md file). If not, see
                     (pageNoLimit), with the list's other parameters (its filters). A list prepared by the screen's actions
                     that reads none of these shows what it gives. The list and the board keep the list's page. A row that is
                     not on the list's page shows the title and the card slot without the list's cells.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="context-field" type="xs:string"><xs:annotation><xs:documentation>The field whose text is a
+                    line above an event's title: the record it belongs to (as an account's name). With it or tag-field an event is
+                    a card of two lines. qvt only.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="tag-field" type="xs:string"><xs:annotation><xs:documentation>The field whose text is a short
+                    label at the start of an event's context line, in the event's color (as the kind of record: Job, Task). qvt
+                    only.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="link-field" type="xs:string"><xs:annotation><xs:documentation>The field with the path a click
+                    on an event goes to, as a link of the app does (the record's screen), in place of its card. An event without
+                    one shows its card. qvt only.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="first-day" type="xs:string"><xs:annotation><xs:documentation>The first day of the week, 0
+                    (Sunday) to 6 (Saturday); the user's language's by default. qvt only.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="spans" type="xs:boolean" default="false"><xs:annotation><xs:documentation>In the month mode
+                    an event of several days is one bar across the days it covers in each week, in lanes (the longest first),
+                    not a chip on each day; a day with more than fit says how many more. qvt only.</xs:documentation></xs:annotation></xs:attribute>
             </xs:complexType></xs:element>
             <xs:element name="view-tree" minOccurs="0"><xs:annotation><xs:documentation>
                 The list's rows as a tree under their parents (IronStone style-guide §3.15, §8.2), in the list's columns: the

@@ -77,8 +77,9 @@ along with this software (see the LICENSE.md file). If not, see
     color names and Quasar classes only (style-guide §4.8, §5); the m-* inputs for what is typed. -->
 <template><div class="m-chat-root" :class="single ? 'm-chat-single-room' : ''"><div class="m-chat row no-wrap" :style="{height: height + 'px'}">
     <!-- the rail (none in the single-room mode) -->
-    <div v-show="!single && (!stacked || !(roomId || pendingDirect))" class="column no-wrap" :style="stacked ? 'width:100%' : 'width:300px;min-width:300px'">
-        <div class="row items-center no-wrap q-px-sm q-pt-sm q-pb-xs">
+    <div v-show="!single && (!stacked || !(roomId || pendingDirect))" class="column no-wrap m-chat-rail" :class="railSections ? 'm-chat-rail-sections' : ''"
+            :style="stacked ? 'width:100%' : 'width:300px;min-width:300px'">
+        <div class="row items-center no-wrap q-px-sm q-pt-sm q-pb-xs m-chat-rail-head">
             <q-btn flat dense no-caps align="left" class="col q-px-xs" :aria-label="t('My status')">
                 <div class="row items-center no-wrap full-width" style="min-width:0">
                     <m-avatar :name="me.name || ''" :user-id="me.userId || undefined" size="30px"></m-avatar>
@@ -133,10 +134,10 @@ along with this software (see the LICENSE.md file). If not, see
                 </q-menu>
             </q-btn>
         </div>
-        <div class="q-px-sm q-pb-xs" @keydown.esc="search = ''">
+        <div class="q-px-sm q-pb-xs m-chat-rail-find" @keydown.esc="search = ''">
             <m-text-line v-model="search" name="chatRoomSearch" id="ChatRoomSearch" :label="t('Find a room or person')"></m-text-line>
         </div>
-        <div class="row q-px-sm q-pb-xs">
+        <div v-if="!railSections" class="row q-px-sm q-pb-xs">
             <q-chip v-for="item in filterItems" :key="item.value" dense clickable :outline="filter !== item.value" :color="filter === item.value ? 'primary' : undefined"
                     :text-color="filter === item.value ? 'white' : undefined" class="q-ml-none q-mr-xs q-my-none" :data-filter="item.value" @click="filter = item.value">
                 {{item.label}}<span v-if="item.count" class="q-ml-xs text-weight-bold">{{item.count}}</span></q-chip>
@@ -241,9 +242,14 @@ along with this software (see the LICENSE.md file). If not, see
                             </q-item-label>
                         </q-item-section>
                     </q-item>
+                    <q-item v-if="group.action && !(folded[group.key] && group.label)" dense clickable class="q-py-none q-px-md m-chat-group-action" :data-group-action="group.key"
+                            @click="group.action.run()">
+                        <q-item-section avatar style="min-width:24px"><q-icon name="sym_o_add_circle" size="18px" color="primary"></q-icon></q-item-section>
+                        <q-item-section class="text-primary text-weight-medium">{{group.action.label}}</q-item-section>
+                    </q-item>
                 </template>
             </q-list>
-            <div v-if="loaded && !rooms.length" class="column items-center q-pa-lg text-center">
+            <div v-if="loaded && !rooms.length && !railSections" class="column items-center q-pa-lg text-center">
                 <q-icon name="sym_o_forum" size="48px" class="m-muted"></q-icon>
                 <div class="text-subtitle2 q-mt-sm">{{t('Start a conversation')}}</div>
                 <div class="text-caption m-muted q-mb-md">{{t('Message a colleague, or make a room for a team or a topic.')}}</div>
@@ -6550,7 +6556,7 @@ module.exports = {
             // chat's mail line, by room
             folded: {}, feed: { view: null, list: [], next: null, loading: false, loaded: false, seq: 0 }, mailLines: {},
             // a dm link's unsaved message to people with no direct chat yet: {userIds, name, text, busy, encrypted}
-            pendingDirect: null,
+            pendingDirect: null, composeOpened: null,
             // that message, sent by the room once createDirect made it: {roomId, body}
             firstMessage: null,
             // my other devices' requests to verify with this one (a new device being set up, §6.5), dismissed here, and those
@@ -6670,8 +6676,23 @@ module.exports = {
         },
         // All: Pinned, then Recent, Phone (the rooms of a phone number, CrtExternal) and Bridged (rooms a bridge carries to
         // another network), each folding (Comms-Messaging §3); a group's label shows when there is more than one
+        // the sections rail (an app's choice, moqui.chatRail = 'sections', or rail=sections in the URL): a team chat as
+        // Channels (the rooms, pinned first) and Direct messages, each with its action at its foot (Add channel, Send direct
+        // message), no filter chips, no rooms of a record (CrtRecord: the app shows those with it) and none the app hides
+        // (moqui.chatRailHide)
+        railSections() { return this.params.rail === 'sections' || (typeof moqui !== 'undefined' && moqui.chatRail === 'sections'); },
         groups() {
             const shown = this.shownRooms;
+            if (this.railSections && !String(this.search || '').trim()) {
+                const byPin = (a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0);
+                // an app may keep its own rooms out of the team rail (moqui.chatRailHide(room), as plete its client chats)
+                const hide = typeof moqui !== 'undefined' && typeof moqui.chatRailHide === 'function' ? moqui.chatRailHide : () => false;
+                const channels = shown.filter((room) => (room.roomTypeEnumId === 'CrtPrivate' || room.roomTypeEnumId === 'CrtPublic') && !room.record && !hide(room)).sort(byPin);
+                const direct = shown.filter((room) => room.roomTypeEnumId === 'CrtDirect' || room.roomTypeEnumId === 'CrtExternal').sort(byPin);
+                const unreadOf = (rows) => rows.filter((room) => this.countsOf(room).unread || this.countsOf(room).mentions).length;
+                return [{ key: 'channels', label: t('Channels'), rows: channels, unread: unreadOf(channels), action: { label: t('Add channel'), run: () => this.openNewRoom() } },
+                    { key: 'direct', label: t('Direct messages'), rows: direct, unread: unreadOf(direct), action: { label: t('Send direct message'), run: () => this.openNewDirect() } }];
+            }
             if (this.filter !== 'all' || String(this.search || '').trim()) return [{ key: 'found', label: null, rows: shown }];
             const pinned = shown.filter((room) => room.isPinned);
             const rest = shown.filter((room) => !room.isPinned);
@@ -6946,6 +6967,11 @@ module.exports = {
                 return;
             }
             if (p.shareText) { this.share = { open: true, text: String(p.shareText).slice(0, 4000), roomId: null }; return; }
+            // an app's Create new: compose=room opens New room, compose=direct New direct message, once per link
+            if ((p.compose === 'room' || p.compose === 'direct') && this.composeOpened !== p.compose + (p.chatRoomId || '')) {
+                this.composeOpened = p.compose + (p.chatRoomId || '');
+                this.$nextTick(() => { if (p.compose === 'room') this.openNewRoom(); else this.openNewDirect(); });
+            } else if (!p.compose) this.composeOpened = null;
             this.roomId = p.chatRoomId || null;
             this.seq = p.eventSeq ? Number(p.eventSeq) : null;
             this.thread = p.thread ? Number(p.thread) : null;
