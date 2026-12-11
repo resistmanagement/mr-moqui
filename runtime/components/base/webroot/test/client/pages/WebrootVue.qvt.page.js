@@ -70,6 +70,25 @@ test("a form's answer that returns to its own page keeps the page's search; anot
     assert.equal(keep("", here, search), "");
 });
 
+test("a frame above the page stays when only its children's parameters change", () => {
+    const stays = moqui.frameStays;
+    const threads = "/apps/plete/Communications/Threads?box=all&channel=chat";
+    const thread = (id) => "/apps/plete/Communications/Threads/Thread?box=all&channel=chat&threadId=" + id;
+    // another conversation: the list stays; another folder (its own parameter) makes it again
+    assert.equal(stays("box=all&channel=chat&threadId=1", "box=all&channel=chat&threadId=2", threads, [thread(2)]), true);
+    assert.equal(stays("box=all&channel=chat&threadId=1", "box=all&channel=email&threadId=1", threads, [thread(1)]), false);
+    // an account's tabs: the same partyId keeps the header; another account makes it again
+    const account = "/apps/plete/Clients/Account?partyId=A5";
+    assert.equal(stays("partyId=A5", "partyId=A5", account, ["/apps/plete/Clients/Account/Info?partyId=A5"]), true);
+    assert.equal(stays("partyId=A5", "partyId=A1", "/apps/plete/Clients/Account?partyId=A1", ["/apps/plete/Clients/Account/Info?partyId=A1"]), false);
+    // a parameter no level names (a list's page) could be the frame's: it is made again
+    assert.equal(stays("partyId=A5", "partyId=A5&pageIndex=2", account, ["/apps/plete/Clients/Account/Info?partyId=A5"]), false);
+    // a parameter gone, which a level below named
+    assert.equal(stays("box=all&channel=chat&threadId=1", "box=all&channel=chat", threads, [thread(1)]), true);
+    // a frame not made yet
+    assert.equal(stays(null, "partyId=A5", account, []), false);
+});
+
 test("every component has a template that compiles", () => {
     const names = Object.keys(qvt.components);
     assert.ok(names.length >= 38, "components: " + names.length);

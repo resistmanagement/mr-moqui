@@ -949,7 +949,12 @@
                 if (controller.signal.aborted) return;
             }
             const cacheControl = result.headers.get("Cache-Control") || "";
-            const cacheable = cacheControl.indexOf("max-age") >= 0;
+            // A server-static template (X-Moqui-Qvt static-template) that a browser may keep (not no-store) stays in the page as
+            // well: it is the same for everyone and each use fetches its own data. A dev instance answers no-cache, so a screen
+            // changed on disk shows at the next page load; between loads the page keeps it, so a click within a page does not
+            // draw the frames above its target again.
+            const cacheable = cacheControl.indexOf("max-age") >= 0 ||
+                (result.headers.get("X-Moqui-Qvt") === "static-template" && cacheControl.indexOf("no-store") < 0);
             // a .qvue or .qjs of a screen that says server-static for its mode is the same for everyone: kept in the page
             // although the HTTP answer to a signed-in user is no-store (X-Moqui-Server-Static)
             const staticComponent = result.headers.get("X-Moqui-Server-Static") === "true";
@@ -965,7 +970,8 @@
                 return;
             }
             if (result.json && moqui.isPlainObject(result.json) && kind === qvtExt) {
-                if (result.json.screenUrl) rootVm().setUrl(result.json.screenUrl);
+                // a transition's answer: what it changed may show in the frames above the page, so they are made again
+                if (result.json.screenUrl) { rootVm().remakeFrames = true; rootVm().setUrl(result.json.screenUrl); }
                 else if (result.json.redirectUrl) root.location.replace(result.json.redirectUrl);
                 else callback(moqui.NotFound);
                 return;
@@ -2670,6 +2676,27 @@
         return to.path + "?" + currentSearch;
     };
 
+    // Whether a frame (a level above the page's target) made for the page's search madeWith stays for the search now: each
+    // parameter that changed is one a level below it names (belowPaths, their menu pathWithParams) and the frame does not
+    // (ownPath). An account's header stays as its tabs change, and Communications' list as its conversation does; any other
+    // change (a parameter no level names, or the frame's own) makes it again. Pure, for the node tests.
+    moqui.frameStays = (madeWith, now, ownPath, belowPaths) => {
+        if (madeWith === null || madeWith === undefined) return false;
+        const names = (path) => {
+            const text = String(path || "");
+            const at = text.indexOf("?");
+            return at < 0 ? [] : Object.keys(moqui.parseHref(text.substring(at)).query);
+        };
+        const before = moqui.parseHref("?" + String(madeWith || "")).query;
+        const after = moqui.parseHref("?" + String(now || "")).query;
+        const text = (value) => (value === undefined ? null : JSON.stringify([].concat(value).map(String)));
+        const changed = Object.keys(Object.assign({}, before, after)).filter((key) => text(before[key]) !== text(after[key]));
+        if (changed.length === 0) return true;
+        const own = names(ownPath);
+        const below = [].concat(...(belowPaths || []).map(names));
+        return changed.every((key) => own.indexOf(key) < 0 && below.indexOf(key) >= 0);
+    };
+
     // whether a transition's answer carries errors or validation errors
     moqui.responseHasErrors = (resp) => {
         if (!resp || !moqui.isPlainObject(resp)) return false;
@@ -2948,8 +2975,11 @@
                     rest = moqui.placeFieldErrors(this, resp);
                     // the screen the answer names: when it is this one again, this form's focus-field takes the cursor (formFocus)
                     if (!wizard && !keep && resp.screenUrl && resp.screenUrl.length > 0 && !moqui.responseHasErrors(resp)) formFocus.submit(this);
-                    if (!wizard && !keep && resp.screenUrl && resp.screenUrl.length > 0)
+                    if (!wizard && !keep && resp.screenUrl && resp.screenUrl.length > 0) {
+                        // what the form changed may show in the frames above the page (an account's header), so they are made again
+                        this.$root.remakeFrames = true;
                         this.$root.setUrl(moqui.keepPageSearch(resp.screenUrl, this.$root.currentPath, this.$root.currentSearch));
+                    }
                     else if (!wizard && !keep && resp.redirectUrl && resp.redirectUrl.length > 0) root.location.href = resp.redirectUrl;
                 // an empty answer is a transition's type="none" response; other text that is not JSON is worth a warning
                 } else if (resp) console.warn("m-form non-JSON response");
@@ -3381,7 +3411,8 @@
                 if (this.pending === f) this.pending = null;
             },
             // the chip's pop-up opens once the Filter menu has gone: Quasar gives the focus back to the Filter button as that menu
-            // hides, which would close a pop-up already open
+            // hides, which would close a pop-up already open. The focus is back before the menu's hide event, so the pop-up opens
+            // in the next task: at once where the theme's menus have no transition (the chip and pop-up come in one step)
             addFilter(f) {
                 if (!f.summary) this.pending = f;
                 this.queued = f;
@@ -3389,7 +3420,7 @@
             openQueued() {
                 const f = this.queued;
                 this.queued = null;
-                if (f) setTimeout(() => this.openChip(f), 30);
+                if (f) setTimeout(() => this.openChip(f), 0);
             },
             removeFilter(f) {
                 if (!f.summary) { this.closeChip(f); this.pending = null; return; }
@@ -6836,7 +6867,7 @@
     component("m-subscreens-active", {
         name: "mSubscreensActive",
         // useKey changes with each load, so a cached component given again for new parameters is a new instance
-        data() { return { activeComponent: moqui.EmptyComponent, useKey: 0, pathIndex: -1, pathName: null, searchUsed: null }; },
+        data() { return { activeComponent: moqui.EmptyComponent, useKey: 0, pathIndex: -1, pathName: null, searchUsed: null, madeWithSearch: null }; },
         template: '<component :is="activeComponent" :key="useKey" style="height:100%;width:100%;"></component>',
         methods: {
             // a method and not a watch on pathName, so that it runs when the path is the same and the screen is not static
@@ -6861,6 +6892,20 @@
                 }
                 const fullPath = rootVm_.basePath + "/" + curPathList.slice(0, pathIndex + 1).join("/");
                 if (!pathChanged && !searchChanged && moqui.componentCache.containsKey(fullPath)) return false;
+                // After a link, a level above the target that the page does not keep (a merged fragment, made for one request) stays
+                // when its path is the same and only parameters of the levels below it changed (moqui.frameStays): a click on an
+                // account's tab, or on a conversation in Communications, changes only what is below, as in an app, instead of drawing
+                // the header or the list again. Its own parameters (another account), body parameters, the same URL again (a reload)
+                // or a form's answer make it again, as before.
+                const searchAll = rootVm_.currentSearch || "";
+                if (!isTarget && rootVm_.keepFrames === true && !pathChanged && this.activeComponent !== moqui.EmptyComponent &&
+                    moqui.isEmptyObject(rootVm_.bodyParameters || {})) {
+                    const menus = rootVm_.navMenuList || [];
+                    const at = pathIndex + rootVm_.basePathSize;
+                    const own = menus[at] && menus[at].pathWithParams;
+                    const below = menus.slice(at + 1).map((menu) => menu && menu.pathWithParams);
+                    if (moqui.frameStays(this.madeWithSearch, searchAll, own, below)) return false;
+                }
                 // A cached component that says it follows its parameters (mqFollowsParameters: a .qvue that watches
                 // $root.currentParameters) stays mounted for new ones, and so do its child placeholders; any other is made
                 // again from the cache, a new instance that reads the new parameters. A bundled screen is kept as a cached one.
@@ -6880,6 +6925,7 @@
                 if (navMenuItem && navMenuItem.renderModes) urlInfo.renderModes = navMenuItem.renderModes;
                 // a parent of the page: the server answers a level the user may not open alone as the frame of the page below
                 if (!isTarget) urlInfo.pagePath = rootVm_.basePath + "/" + curPathList.join("/");
+                this.madeWithSearch = searchAll;
                 rootVm_.loading++;
                 rootVm_.currentLoadRequest = moqui.loadComponent(urlInfo, (comp) => {
                     rootVm_.currentLoadRequest = null;
@@ -12453,7 +12499,7 @@
         data() {
             return {
                 basePath: config.basePath || "", linkBasePath: config.linkBasePath || "", currentPathList: [], extraPathList: [], currentParameters: {}, bodyParameters: null,
-                activeSubscreens: [], navMenuList: [], navHistoryList: [], navPlugins: [], accountPlugins: [], notifyHistoryList: [],
+                activeSubscreens: [], keepFrames: false, remakeFrames: false, navKeepsFrames: true, navMenuList: [], navHistoryList: [], navPlugins: [], accountPlugins: [], notifyHistoryList: [],
                 lastNavTime: Date.now(), loading: 0, currentLoadRequest: null, menuLoadGeneration: 0, historyUrl: null, activeContainers: {}, urlListeners: [],
                 moquiSessionToken: config.sessionToken || "", appHost: config.appHost || "", appRootPath: config.appRootPath || "", userId: config.userId || "",
                 username: config.username || "", locale: config.locale || "en", userFullName: config.userFullName || "",
@@ -12490,6 +12536,10 @@
             // the address bar as it is now, after a push or replace of history or a load from it (see historyKey)
             rememberHistory() { this.historyUrl = historyKey(); },
             setUrl(url, bodyParameters, onComplete, pushState = true) {
+                // a link keeps the frames above its target that stay the same; a form's or a transition's answer
+                // (remakeFrames) makes them again (reloadSubscreens)
+                this.navKeepsFrames = this.remakeFrames !== true;
+                this.remakeFrames = false;
                 // a dialog asked by the next URL opens again (moqui.openedDialogs)
                 moqui.openedDialogs.clear();
                 // cancel the load that is going on
@@ -12593,7 +12643,9 @@
                 saComp.loadActive();
                 this.activeSubscreens.push(saComp);
             },
-            reloadSubscreens() {
+            // afterNavigation: the menu data of a new URL (navMenuList), which keeps the frames above the target that are the same
+            // (m-subscreens-active loadActive, keepFrames); any other call makes them again
+            reloadSubscreens(afterNavigation) {
                 const fullPathList = this.currentPathList;
                 const activeSubscreens = this.activeSubscreens;
                 if (fullPathList.length === 0 && activeSubscreens.length > 0) {
@@ -12601,12 +12653,15 @@
                     activeSubscreens[0].loadActive();
                     return;
                 }
-                for (let i = 0; i < activeSubscreens.length; i++) {
-                    // The placeholder just beyond the route must clear its old child and remain registered for a later visit.
-                    if (i > fullPathList.length) break;
-                    // the first one that loads clears the rest, whose placeholders will register and load
-                    if (activeSubscreens[i].loadActive()) { activeSubscreens.splice(i + 1); break; }
-                }
+                this.keepFrames = afterNavigation === true;
+                try {
+                    for (let i = 0; i < activeSubscreens.length; i++) {
+                        // The placeholder just beyond the route must clear its old child and remain registered for a later visit.
+                        if (i > fullPathList.length) break;
+                        // the first one that loads clears the rest, whose placeholders will register and load
+                        if (activeSubscreens[i].loadActive()) { activeSubscreens.splice(i + 1); break; }
+                    }
+                } finally { this.keepFrames = false; }
             },
             goPreviousScreen() {
                 const currentPath = this.currentPath;
@@ -13255,7 +13310,7 @@
                 if (cur.extraPathList) this.extraPathList = cur.extraPathList;
                 // the full path, for a minimal path URL: the menu and link paths are in the screen tree, so the servlet context path is not in them
                 this.currentPathList = cur.path.split("/").slice(this.basePathSize + 1);
-                this.reloadSubscreens();
+                this.reloadSubscreens(this.navKeepsFrames);
 
                 // history and the title of the document
                 let newTitle = (par ? par.title + " - " : "") + cur.title;
@@ -13697,6 +13752,18 @@
         return plugins;
     };
 
+    // A theme's menu timing, "menus": {"transitionDuration": ms} in its STRT_QUASAR_CONFIG: a menu, a select's list, a button's
+    // menu and a field's pop-up calendar open and close in that time instead of Quasar's 300ms (0: at once).
+    // The defaults change before the app starts, so every such menu takes them; one that sets its own duration keeps it.
+    qvt.menuTiming = (quasar, menus) => {
+        const ms = menus && menus.transitionDuration;
+        if (ms === undefined || ms === null || ms === "" || isNaN(Number(ms)) || !quasar) return;
+        ["QMenu", "QSelect", "QBtnDropdown"].forEach((name) => {
+            const comp = quasar[name];
+            if (comp && comp.props && comp.props.transitionDuration) comp.props.transitionDuration = Object.assign({}, comp.props.transitionDuration, { default: Number(ms) });
+        });
+    };
+
     // Start the application: the language pack, the formatter, the components, and the mount on the shell.
     // The render functions of the components, precompiled from their templates into WebrootVue.qvt.render.js (moqui.qvtRenders), which loads
     // first. One is used only while its hash matches the template here, so a template edited without making the file again is compiled in the
@@ -13785,6 +13852,7 @@
         if (root.Quasar.Lang && root.Quasar.Lang[langKey]) quasarOptions.lang = root.Quasar.Lang[langKey];
         // Quasar's own icons (select arrows, pagination, expansion) as Material Symbols, outlined (the sym_o_* names; qapps.xml loads the set)
         if (root.Quasar.IconSet && root.Quasar.IconSet.materialSymbolsOutlined) quasarOptions.iconSet = root.Quasar.IconSet.materialSymbolsOutlined;
+        qvt.menuTiming(root.Quasar, config.quasar && config.quasar.menus);
         app.use(root.Quasar, quasarOptions);
         Object.keys(qvt.components).forEach((name) => app.component(name, qvt.components[name]));
         qvt.app = app;
