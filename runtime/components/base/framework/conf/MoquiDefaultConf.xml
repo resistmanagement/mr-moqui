@@ -954,9 +954,12 @@
             peer through no proxy); in-process, only a request made in the server's own process, as the Desktop app's
             window, which its node sets so that another account of the computer needs the secret (SEC-CLI-101).
             initial-admin-secret: the setup secret, when the server's starter chooses it and hands it to its own client
-            (the Desktop app for its sidecar); empty, the server makes one and writes it to its startup log. -->
+            (the Desktop app for its sidecar); empty, the server makes one and writes it to its startup log.
+            initial-tab: the Login page's first tab, the one it opens on: login (username and password) or sso (single
+            sign-on, while an identity provider is enabled; docs/Run-Deploy.md). -->
         <login max-failures="3" disable-minutes="5" history-store="true" initial-admin-enabled="false"
-               initial-admin-local="loopback" initial-admin-secret="" reauth-email-codes-per-hour="5"/>
+               initial-admin-local="loopback" initial-admin-secret="" reauth-email-codes-per-hour="5"
+               initial-tab="login"/>
         <!-- privileged-groups: UserGroupMember create/update/delete for these groups is allowed only if the caller is
             already a member (seed/install and disableAuthz skip the check). SYSMSG_RECEIVE is one: its members may call
             receive#IncomingSystemMessage (SystemMessageServices) as a remote system. sealed-permissions: UserGroupPermission

@@ -1241,6 +1241,17 @@ along with this software (see the LICENSE.md file). If not, see
                 <xs:annotation><xs:documentation>The setup secret the first administrator takes, when the server's starter
                     chooses it and hands it to its own client (the Desktop app for its sidecar): a secret of the conf,
                     never logged; empty, the server makes one at start and writes it to its startup log.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="initial-tab" default="login">
+                <xs:annotation><xs:documentation>The Login page's first tab, the one it opens on: login (username and
+                    password) or sso (single sign-on). With no identity provider enabled there is no SSO tab, and the page
+                    opens on login.</xs:documentation></xs:annotation>
+                <xs:simpleType>
+                    <xs:restriction base="xs:token">
+                        <xs:enumeration value="login"/>
+                        <xs:enumeration value="sso"/>
+                    </xs:restriction>
+                </xs:simpleType>
+            </xs:attribute>
             <xs:attribute name="history-incorrect-password" type="boolean" default="false">
                 <xs:annotation><xs:documentation>Ignored: the password a login tried is never stored, as that is too much
                     security risk (UserLoginHistory.passwordUsed is removed). Kept so a Java conf that sets it is still

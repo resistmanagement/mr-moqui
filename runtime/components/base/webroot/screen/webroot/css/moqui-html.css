@@ -354,7 +354,13 @@ details.panel > .body { padding: 8px 10px; }
 .ac-value { margin-left: 6px; color: var(--muted); }
 .form-signin { display: block; width: min(380px, 100%); margin: 0 auto 10px; }
 .form-signin input { display: block; width: 100%; font-size: 1.15em; margin-bottom: 6px; padding: 8px 10px; }
-.form-signin button { width: 100%; margin: 4px 0; }
+.form-signin button, .form-signin a[data-btn] { width: 100%; margin: 4px 0; }
+/* Google's sign-in button, with the colours, logo size and font of its branding guidelines
+   (developers.google.com/identity/branding-guidelines): the light theme, and the dark one below */
+.form-signin a.google-signin { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 40px; padding: 0 12px; font: 500 14px/20px Roboto, Arial, sans-serif; color: var(--google-fg); background: var(--google-bg); border-color: var(--google-line); --google-bg: #fff; --google-fg: #1f1f1f; --google-line: #747775; }
+.google-signin svg { width: 20px; height: 20px; flex: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .form-signin a.google-signin { --google-bg: #131314; --google-fg: #e3e3e3; --google-line: #8e918f; } }
+:root[data-theme="dark"] .form-signin a.google-signin { --google-bg: #131314; --google-fg: #e3e3e3; --google-line: #8e918f; }
 .form-signin ul { padding-left: 24px; }
 .Login .tabs ul { justify-content: center; flex-wrap: nowrap; overflow-x: auto; padding: 0; }
 .Login .tabs li { flex: 1 0 auto; text-align: center; }

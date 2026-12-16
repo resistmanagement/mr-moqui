@@ -160,10 +160,23 @@ along with this software (see the LICENSE.md file). If not, see
         </then></if>
 
         <!-- the SSO tab: the AuthFlow logins, read with authorization off as anonymous users see them -->
-        <script>
+        <script><![CDATA[
+            // only the client type of a flow is read here, never its secret
+            const isGoogle = (flow) => ['moqui.security.sso.OidcFlow', 'moqui.security.sso.OauthFlow'].some((name) => {
+                const client = ec.entity.find(name).condition('authFlowId', flow.authFlowId)
+                    .selectField('authFlowId,clientTypeEnumId').disableAuthz().one()
+                return client != null && client.clientTypeEnumId == 'OctGoogle'
+            })
             authFlowList = ec.entity.find("moqui.security.sso.AuthFlow").disableAuthz().orderBy("sequenceNum").list()
-                .filter((flow) => flow.inbound != 'Y' &amp;&amp; flow.disabled != 'Y')
-        </script>
+                .filter((flow) => flow.inbound != 'Y' && flow.disabled != 'Y')
+                .map((flow) => ({ authFlowId: flow.authFlowId, description: flow.description, google: isGoogle(flow),
+                    url: '/sso/login?authFlowId=' + encodeURIComponent(flow.authFlowId) }))
+            // two Google providers (two organizations) show their own names
+            if (authFlowList.filter((flow) => flow.google).length == 1) {
+                for (const flow of authFlowList) if (flow.google) flow.description = ec.l10n.localize('Continue with Google')
+            }
+            ssoFirst = authFlowList.length > 0 && ec.factory.getConfValue('user-facade/login@initial-tab') == 'sso'
+        ]]></script>
 
         <set field="passwordChangeRequired" from="ec.web.sessionAttributes.moquiPasswordChangeRequired || 'false'" type="Boolean"/>
         <set field="expiredCredentials" from="ec.web.sessionAttributes.moquiExpiredCredentials || 'false'" type="Boolean"/>
@@ -178,6 +191,10 @@ along with this software (see the LICENSE.md file). If not, see
         </then><else>
             <set field="username" from="ec.web.errorParameters?.username || ''"/>
         </else></if>
+
+        <!-- user-facade/login@initial-tab sso: not while a password sign-in goes on (a second factor to enter, an error to
+            answer), which is on the login tab -->
+        <if condition="!initialTab &amp;&amp; ssoFirst &amp;&amp; !username"><set field="initialTab" value="#sso"/></if>
 
         <set field="minLength" from="ec.user.passwordRules.minLength"/>
         <set field="minDigits" from="ec.user.passwordRules.minDigits"/>

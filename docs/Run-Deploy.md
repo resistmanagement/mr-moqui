@@ -1090,6 +1090,15 @@ has created the row since (`ON CONFLICT DO NOTHING`, on MySQL `ON DUPLICATE KEY 
 Either way, concurrent calls for one new key do not fail on it
 ([Parity-Diffs](../plans/Parity-Diffs.md#atomic-create-or-update-2026-10-30)).
 
+### The first tab of the login page
+
+`user-facade/login@initial-tab` is `login` in the default conf: the login page opens on the username and password. With
+`sso` the SSO tab comes first and the page opens on it, while at least one identity provider is enabled (System ›
+Security › Identity providers); with none there is no SSO tab and the page opens on the password as before. The Login
+tab stays, for accounts that sign in with a password. Set it in the runtime's `MoquiConf.xml`
+(`<user-facade><login initial-tab="sso"/></user-facade>`) or as `moqui_conf__user_facade__login__initial_tab=sso` in
+`.env`, and restart.
+
 ### The first administrator
 
 `user-facade/login@initial-admin-enabled` is `false` in the default conf and `true` in the dev conf (and on the Desktop app's node). On a
