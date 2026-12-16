@@ -369,6 +369,10 @@ pub struct ModelBehavior {
     /// prompt cache by (a `moqui-ml-helper serve`, OpenAI); `None` is the protocol's own: Responses sends it, Chat
     /// Completions does not (some servers of it refuse a field they do not know).
     pub prompt_cache_key: Option<bool>,
+    /// `objects-as-text`: a tool's free-form object argument (one with no declared properties) is offered, and sent back
+    /// in the history, as a string that holds JSON, for a server that cannot read such an object as its model writes it.
+    /// The argument repair turns the string into the object (Chat Completions only).
+    pub objects_as_text: bool,
     /// `image-max-side`: the long side of an image as sent, in pixels; `None` is 1568 ([`crate::images::DEFAULT_SIDE`]),
     /// and 2576 the most ([`crate::images::STORED_SIDE`]).
     pub image_max_side: Option<u32>,
@@ -1270,6 +1274,7 @@ fn model_from(element: &MNode, problems: &mut Vec<String>) -> Result<ModelConf, 
         )),
     }
     behavior.no_side_calls = !flag(element, "side-calls", true);
+    behavior.objects_as_text = flag(element, "objects-as-text", false);
     behavior.prompt_cache_key = match attr(element, "prompt-cache-key").as_deref() {
         None => None,
         Some("true") => Some(true),

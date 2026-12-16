@@ -564,6 +564,51 @@ fn the_cache_key_is_sent_by_the_models_prompt_cache_key() {
     assert!(body(&responses).get("prompt_cache_key").is_none());
 }
 
+/// `objects-as-text`: an object argument with no declared properties is offered as a string holding JSON, and so are the
+/// ones of the calls already made; one with declared properties, and every other argument, stays. The repair reads the
+/// string back as the object.
+#[test]
+fn free_form_objects_go_as_text_by_the_models_objects_as_text() {
+    let mut target = target("chat", ProtocolId::ChatCompletions, "http://127.0.0.1:11434");
+    let parameters = json!({"type": "object", "properties": {
+        "go": {"type": "string"},
+        "set": {"type": "object", "description": "The fields"},
+        "area": {"type": "object", "properties": {"x": {"type": "integer"}}}}});
+    let mut request = simple_request();
+    request.tools = vec![ToolSpec::new("screen", "Works a screen", parameters.clone())];
+    let set = json!({"Name": "Ann's \"A\", B"});
+    let mut made = Message::assistant("");
+    made.tool_calls = vec![ToolCall {
+        id: "c1".to_string(),
+        name: "screen".to_string(),
+        arguments: json!({"go": "/a", "set": set.clone()}),
+    }];
+    request.history.push(made);
+    let body = |target: &Target| ChatCompletions.encode(&request, target).unwrap().body;
+    let sent = |body: &Json| -> Json {
+        let messages = body["messages"].as_array().unwrap();
+        let call = messages.iter().find_map(|message| message.get("tool_calls")).unwrap();
+        serde_json::from_str(call[0]["function"]["arguments"].as_str().unwrap()).unwrap()
+    };
+
+    let plain = body(&target);
+    assert_eq!(plain["tools"][0]["function"]["parameters"], parameters);
+    assert_eq!(sent(&plain)["set"], set);
+
+    target.model.behavior.objects_as_text = true;
+    let text = body(&target);
+    let offered = &text["tools"][0]["function"]["parameters"]["properties"];
+    assert_eq!(offered["set"]["type"], "string");
+    assert!(offered["set"]["description"].as_str().unwrap().ends_with("The fields"));
+    assert_eq!(offered["area"], parameters["properties"]["area"]);
+    assert_eq!(offered["go"], parameters["properties"]["go"]);
+    let arguments = sent(&text);
+    assert_eq!(arguments["go"], "/a");
+    assert!(arguments["set"].is_string());
+    let read = crate::tools::repair::repair(&arguments, &parameters);
+    assert_eq!(read.args["set"], set);
+}
+
 #[test]
 fn responses_encodes_stateless_with_reasoning_items_and_no_temperature_with_effort() {
     let mut target = target("resp", ProtocolId::Responses, "https://api.openai.com");

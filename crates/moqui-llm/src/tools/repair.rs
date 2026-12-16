@@ -126,6 +126,25 @@ pub fn repair(args: &Json, schema: &Json) -> Repaired {
             None => ignored.push(key.clone()),
         }
     }
+    // an object written as text with the call's next arguments behind it: `{"Name": "Ann"} do="Save"`
+    let mut lifted: Vec<(String, Json)> = Vec::new();
+    for (key, value) in &mut out {
+        let free = properties.get(key).and_then(|property| property.get("type")) == Some(&Json::from("object"));
+        if let (true, Json::String(text)) = (free, &*value) {
+            if let Some((object, rest)) = object_then_arguments(text) {
+                if rest.iter().all(|(name, _)| properties.contains_key(name)) {
+                    *value = object;
+                    lifted.extend(rest);
+                }
+            }
+        }
+    }
+    for (name, value) in lifted {
+        if !out.contains_key(&name) {
+            fixed.push(format!("{name} taken out of another argument"));
+            out.insert(name, Json::String(value_text(value)));
+        }
+    }
     for (key, value) in &mut out {
         if let Some(property) = properties.get(key) {
             if let Some(coerced) = coerce(value, property) {
@@ -246,6 +265,35 @@ fn integer(text: &str) -> Option<Json> {
         .map(|float| Json::Number(Number::from(float as i64)))
 }
 
+fn value_text(value: Json) -> String {
+    match value {
+        Json::String(text) => text,
+        other => other.to_string(),
+    }
+}
+
+/// A JSON object at the start of `text`, and the `name="value"` arguments after it; `None` when nothing follows the
+/// object or what follows is anything else.
+fn object_then_arguments(text: &str) -> Option<(Json, Vec<(String, Json)>)> {
+    let text = text.trim();
+    let mut objects = serde_json::Deserializer::from_str(text).into_iter::<Json>();
+    let object = objects.next()?.ok().filter(Json::is_object)?;
+    let mut left = text.get(objects.byte_offset()..)?.trim_start_matches([',', ' ', '\n']);
+    let mut arguments = Vec::new();
+    while !left.is_empty() {
+        let (name, after) = left.split_once(['=', ':'])?;
+        let name = name.trim().trim_matches('"');
+        if name.is_empty() || !name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+            return None;
+        }
+        let mut values = serde_json::Deserializer::from_str(after).into_iter::<Json>();
+        let value = values.next()?.ok()?;
+        left = after.get(values.byte_offset()..)?.trim_start_matches([',', ' ', '\n']);
+        arguments.push((name.to_string(), value));
+    }
+    (!arguments.is_empty()).then_some((object, arguments))
+}
+
 /// An object written as text: JSON, else `a=1&b=2` or `a=1, b=2` pairs.
 fn object_of(text: &str) -> Option<Json> {
     if let Ok(Json::Object(map)) = serde_json::from_str::<Json>(text) {
@@ -256,6 +304,10 @@ fn object_of(text: &str) -> Option<Json> {
     }
     if text.is_empty() {
         return Some(Json::Object(Map::new()));
+    }
+    // broken JSON is no list of pairs: the model is told, rather than given fields it never named
+    if text.starts_with("{\"") {
+        return None;
     }
     let mut out = Map::new();
     for pair in text.split(['&', ',']) {
@@ -277,6 +329,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn arguments_written_behind_an_object_as_text_are_taken_out() {
+        let schema = json!({"type": "object", "properties": {
+            "go": {"type": "string"}, "set": {"type": "object"}, "do": {"type": "string"}, "elements": {"type": "boolean"}}});
+        let set = |text: &str| repair(&json!({"set": text}), &schema).args;
+        assert_eq!(
+            set(r#"{"Name": "Ann, \"A\""} do="Create task""#),
+            json!({"set": {"Name": "Ann, \"A\""}, "do": "Create task"})
+        );
+        assert_eq!(
+            set(r#"{"Name": "Ann"}, do: "Save", elements=true"#),
+            json!({"set": {"Name": "Ann"}, "do": "Save", "elements": true})
+        );
+        // an argument the call gives stays, and a value that holds such text is a value
+        assert_eq!(
+            repair(&json!({"set": r#"{"Name": "Ann"} do="Delete""#, "do": "Save"}), &schema).args,
+            json!({"set": {"Name": "Ann"}, "do": "Save"})
+        );
+        assert_eq!(set(r#"{"Name": "Ann"} and save"#), json!({"set": r#"{"Name": "Ann"} and save"#}));
+        assert_eq!(set(r#"{"Name": "x} do=\"Save\""}"#), json!({"set": {"Name": "x} do=\"Save\""}}));
+    }
 
     fn schema() -> Json {
         json!({"type": "object", "properties": {

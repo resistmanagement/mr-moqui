@@ -89,6 +89,9 @@ impl Protocol for ChatCompletions {
                 body.insert("prompt_cache_key".to_string(), json!(cache_key_of(key)));
             }
         }
+        if target.model.behavior.objects_as_text {
+            objects_as_text(&mut body);
+        }
         let mut body = Json::Object(body);
         apply_patches(&mut body, target, request.level(target));
         Ok(HttpCall {
@@ -100,6 +103,58 @@ impl Protocol for ChatCompletions {
 
     fn decoder(&self) -> Box<dyn Decoder> {
         Box::new(ChatDecoder::default())
+    }
+}
+
+/// The `objects-as-text` of a model: each tool's argument that is an object with no declared properties becomes a string
+/// that holds JSON, in the tools and in the calls already made, so the model sees one form.
+fn objects_as_text(body: &mut Map<String, Json>) {
+    let mut named: Vec<(String, Vec<String>)> = Vec::new();
+    for tool in body.get_mut("tools").and_then(Json::as_array_mut).into_iter().flatten() {
+        let function = &mut tool["function"];
+        let name = function["name"].as_str().unwrap_or_default().to_string();
+        let Some(properties) = function
+            .pointer_mut("/parameters/properties")
+            .and_then(Json::as_object_mut)
+        else {
+            continue;
+        };
+        let mut keys = Vec::new();
+        for (key, property) in properties.iter_mut() {
+            let declared = property
+                .get("properties")
+                .and_then(Json::as_object)
+                .is_some_and(|own| !own.is_empty());
+            if property.get("type").and_then(Json::as_str) != Some("object") || declared {
+                continue;
+            }
+            let about = property.get("description").and_then(Json::as_str).unwrap_or_default();
+            *property = json!({"type": "string",
+                "description": format!("A JSON object as text, {{\"name\": \"value\"}}. {about}").trim_end()});
+            keys.push(key.clone());
+        }
+        if !keys.is_empty() {
+            named.push((name, keys));
+        }
+    }
+    let messages = body.get_mut("messages").and_then(Json::as_array_mut);
+    for message in messages.into_iter().flatten() {
+        let calls = message.get_mut("tool_calls").and_then(Json::as_array_mut);
+        for call in calls.into_iter().flatten() {
+            let function = &mut call["function"];
+            let Some((_, keys)) = named.iter().find(|(name, _)| function["name"] == name.as_str()) else {
+                continue;
+            };
+            let Some(Ok(mut arguments)) = function["arguments"].as_str().map(serde_json::from_str::<Json>) else {
+                continue;
+            };
+            for key in keys {
+                if let Some(value) = arguments.get_mut(key).filter(|value| value.is_object()) {
+                    *value = Json::String(value.to_string());
+                }
+            }
+            function["arguments"] = Json::String(arguments.to_string());
+        }
     }
 }
 
