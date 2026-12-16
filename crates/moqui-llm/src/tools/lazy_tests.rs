@@ -495,7 +495,8 @@ fn run_tool_reads_fenced_and_a_read_that_writes_fails() {
                 json!({"name": "enum_sneaky", "parameters": {"enumId": "LAZY_SNEAK", "enumTypeId": "LazyType", "description": "x"}}),
             ),
             tool_step("r3", "run_tool", json!({"name": "enum_fnd", "parameters": {}})),
-            tool_step("r4", "enum_update", json!({"enumId": "LAZY_E1"})),
+            // local patch: a catalog tool called by its own name runs through run_tool (run/step.rs prepare)
+            tool_step("r4", "enum_find", json!({"enumTypeId": "LazyType"})),
             tool_step(
                 "r5",
                 "run_tool",
@@ -527,7 +528,7 @@ fn run_tool_reads_fenced_and_a_read_that_writes_fails() {
     );
     assert!(results[2].contains("\"did_you_mean\":[\"enum_find\""), "{}", results[2]);
     assert!(
-        results[3].contains("\"lazy_tool\"") && results[3].contains("run_tool"),
+        results[3].contains("\"ok\":true") && results[3].contains("\"tool\":\"enum_find\"") && results[3].contains("LAZY_E1"),
         "{}",
         results[3]
     );

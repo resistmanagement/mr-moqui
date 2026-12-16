@@ -46,7 +46,8 @@ use moqui_core::entity::EntityFacade;
 /// user texts are cut to theirs by [`build_prefix`].
 pub mod caps {
     /// The tool schemas of a surface and variant.
-    pub const TOOLS: usize = 5_000;
+    /// Local patch: 5_200 (was 5_000) for find_tools' web-routing sentence.
+    pub const TOOLS: usize = 5_200;
     pub const CORE: usize = 5_000;
     /// One surface addendum.
     pub const ADDENDUM: usize = 800;

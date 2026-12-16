@@ -583,7 +583,8 @@ pub fn request(ctx: &mut TurnContext<'_>, request: &ApprovalRequest) -> Requeste
     // Local patch (2026-12-04, the instance owner's decision): a tool policy row set to "policy" runs the write
     // without asking on every surface (the Assist drawer too), not only on a background agent's run. Rows left at
     // "ask" still ask. Upstream's MCP policy path is kept.
-    let by_policy = (ctx.approvals.mode == ApprovalMode::Policy && (is_background(ctx) || policy_any_surface()))
+    let by_policy = (ctx.approvals.mode == ApprovalMode::Policy
+            && (is_background(ctx) || (policy_any_surface() && ctx.surface != Surface::Job)))
         || ctx.approvals.mcp_policy.is_some();
     let what = if request.summary.is_empty() {
         request.target_name.clone()
