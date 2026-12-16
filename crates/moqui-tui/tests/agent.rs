@@ -124,6 +124,18 @@ fn a_name_a_dialog_field_shares_with_a_find_field_opens_neither() {
     assert_eq!(agent.session().buffer("NewGroup.description"), "ann");
 }
 
+/// A name as a suggestion shows it (`New Group (dialog)`) or with three dots for the `…` opens the dialog too.
+#[test]
+fn a_name_as_a_suggestion_shows_it_is_the_element() {
+    for name in ["New Group (dialog)", "New Group...", "New Group… (dialog)"] {
+        let mut agent = Agent::open(FakeLink::from_json(&[DIALOG_FIND_JSON]).unwrap(), "/groups", 100, 30);
+        let opened = agent.run(&format!("do {name}"));
+        assert!(opened.ok && opened.text.contains("overlay dialog"), "{name}: {}", opened.text);
+    }
+    let mut agent = Agent::open(FakeLink::from_json(&[DIALOG_FIND_JSON]).unwrap(), "/groups", 100, 30);
+    assert!(!agent.run("do New Group (thing)").ok);
+}
+
 /// The text of a list row (its id) names the row: `do` moves to it and opens it, as `find` and Enter do.
 #[test]
 fn a_rows_text_opens_the_row() {

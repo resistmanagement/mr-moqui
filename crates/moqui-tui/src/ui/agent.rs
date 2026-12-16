@@ -1050,7 +1050,7 @@ impl<L: ScreenLink> Agent<L> {
             .filter(|(_, label)| holds_words(label, &lower))
             .collect();
         match holding.as_slice() {
-            [] => Named::None,
+            [] => without_kind(text).map_or(Named::None, |label| self.named(label)),
             [(item, _)] => Named::One(item.key.clone()),
             many => {
                 let mut shown: Vec<String> = Vec::new();
@@ -2003,10 +2003,28 @@ fn holds_words(label: &str, words: &str) -> bool {
     })
 }
 
-/// `text` without the brackets the screen draws around a button (`< Find >`, `[Find]`) or a trailing `…` (a button
-/// that opens a dialog), trimmed.
+/// The kinds an element is named with (`kind_name`), which a suggestion and the element list put after its label.
+const KIND_NAMES: [&str; 13] = [
+    "text", "drop-down", "check", "radio", "button", "link", "list", "dialog", "menu", "tree", "toggle", "edit",
+    "component",
+];
+
+/// `text` without the kind a suggestion and the element list put after a label (`New task (dialog)`), when it has one.
+fn without_kind(text: &str) -> Option<&str> {
+    let (label, kind) = text.trim().strip_suffix(')')?.rsplit_once(" (")?;
+    (KIND_NAMES.contains(&kind) && !label.trim().is_empty()).then(|| label.trim_end())
+}
+
+/// `text` without the brackets the screen draws around a button (`< Find >`, `[Find]`), a trailing `…` (a button that
+/// opens a dialog; a model may write `...`) or `▾` (a menu), trimmed.
 fn undecorated(text: &str) -> &str {
-    let text = text.trim().trim_end_matches('…').trim_end();
+    let mut text = text.trim();
+    for mark in ["…", "...", "▾"] {
+        let bare = text.trim_end_matches(mark).trim_end();
+        if !bare.is_empty() {
+            text = bare;
+        }
+    }
     for (open, close) in [('<', '>'), ('[', ']')] {
         if let Some(inner) = text.strip_prefix(open).and_then(|rest| rest.strip_suffix(close)) {
             if !inner.trim().is_empty() {
