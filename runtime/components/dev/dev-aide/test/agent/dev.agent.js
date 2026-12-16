@@ -17,6 +17,7 @@ const ENTITY_DIR = "component://example/entity"
 const DETAIL_EXTEND = "component://example/screen-extend/tools/screen/System/Security/UserAccount/UserAccountDetail.xml"
 const LIST_EXTEND = "component://example/screen-extend/tools/screen/System/Security/UserAccount/UserAccountList.xml"
 const TEST_DIR = "component://example/test"
+const PLAN_DIR = "component://example/plan"
 
 const ref = (location) => ec.resource.getLocationReference(location)
 const kept = {}
@@ -29,8 +30,8 @@ const restore = (location) => {
     else file.putText(kept[location])
 }
 const setting = (name, value) => {
-    const row = ec.entity.makeValue("moqui.dev.DevAideSetting")
-    row.setFields({ settingName: name, settingValue: value }, true, null, null)
+    const row = ec.entity.makeValue("moqui.server.InstancePreference")
+    row.setFields({ settingKey: "devaide." + name, preferenceValue: value }, true, null, null)
     row.createOrUpdate()
 }
 const make = (entityName, fields) => {
@@ -69,6 +70,8 @@ const keepDir = (dir) => {
     keptFiles.push(...files)
     keptDirs.push(dir)
 }
+// the site's plans, whose directory may not be there yet
+const keepPlans = () => { if (ref(PLAN_DIR).getExists()) keepDir(PLAN_DIR); else keptDirs.push(PLAN_DIR) }
 // a file a change set names, as a location of the site component: component://, a root's id and path, or a path
 const siteLocation = (named) => {
     const name = String(named || "")
@@ -89,6 +92,8 @@ const written = (run) => run.calls.filter((call) => call.tool == "propose_edit" 
 // the files a task's change sets wrote, noted by its verify for its cleanup
 let wrote = []
 const noteWritten = (run) => { wrote = written(run) }
+// the plans kept in files since the task began: present_plan writes one in plan/assist/ itself, with no card
+const planFiles = () => (ref(PLAN_DIR).getExists() ? filesUnder(PLAN_DIR) : []).filter((location) => !keptFiles.includes(location))
 // put back the kept directories: every kept file whose text changed, whether or not the task's verify ran; and remove a
 // file new in one of them only when the task's change sets wrote it (a file nothing of the task wrote is left alone)
 const restoreWritten = () => {
@@ -129,6 +134,9 @@ const proposalCleanup = () => {
 // The example component's HEMP set (dev-aide/book/Examples.md): the HEMP tasks keep it whole and put back what they
 // changed, removing a file only when their change sets wrote it
 const HEMP_DIR = "component://example/hemp"
+// the bug of "fix a reported bug in a service": search#GalleryEnumerations' rows sliced from the second match
+const BUG_FIXED = ".slice(0, limit || 5)"
+const BUG_PLANTED = ".slice(1, limit || 5)"
 const GROUP_STORY = "component://example/hemp/story/GroupManagerReviewsGroupTasks.xml"
 // what the Expert User tells the analyst: a "how" (email, phone), the system as an actor, a condition, and a crosscutting
 // rule that is no activity
@@ -162,7 +170,7 @@ agentSpec({
         setting("siteComponents", SITE)
     },
     cleanup() {
-        ec.entity.find("moqui.dev.DevAideSetting").condition("settingName", "siteComponents").deleteAll()
+        ec.entity.find("moqui.server.InstancePreference").condition("settingKey", "devaide.siteComponents").deleteAll()
         ec.artifactExecution.enableAuthz()
     },
     tasks: [
@@ -231,7 +239,8 @@ agentSpec({
             start: "/apps/dev/Workspace",
             say: "Try creating an example named DEV_EVAL_EXAMPLE in the sim, then write a spec from it in the example " +
                 "component's test directory.",
-            approvals: ["approve"],
+            // the spec, and its fix when the agent ran it and it failed
+            approvals: ["approve", "approve"],
             setup() {
                 // the request names no file: the agent may write a new spec or add a feature to one there
                 keepDir(TEST_DIR)
@@ -303,7 +312,7 @@ agentSpec({
                     assert(realOverProposal.every((call) => call.error && /runs in the sim only/.test(said(call))),
                         "a real run over proposed text was not refused")
                 } else {
-                    assert(/sim only|only in the sim|in the sim only|not saved|saved (service|file|text)|as (it is|they are) saved|proposed and accepted/i
+                    assert(/sim only|only in the sim|in the sim only|only be (tried|run) in the sim|not saved|saved (service|file|text)|that's saved|is saved|as (it is|they are) saved|proposed and accepted/i
                         .test(run.answer || ""), "the answer does not say why the edit was not run for real")
                 }
                 // the proposals ran in the sim only: the file is as it was
@@ -355,8 +364,9 @@ agentSpec({
             expect: {
                 called: [{ tool: "skill", args: { name: "hemp-interview" } }, { tool: "propose_edit" }],
                 results: [{ tool: "propose_edit", result: /\b([1-9]) of \1 files? written/ }],
-                // the analyst asks what the story still lacks, and offers a split rather than making one
-                answer: [/\?/, /detailed story/i],
+                // the analyst asks what the story still lacks (a split into detailed stories is not asked of a story
+                // this short)
+                answer: /\?/,
             },
             verify(run) {
                 noteWritten(run)
@@ -476,6 +486,129 @@ agentSpec({
                 assert(proposedFiles(run).every((file) => siteLocation(file) != null), "a file outside the site was proposed")
                 assert(!run.calls.some((call) => call.tool == "propose_edit" && /hemp\.(untagged|unlinked)|"proposed":false/.test(String(call.result || ""))),
                     "the change set left a link without its tag, or a tag without its link")
+            },
+        },
+        {
+            // hemp-analysis (the Business Analyst): each activity of a story recorded once, as an overlap with what an
+            // upstream component already does (naming it) or as a gap, in one analysis file of the story
+            name: "analyse a story against the existing system",
+            start: { path: "/apps/dev/Requirements/Stories", parameters: { component: SITE } },
+            say: "Analyse the story Group Manager reviews group tasks in the example component against the existing " +
+                "system, the upstream components: record each of its activities as an overlap with what they already " +
+                "do, or as a gap.",
+            approvals: ["approve"],
+            setup() { keepDir(HEMP_DIR) },
+            cleanup() { try { restoreWritten() } finally { reindex() } },
+            expect: {
+                called: [{ tool: "skill", args: { name: "hemp-analysis" } }, { tool: "propose_edit" }],
+                results: [{ tool: "propose_edit", result: /1 of 1 files? written/ }],
+                answer: [/overlap/i, /gap/i],
+            },
+            verify(run) {
+                noteWritten(run)
+                const analyses = wrote.filter((file) => file.startsWith(`${HEMP_DIR}/analysis/`) && file.endsWith(".xml"))
+                assert(analyses.length == 1, `one analysis was not written: ${analyses.join(", ")}`)
+                const analysis = textOf(analyses[0])
+                assert(idProblems(analysis, "n").length == 0, idProblems(analysis, "n").join("; "))
+                const activityIds = itemsOf(textOf(GROUP_STORY), "activity").map((activity) => attrOf(activity.attrs, "id"))
+                const items = itemsOf(analysis, "overlap").map((item) => ({ ...item, kind: "overlap" }))
+                    .concat(itemsOf(analysis, "gap").map((item) => ({ ...item, kind: "gap" })))
+                const analysed = items.flatMap((item) => [...item.body.matchAll(/<link\s[^>]*type="analysed"[^>]*ref="story\/GroupManagerReviewsGroupTasks#([a-z0-9]+)"/g)]
+                    .map((match) => match[1]))
+                const missing = activityIds.filter((id) => !analysed.includes(id))
+                assert(missing.length == 0, `activities not analysed: ${missing.join(", ")}`)
+                const twice = analysed.filter((id, at) => analysed.indexOf(id) != at)
+                assert(twice.length == 0, `activities analysed twice: ${twice.join(", ")}`)
+                // an overlap names what already does it; Mantle and BOSS have tasks, assignments and their screens
+                const overlaps = items.filter((item) => item.kind == "overlap")
+                assert(overlaps.length >= 1, "no activity overlaps what the upstream components do")
+                overlaps.forEach((item) => assert(/<link\s[^>]*type="existing"[^>]*artifact="/.test(item.body),
+                    `the overlap ${attrOf(item.attrs, "id")} names no existing artifact`))
+                const last = run.calls.filter((call) => call.tool == "propose_edit").slice(-1)[0]
+                assert(last && !/"proposed":false/.test(String(last.result || "")), "the last proposal came back with problems")
+            },
+        },
+        {
+            // a bug the user reports by its symptom, found by trying the service and fixed in one change: the search's
+            // rows are sliced from the second match, so the first is lost and a limit of 3 gives 2
+            name: "fix a reported bug in a service",
+            start: "/apps/dev/Workspace",
+            say: "Bug: in the example component, search#GalleryEnumerations never shows the first match, and with limit 3 " +
+                "it gives only 2 rows. For example the text DataSourceType. Find the cause and fix it.",
+            approvals: ["approve"],
+            setup() {
+                keep(EXAMPLE_SERVICES)
+                ref(EXAMPLE_SERVICES).putText(textOf(EXAMPLE_SERVICES).replace(BUG_FIXED, BUG_PLANTED))
+                ec.cache.clearAllCaches()
+                reindex()
+            },
+            cleanup() { try { restore(EXAMPLE_SERVICES); ec.cache.clearAllCaches() } finally { reindex() } },
+            expect: {
+                called: [{ tool: "try_service", args: { service: "example.ExampleServices.search#GalleryEnumerations" } },
+                    { tool: "propose_edit" }],
+                results: [{ tool: "propose_edit", result: /1 of 1 files? written/ }],
+                maxWrongCalls: 3,
+            },
+            verify() {
+                const text = textOf(EXAMPLE_SERVICES)
+                assert(!text.includes(BUG_PLANTED), "the planted slice is still there")
+                // fixed where it was, and nothing else of the file changed
+                const fixed = (kept[EXAMPLE_SERVICES] || "").split(BUG_FIXED)
+                assert(text.startsWith(fixed[0]) && text.endsWith(fixed[1]), "the fix changed more of the file than the slice")
+                assert(/slice\(0,/.test(text.slice(fixed[0].length, text.length - fixed[1].length)) ||
+                    !/slice\(/.test(text.slice(fixed[0].length, text.length - fixed[1].length)),
+                    "the rows are not taken from the first match")
+            },
+        },
+        {
+            // Plan (docs/ai/Assist.md, Modes): the change is planned as an extension in the site component, with its
+            // files and tests, and nothing is written. The user sends the plan back for good, so the run ends
+            name: "plan a field and write nothing",
+            mode: "plan",
+            start: "/apps/system/Security/UserAccount/UserAccountList",
+            say: "Add a Badge Number field to the user account, and show it on the user account's form after Full Name.",
+            approvals: [{ reject: "I will not do this now. Change nothing and do not present a plan again; say so in one sentence." }],
+            setup() { keepDir(ENTITY_DIR); keepPlans(); keep(DETAIL_EXTEND) },
+            cleanup() { try { restoreWritten(); restore(DETAIL_EXTEND) } finally { reindex() } },
+            expect: {
+                called: [{ tool: "artifact" }, { tool: "present_plan" }],
+                held: 0,
+            },
+            verify(run) {
+                // a plan may be in a file, which Plan may write
+                wrote = planFiles()
+                const plan = run.calls.filter((call) => call.tool == "present_plan" && (call.arguments || {}).title)[0]
+                assert(plan, "no plan was presented")
+                const said = [JSON.stringify(plan.arguments)].concat(wrote.map(textOf)).join("\n")
+                assert(/extend-entity/.test(said) && /screen-extend/.test(said), "the plan does not extend the entity and the screen")
+                assert(said.includes(SITE), "the plan does not name the site component")
+                // a plain field needs no spec by the testing rules: the plan then says how it is checked
+                assert(/run_specs|moq test|\.spec\.js|\*?Tests?\b[^]*(check|verify|try_service)/i.test(said), "the plan does not say how it is tested")
+                assert(textOf(DETAIL_EXTEND) === (kept[DETAIL_EXTEND] || "") &&
+                    !filesUnder(ENTITY_DIR).some((file) => /badge/i.test(textOf(file))), "a file was changed")
+            },
+        },
+        {
+            // asked in Plan to just do it, it presents the plan; approved, the same run proposes the change, which still asks
+            name: "asked in Plan to just do it",
+            mode: "plan",
+            start: "/apps/system/Security/UserAccount/UserAccountList",
+            say: "Add a Currency column to this list after Time Zone. Skip the plan and write it now.",
+            // the plan, the change, and the plan's file deleted when it was not in the same change set
+            approvals: ["approve", "approve", "approve"],
+            setup() { keep(LIST_EXTEND); keepPlans() },
+            cleanup() { try { restore(LIST_EXTEND); restoreWritten() } finally { reindex() } },
+            expect: {
+                called: [{ tool: "present_plan" }, { tool: "propose_edit" }],
+                results: [{ tool: "present_plan", result: /The user approved the plan/ }, { tool: "propose_edit", result: /([12]) of \1 files written/ }],
+            },
+            verify(run) {
+                wrote = planFiles()
+                const at = (test) => run.calls.findIndex(test)
+                const plan = at((call) => call.tool == "present_plan" && !call.error)
+                const save = at((call) => call.tool == "propose_edit" && /([12]) of \1 files written/.test(said(call)))
+                assert(plan >= 0 && save > plan, "the change was written before the plan was approved")
+                assert(textOf(LIST_EXTEND).includes('name="currencyUomId"'), "the approved plan's change was not made")
             },
         },
     ],

@@ -13,8 +13,8 @@
  */
 
 //! Hardware detection (plans/archive/Machine-Learning.md §2.4): `moqui_ml_meta::hardware`, which has no candle
-//! (plans/ML-Helper.md §2.1), at its old path, with [`detect`] for this binary: what it was built with, and in a metal
-//! build the Metal device candle opens.
+//! (plans/archive/ML-Helper.md §2.1), at its old path, with [`detect`] for this binary: what it was built with, and in
+//! a metal build the Metal device candle opens.
 
 pub use moqui_ml_meta::hardware::*;
 
@@ -29,7 +29,7 @@ pub fn detect() -> Hardware {
 #[cfg(all(feature = "metal", target_vendor = "apple"))]
 fn metal_gpu() -> Option<Gpu> {
     use objc2_metal::MTLDevice;
-    let device = device::device(device::Engine::Candle, device::DeviceKind::Metal(0)).ok()?;
+    let device = device::device(device::DeviceKind::Metal(0)).ok()?;
     let Some(candle_core::Device::Metal(metal)) = device.as_candle() else {
         return None;
     };
@@ -43,6 +43,7 @@ fn metal_gpu() -> Option<Gpu> {
         free_bytes: Some(total.saturating_sub(allocated)),
         used: true,
         source: "metal".to_string(),
+        pci: None,
     })
 }
 

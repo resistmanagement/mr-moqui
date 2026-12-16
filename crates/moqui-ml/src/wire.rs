@@ -12,7 +12,7 @@
  * <http://creativecommons.org/publicdomain/zero/1.0/>.
  */
 
-//! The engine's types to and from the helper protocol's (plans/ML-Helper.md §2.1, H-3): `moqui_ml_proto::types`
+//! The engine's types to and from the helper protocol's (plans/archive/ML-Helper.md §2.1, H-3): `moqui_ml_proto::types`
 //! mirrors [`crate::session`]'s field for field, so the protocol crate has no candle; these are the conversions, each
 //! way, by value (a request's PCM and a response's embeddings are moved, not copied). The mode, the need, a file's
 //! load and device names are the same types on both sides (moqui-ml-meta's). An open's `give_up` closure does not
@@ -23,29 +23,10 @@ use moqui_ml_proto::types as w;
 
 use crate::js::LogLevel;
 use crate::session::{
-    Chunk, Classification, DownloadPolicy, EmbedKind, EngineConfig, ErrorKind, Event, Fit, Isolation, LoadedModel,
-    ModelSpec, OpenBounds, Pcm, Refusal, Request, Response, Segment, SessionError, SpeechEvent, Transcript, Word,
+    Chunk, Classification, DownloadPolicy, EmbedKind, EngineConfig, ErrorKind, Event, Fit, FitReport, Isolation,
+    LoadedModel, ModelSpec, OnGpu, OpenBounds, Pcm, Refusal, Request, Response, Segment, SessionError, SpeechEvent,
+    Transcript, Word,
 };
-use crate::tensor::Engine;
-
-impl From<Engine> for w::TensorEngine {
-    fn from(engine: Engine) -> Self {
-        match engine {
-            Engine::Candle => w::TensorEngine::Candle,
-            Engine::Burn => w::TensorEngine::Burn,
-        }
-    }
-}
-
-impl From<w::TensorEngine> for Engine {
-    fn from(engine: w::TensorEngine) -> Self {
-        match engine {
-            w::TensorEngine::Candle => Engine::Candle,
-            w::TensorEngine::Burn => Engine::Burn,
-        }
-    }
-}
-
 impl From<DownloadPolicy> for w::DownloadPolicy {
     fn from(policy: DownloadPolicy) -> Self {
         match policy {
@@ -95,7 +76,7 @@ impl From<EngineConfig> for w::EngineConfig {
             max_concurrent: c.max_concurrent,
             max_memory_mb: c.max_memory_mb,
             idle_unload_minutes: c.idle_unload_minutes,
-            engine: c.engine.into(),
+            engine: w::EngineName::Candle,
             device: c.device,
             isolation: c.isolation.into(),
             queue_depth: c.queue_depth,
@@ -106,6 +87,7 @@ impl From<EngineConfig> for w::EngineConfig {
             load_timeout: c.load_timeout,
             stop_grace: c.stop_grace,
             heap_floor_mb: c.heap_floor_mb,
+            map_weights: c.map_weights,
         }
     }
 }
@@ -121,7 +103,6 @@ impl From<w::EngineConfig> for EngineConfig {
             max_concurrent: c.max_concurrent,
             max_memory_mb: c.max_memory_mb,
             idle_unload_minutes: c.idle_unload_minutes,
-            engine: c.engine.into(),
             device: c.device,
             isolation: c.isolation.into(),
             queue_depth: c.queue_depth,
@@ -132,6 +113,7 @@ impl From<w::EngineConfig> for EngineConfig {
             load_timeout: c.load_timeout,
             stop_grace: c.stop_grace,
             heap_floor_mb: c.heap_floor_mb,
+            map_weights: c.map_weights,
         }
     }
 }
@@ -450,6 +432,12 @@ impl From<Refusal> for w::Refusal {
             available: r.available,
             limit: r.limit,
             held: r.held,
+            gpu: r.gpu.map(|gpu| {
+                Box::new(w::OnGpu {
+                    device: gpu.device,
+                    available: gpu.available,
+                })
+            }),
         }
     }
 }
@@ -462,6 +450,26 @@ impl From<w::Refusal> for Refusal {
             available: r.available,
             limit: r.limit,
             held: r.held,
+            gpu: r.gpu.map(|gpu| {
+                Box::new(OnGpu {
+                    device: gpu.device,
+                    available: gpu.available,
+                })
+            }),
+        }
+    }
+}
+
+impl From<FitReport> for w::FitReport {
+    fn from(r: FitReport) -> Self {
+        w::FitReport {
+            fit: r.fit.into(),
+            device: r.device,
+            need: r.need,
+            free: r.free,
+            total: r.total,
+            note: r.note,
+            plan: r.plan,
         }
     }
 }

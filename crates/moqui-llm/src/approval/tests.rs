@@ -750,6 +750,7 @@ fn a_background_agent_writes_by_policy_and_a_read_capped_one_gets_no_approval() 
         &bed.facade,
         "moqui.agent.AgentToolPolicy",
         &[
+            ("agentToolPolicyId", "JOBBER_1"),
             ("agentId", "jobber"),
             ("sequenceNum", "1"),
             ("toolPattern", "test_*"),
@@ -792,6 +793,13 @@ fn a_background_agent_writes_by_policy_and_a_read_capped_one_gets_no_approval() 
     assert_eq!(decided.status, ApprovalStatus::Executed);
     assert_eq!(decided.decision_channel.as_deref(), Some("policy"));
     assert_eq!(decided.policy.as_deref(), Some("AgentToolPolicy jobber#1"));
+    // it asked for no card, so its event says what was approved
+    let event = run::events::stored_after(&bed.facade, &started.run_id, 0, 10_000)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.event_type == "approval.decided")
+        .unwrap();
+    assert_eq!(event.payload["targetName"], decided.target_name.as_str());
 
     // an agent capped at READ: its held write is no approval, and the model reads why
     row(
@@ -803,6 +811,7 @@ fn a_background_agent_writes_by_policy_and_a_read_capped_one_gets_no_approval() 
         &bed.facade,
         "moqui.agent.AgentToolPolicy",
         &[
+            ("agentToolPolicyId", "READER_1"),
             ("agentId", "reader"),
             ("sequenceNum", "1"),
             ("toolPattern", "*"),
@@ -895,6 +904,7 @@ fn a_job_run_without_the_policy_capability_gets_no_write_approved_by_policy() {
         &bed.facade,
         "moqui.agent.AgentToolPolicy",
         &[
+            ("agentToolPolicyId", "JOBBER_1"),
             ("agentId", "jobber"),
             ("sequenceNum", "1"),
             ("toolPattern", "test_*"),
@@ -1293,4 +1303,23 @@ fn a_run_a_line_over_a_mesh_started_writes_under_the_mesh_mark() {
         "the membership write was refused"
     );
     assert!(calls("mesh-run-1:member-written").is_empty());
+}
+
+/// A card's arguments reach the drawer for a change set and for a card whose Approve acts in the page first
+/// (`pageAction`: the terminal open, which approves with them and the new session's id), as stored; another tool's
+/// stay out, and the marker is the card's, not its record.
+#[test]
+fn a_page_action_card_carries_its_arguments() {
+    {
+        let bed = bed("page-action-plain");
+        let _entered = bed.ctx.enter();
+        let (_, plain) = paused_run(&bed, "test_approve", json!({"key": "plain-1"}));
+        assert_eq!(view(&bed, &plain).to_json()["arguments"], Json::Null);
+    }
+    let bed = bed("page-action");
+    let _entered = bed.ctx.enter();
+    let (_, acting) = paused_run(&bed, "test_approve", json!({"key": "page-1", "pageAction": true}));
+    let card = view(&bed, &acting).to_json();
+    assert_eq!(card["arguments"], json!({"key": "page-1", "pageAction": true}));
+    assert_eq!(card["record"], Json::Null);
 }

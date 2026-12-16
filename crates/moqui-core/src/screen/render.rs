@@ -969,7 +969,7 @@ fn run_job_now(factory: &Arc<ExecutionContextFactory>, job: &Job<'_>) -> Result<
     });
     if let Some(file) = info.file_resource.as_ref().filter(|_| child_content.is_none()) {
         // a version parameter that is the file's digest (an integrity hash) must be this file's for the long cache
-        let versioned = super::static_files::version_holds(factory, file, &text_of(job.parameters.get("v")))?;
+        let versioned = super::static_files::asked_version(factory, file, &text_of(job.parameters.get("v")))?;
         let started = Instant::now();
         if file.ends_with(".qvue") && super::qvue_bundle::asked(job.request) {
             super::qvue_bundle::answer_file(factory, job.request, file, versioned)?;
@@ -1427,7 +1427,7 @@ fn render_body(state: &RenderState) -> Result<(), Error> {
         wrap_json_envelope(state);
     }
     if !web::output_sent() && !state.dont_do_render.get() {
-        web::start_output(&super::sri::content_type_header(state));
+        super::sri::start_output(state);
     }
     Ok(())
 }
@@ -1473,11 +1473,8 @@ pub(super) fn json_envelope(
 ) -> serde_json::Value {
     let strip = super::sri::strip_controls;
     let target = &info.target_screen;
-    let title = if target.default_menu_title.is_empty() {
-        &target.screen_name
-    } else {
-        &target.default_menu_title
-    };
+    // localized and expanded as the menus and the path titles show it, so a `##` suffix does not show
+    let title = level_title("", &target.default_menu_title).unwrap_or_else(|| target.screen_name.clone());
     // The whole path for the breadcrumb, and how many of its last names are an extra path (the wiki space and page after
     // Wiki/wiki), which are not levels the client asks the tabs of.
     let extra_path_count = if info.full_path.ends_with(&info.extra_path) {
@@ -1499,7 +1496,7 @@ pub(super) fn json_envelope(
             "pathList": path_list,
             "pathTitles": path_titles,
             "extraPathCount": extra_path_count,
-            "title": strip(title),
+            "title": strip(&title),
             "renderModes": render_modes,
             "standalone": info.render_path_difference,
         }),
@@ -2544,7 +2541,7 @@ fn run_transition_actions(actions: &Actions) -> Result<(), Error> {
 /// when there are any: an error of the path's always-actions (a record-scope guard's `<return error="true">`), its
 /// pre-actions or the screen's own actions. The render writes the errors in place of the widgets then
 /// (`render_section_of`); the endpoints that read a screen's data without its render (the `actions` transition's
-/// package, form rows and tree nodes, `scanResolve`) refuse with this (plans/MR-Upgrade-Framework.md, Always-actions
+/// package, form rows and tree nodes, `scanResolve`) refuse with this (plans/archive/MR-Upgrade-Framework.md, Always-actions
 /// errors). True when it answered.
 pub(super) fn send_refusal_if_errors() -> bool {
     if !screen_has_error() {
@@ -2628,6 +2625,11 @@ fn respond(
         }
         if screen_has_error() {
             save_error_parameters();
+            // the actions refused and wrote no answer of their own: the errors, not an empty body a drop-down's choices
+            // or a data read could not tell from no rows
+            if !web::output_sent() {
+                send_refusal_if_errors();
+            }
         }
         return Ok(());
     }
@@ -2643,6 +2645,9 @@ fn respond(
         save_error_parameters();
     }
     let mut url = script::expand(&response.url)?;
+    // `url="."`: the screen of the transition again, which the browser takes as a reload of the screen shown (its forms do
+    // not all take the cursor), whatever the parameters of the answer (`screenAgain`)
+    let again = url == "." || url.starts_with(".?");
     let mut url_type = response.url_type.clone();
     let mut carried = BTreeMap::new();
     if matches!(
@@ -2721,7 +2726,7 @@ fn respond(
                 // A missing `//` path is `#`, as Java's getUrlWithBase when the target does not exist.
                 let location = "#".to_string();
                 if json {
-                    send_json_redirect(None, &http_redirect_location(factory, &location), &parameters);
+                    send_json_redirect(None, &http_redirect_location(factory, &location), &parameters, false);
                 } else {
                     let location = with_query(location, &parameters);
                     web::send_redirect(&http_redirect_location(factory, &location));
@@ -2752,7 +2757,12 @@ fn respond(
     if json {
         // The client follows the URL in the JSON, so it is held to the same rule as the Location of a
         // redirect: a target that is not a path of this site goes to the root.
-        send_json_redirect(screen_path, &http_redirect_location(factory, &location), &parameters);
+        send_json_redirect(
+            screen_path,
+            &http_redirect_location(factory, &location),
+            &parameters,
+            again,
+        );
     } else {
         let location = with_query(location, &parameters);
         web::send_redirect(&http_redirect_location(factory, &location));
@@ -2770,8 +2780,14 @@ fn same_origin(url: &str) -> bool {
 
 /// Java's `sendJsonRedirect`: `screenUrl` (the path with its parameters), `screenPathList` and `screenParameters` for a screen, else
 /// `redirectUrl`, with the messages and the current parameters. The errors give it their status, as for any JSON answer
-/// (`web::error_status`: 400 for a refusal, 500 for a fault).
-fn send_json_redirect(screen_path: Option<Vec<String>>, location: &str, parameters: &BTreeMap<String, String>) {
+/// (`web::error_status`: 400 for a refusal, 500 for a fault). `again` (a response `url="."`) adds `screenAgain: true`, so the
+/// browser takes the answer as the screen shown again (not in Java).
+fn send_json_redirect(
+    screen_path: Option<Vec<String>>,
+    location: &str,
+    parameters: &BTreeMap<String, String>,
+    again: bool,
+) {
     use moqui_lib::object::Value as V;
     let mut map = indexmap::IndexMap::default();
     match screen_path {
@@ -2804,6 +2820,9 @@ fn send_json_redirect(screen_path: Option<Vec<String>>, location: &str, paramete
                     parameters,
                 )),
             );
+            if again {
+                map.insert("screenAgain".to_string(), V::Bool(true));
+            }
         }
         None => {
             map.insert(

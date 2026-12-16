@@ -35,6 +35,8 @@ use crate::nav::{level_path, Kept, Location, Nav};
 use crate::state::{Confirm, Edits, Finished, Lanes, Purpose, Request, Then};
 
 mod assist;
+mod assist_auto;
+mod assist_modes;
 mod dynamic;
 mod lists;
 mod mouse;
@@ -49,9 +51,9 @@ use walk::RecordWalk;
 
 pub use lists::page_count_of;
 use overlays::filtered;
-#[cfg(feature = "ui")]
-pub(crate) use shell::terminal_url;
-pub use shell::{ColumnEntry, Columns, Editor, Menu, MenuAct, MenuEntry, Palette, PaletteRow, Prompt, PromptThen};
+pub use shell::{
+    terminal_url, ColumnEntry, Columns, Editor, Menu, MenuAct, MenuEntry, Palette, PaletteRow, Prompt, PromptThen,
+};
 pub use structure::{TreeNode, TreeState};
 
 /// Messages kept for Alt+M (section 1.2).
@@ -328,6 +330,11 @@ pub struct Session {
     walk: Option<RecordWalk>,
     /// The record last posted as one the user opened (entity, id and screen path), so each is posted once.
     recent_key: String,
+    /// The palette's Recent from the server (`/apps/recentRecords`), and when it was last asked: None until answered.
+    recent_records: Option<Vec<shell::RecentRecord>>,
+    recent_at: Option<Instant>,
+    /// An answer that came while the palette was open, shown from its next opening.
+    recent_pending: Option<Vec<shell::RecentRecord>>,
     /// A `[` or `]` past the walk's page, while the list's next page is asked for.
     walk_turn: Option<walk::WalkTurn>,
     /// The link pushes notifications, so the counters are read on a push rather than each minute.
@@ -457,6 +464,9 @@ impl Session {
             walk: None,
             walk_turn: None,
             recent_key: String::new(),
+            recent_records: None,
+            recent_at: None,
+            recent_pending: None,
             pushed: false,
             frames: false,
             joined: BTreeMap::new(),
@@ -597,6 +607,7 @@ impl Session {
             (Purpose::Palette, Reply::Json(result)) => self.palette_reply(result),
             (Purpose::Counts, Reply::Json(result)) => self.counts_reply(result),
             (Purpose::Indicators, Reply::Json(result)) => self.indicators_reply(result),
+            (Purpose::RecentRecords, Reply::Json(result)) => self.recent_records_reply(result),
             (Purpose::WalkPage, Reply::Level(result)) => self.walk_page_reply(result),
             (Purpose::Tree(key), Reply::Json(result)) => self.tree_reply(&key, result),
             (Purpose::Component(id), Reply::Json(result)) => self.component_reply(&id, result),
@@ -1830,9 +1841,12 @@ impl Session {
             FocusKind::Link => self.follow_link(&item.key),
             FocusKind::List => {
                 let at = self.row_at(&item.key);
-                let editable = self.index.rows.contains_key(&(item.key.clone(), at));
+                let row = self.index.rows.get(&(item.key.clone(), at));
+                let editable = row.is_some();
+                let has_form = row.is_some_and(|row| row.form.is_some());
                 // Modern: Enter follows the row's first link, else edits the row (`e` always edits). Classic: a row
-                // that has fields to edit opens its editor, else its first link (Right follows).
+                // that has a form opens its editor, else its first link (Right follows); a row with click-to-edit
+                // values alone opens its record, as a click on the row's link does, else its editor.
                 if self.scheme == KeyScheme::Modern {
                     if !self.follow_row_link(&item.key, at) {
                         if editable {
@@ -1843,12 +1857,16 @@ impl Session {
                     }
                     return;
                 }
-                if editable {
+                if has_form {
                     self.edit_row();
                     return;
                 }
                 if !self.follow_row_link(&item.key, at) {
-                    self.nothing_to_open(&item.key, at);
+                    if editable {
+                        self.edit_row();
+                    } else {
+                        self.nothing_to_open(&item.key, at);
+                    }
                 }
             }
             FocusKind::Dialog => self.open_dialog(&item.key),
@@ -2394,6 +2412,10 @@ impl Session {
         }
         self.shell = shell;
         self.read_indicators();
+        // the shell data comes for each sign-in: the palette's Recent is asked anew for this user
+        self.recent_records = None;
+        self.recent_pending = None;
+        self.recent_at = None;
     }
 
     // ---- focus ----

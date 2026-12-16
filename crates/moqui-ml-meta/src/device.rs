@@ -12,8 +12,9 @@
  * <http://creativecommons.org/publicdomain/zero/1.0/>.
  */
 
-//! Device names and build flags (plans/archive/Machine-Learning.md §2.1.4, `ml@device`; plans/ML-Helper.md §2.1): which
-//! device a caller asks for ([`DeviceKind`]) and what a binary was built with ([`BuiltWith`]). Opening a device is
+//! Device names and build flags (plans/archive/Machine-Learning.md §2.1.4, `ml@device`; plans/archive/ML-Helper.md
+//! §2.1): which device a caller asks for ([`DeviceKind`]) and what a binary was built with ([`BuiltWith`]). Opening a
+//! device is
 //! `moqui_ml::device`'s, which re-exports these.
 
 use std::fmt;
@@ -26,10 +27,10 @@ pub enum DeviceKind {
     Cpu,
     Metal(usize),
     Cuda(usize),
-    /// A Vulkan GPU (Burn's), by its index among the discrete GPUs.
+    /// A Vulkan GPU (discrete GPUs numbered first, then integrated ones).
     Vulkan(usize),
-    /// The best device the engine has: on candle CUDA if built and present, then Metal, then the CPU; on Burn CUDA,
-    /// then Vulkan's discrete GPU, then Flex.
+    /// The best device the engine has: CUDA if built and present, then Metal, then a discrete Vulkan GPU, then an
+    /// integrated one that won its probe against the CPU, then the CPU.
     Auto,
 }
 
@@ -96,33 +97,26 @@ impl<'de> Deserialize<'de> for DeviceKind {
     }
 }
 
-/// What a binary was built with: the CPU always, and each optional backend of each engine.
+/// What a binary was built with: the CPU always, and each optional backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltWith {
     pub cpu: bool,
     pub metal: bool,
     pub cuda: bool,
+    /// candle's Vulkan (plans/Candle-Vulkan.md).
+    pub vulkan: bool,
     pub accelerate: bool,
-    /// Burn, on Flex.
-    pub burn: bool,
-    pub burn_cuda: bool,
-    pub burn_vulkan: bool,
-    pub burn_metal: bool,
 }
 
 impl BuiltWith {
-    /// The names of what is built in, in a fixed order (`cpu`, `metal`, `cuda`, `accelerate`, `burn`, `burn-cuda`,
-    /// `burn-vulkan`, `burn-metal`).
+    /// The names of what is built in, in a fixed order (`cpu`, `metal`, `cuda`, `vulkan`, `accelerate`).
     pub fn names(&self) -> Vec<&'static str> {
         let all = [
             ("cpu", self.cpu),
             ("metal", self.metal),
             ("cuda", self.cuda),
+            ("vulkan", self.vulkan),
             ("accelerate", self.accelerate),
-            ("burn", self.burn),
-            ("burn-cuda", self.burn_cuda),
-            ("burn-vulkan", self.burn_vulkan),
-            ("burn-metal", self.burn_metal),
         ];
         all.iter().filter(|(_, on)| *on).map(|(name, _)| *name).collect()
     }
@@ -134,11 +128,8 @@ impl BuiltWith {
             cpu: has("cpu"),
             metal: has("metal"),
             cuda: has("cuda"),
+            vulkan: has("vulkan"),
             accelerate: has("accelerate"),
-            burn: has("burn"),
-            burn_cuda: has("burn-cuda"),
-            burn_vulkan: has("burn-vulkan"),
-            burn_metal: has("burn-metal"),
         }
     }
 }

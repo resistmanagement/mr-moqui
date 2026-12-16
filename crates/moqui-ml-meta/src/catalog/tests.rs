@@ -199,7 +199,8 @@ fn a_weight_file_says_how_its_script_loads_it() {
         model.files[1].load,
         FileLoad {
             only: Some("decoder.".to_string()),
-            quantize: false
+            quantize: false,
+            ..FileLoad::default()
         }
     );
     let json = serde_json::to_value(&model.files[1]).expect("serializes");
@@ -219,4 +220,201 @@ fn a_weight_file_says_how_its_script_loads_it() {
         "{:?}",
         parsed.problems
     );
+}
+
+/// A file's dtype rules read with their names as the catalog writes them, and refuse an unknown dtype or device class.
+#[test]
+fn a_weight_file_says_what_dtype_its_script_loads_it_at() {
+    let files = serde_json::json!([
+        {"path": "model.safetensors", "sha256": SHA, "size": 10,
+         "dtype_instead": {"float16": "f32"}, "dtype_on": {"vulkan-integrated": "float32"}},
+        {"path": "codec/model.safetensors", "sha256": SHA, "size": 10, "dtype": "f32"}
+    ]);
+    let text = catalog(vec![entry("dtypes", serde_json::json!({"files": files}))]);
+    let parsed = Catalog::parse(&text, "test").expect("parses");
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    let model = parsed.get("dtypes").expect("the entry");
+    let talker = &model.files[0].load;
+    assert_eq!(talker.dtype_for(Some("half"), Some("cuda")).as_deref(), Some("f32"));
+    assert_eq!(
+        talker.dtype_for(Some("bf16"), Some("vulkan-integrated")).as_deref(),
+        Some("bf16")
+    );
+    assert_eq!(
+        talker.dtype_for(None, Some("vulkan-integrated")).as_deref(),
+        Some("f32")
+    );
+    assert_eq!(talker.dtype_for(None, Some("cuda")), None);
+    assert_eq!(
+        model.files[1].load.dtype_for(Some("bf16"), None).as_deref(),
+        Some("f32")
+    );
+    for bad in [
+        serde_json::json!({"path": "model.safetensors", "sha256": SHA, "size": 10, "dtype": "f8"}),
+        serde_json::json!({"path": "model.safetensors", "sha256": SHA, "size": 10, "dtype_on": {"rocm": "f32"}}),
+        serde_json::json!({"path": "config.json", "sha256": SHA, "size": 10, "dtype": "f32"}),
+    ] {
+        let parsed = Catalog::parse(
+            &catalog(vec![entry("bad", serde_json::json!({"files": [bad]}))]),
+            "test",
+        )
+        .expect("parses");
+        assert_eq!(parsed.problems.len(), 1, "{bad}");
+    }
+}
+
+/// A family's variants share a mode; a family is no model's id and no id is a family; `devices` hints read.
+#[test]
+fn a_family_groups_variants_of_one_mode() {
+    let stt = |id: &str, family: &str, devices: serde_json::Value| {
+        entry(
+            id,
+            serde_json::json!({"mode": "stt", "embedding": null, "family": family, "devices": devices}),
+        )
+    };
+    let text = catalog(vec![
+        stt("asr-small", "asr", serde_json::json!(["cpu", "gpu"])),
+        stt("asr-large", "asr", serde_json::json!(["gpu"])),
+        entry("asr-embed", serde_json::json!({"family": "asr"})),
+        stt("asr", "other", serde_json::json!([])),
+        stt("asr-odd", "asr-small", serde_json::json!([])),
+    ]);
+    let parsed = Catalog::parse(&text, "test").expect("parses");
+    let ids: Vec<&str> = parsed.family("asr").iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["asr-small", "asr-large"]);
+    assert!(parsed.is_family("asr") && !parsed.is_family("asr-small"));
+    assert_eq!(parsed.problems.len(), 3, "{:?}", parsed.problems);
+    assert!(
+        parsed.problems[0].message.contains("of stt models"),
+        "{:?}",
+        parsed.problems
+    );
+    assert!(
+        parsed.problems[1].message.contains("a family's name"),
+        "{:?}",
+        parsed.problems
+    );
+    assert!(
+        parsed.problems[2].message.contains("a model's id"),
+        "{:?}",
+        parsed.problems
+    );
+    let small = parsed.get("asr-small").expect("small");
+    let large = parsed.get("asr-large").expect("large");
+    assert!(small.for_cpu() && small.for_gpu() && !small.gpu_only());
+    assert!(large.gpu_only() && !large.for_cpu());
+    let plain = Catalog::parse(&catalog(vec![entry("plain", serde_json::json!({}))]), "test").expect("parses");
+    let plain = plain.get("plain").expect("plain");
+    assert!(plain.family.is_none() && plain.for_cpu() && plain.for_gpu());
+    assert!(plain.keeps_up_on(Some("vulkan")) && plain.keeps_up_on(Some("cpu")));
+}
+
+/// `keeps_up_on` (plans/archive/ML-Helper.md H3, H7): the device classes a variant keeps up on, as `dtype_on` names
+/// them.
+#[test]
+fn a_variant_names_the_device_classes_it_keeps_up_on() {
+    let text = catalog(vec![
+        entry(
+            "tts-large",
+            serde_json::json!({"family": "tts", "keeps_up_on": ["metal", "cpu", "cuda", "metal"]}),
+        ),
+        entry("tts-odd", serde_json::json!({"family": "tts", "keeps_up_on": ["rocm"]})),
+    ]);
+    let parsed = Catalog::parse(&text, "test").expect("parses");
+    assert_eq!(parsed.problems.len(), 1, "{:?}", parsed.problems);
+    assert!(
+        parsed.problems[0].message.contains("vulkan-integrated"),
+        "{:?}",
+        parsed.problems
+    );
+    let large = parsed.get("tts-large").expect("large");
+    assert_eq!(large.keeps_up_on, ["cpu", "cuda", "metal"]);
+    assert!(large.keeps_up_on(Some("cuda")) && large.keeps_up_on(Some("cpu")) && large.keeps_up_on(None));
+    assert!(!large.keeps_up_on(Some("vulkan")) && !large.keeps_up_on(Some("vulkan-integrated")));
+    // a discrete Vulkan GPU and an integrated one are classes of their own
+    let vulkan = Catalog::parse(
+        &catalog(vec![entry("tts-vk", serde_json::json!({"keeps_up_on": ["vulkan"]}))]),
+        "test",
+    )
+    .expect("parses");
+    let vulkan = vulkan.get("tts-vk").expect("vk");
+    assert!(vulkan.keeps_up_on(Some("vulkan")) && !vulkan.keeps_up_on(Some("vulkan-integrated")));
+}
+
+#[test]
+fn an_entry_offers_settings_and_a_chat_model_its_agent_defaults() {
+    let chat = |extra: serde_json::Value| {
+        let mut base = serde_json::json!({
+            "mode": "chat",
+            "embedding": null,
+            "settings": {"kv_cache": "auto"},
+            "settings_offered": [
+                {"name": "contexts", "type": "integer", "min": 1, "max": 16, "unset": "as many as fit"},
+                {"name": "kv_cache", "type": "choice", "choices": ["auto", "fp8"]}
+            ],
+            "agent": {"tier": "balanced", "max_output": 16000,
+                      "reasoning": {"none": {"reasoning_effort": "off"}, "max": {"reasoning_effort": "xhigh"}}}
+        });
+        for (key, value) in extra.as_object().expect("an object") {
+            base[key] = value.clone();
+        }
+        base
+    };
+    let text = catalog(vec![
+        entry("good", chat(serde_json::json!({}))),
+        entry(
+            "bad-default",
+            chat(serde_json::json!({"settings": {"kv_cache": "f16"}})),
+        ),
+        entry(
+            "bad-level",
+            chat(serde_json::json!({"agent": {"reasoning": {"xhigh": {}}}})),
+        ),
+        entry("not-chat", serde_json::json!({"agent": {"tier": "fast"}})),
+    ]);
+    let catalog = Catalog::parse(&text, "test").expect("parses");
+    let good = catalog.get("good").expect("the good entry");
+    assert_eq!(good.settings_offered.len(), 2);
+    assert_eq!(good.settings_offered[0].kind, SettingKind::Integer);
+    assert_eq!(good.settings_offered[0].unset.as_deref(), Some("as many as fit"));
+    let agent = good.agent.as_ref().expect("its agent defaults");
+    assert_eq!(
+        (agent.tier.as_deref(), agent.max_output),
+        (Some("balanced"), Some(16000))
+    );
+    assert_eq!(agent.reasoning["max"]["reasoning_effort"], "xhigh");
+    let skipped: Vec<(Option<&str>, &str)> = catalog
+        .problems
+        .iter()
+        .map(|p| (p.id.as_deref(), p.message.as_str()))
+        .collect();
+    assert_eq!(skipped.len(), 3, "{skipped:?}");
+    assert!(skipped[0].1.contains("its own settings: kv_cache"), "{skipped:?}");
+    assert!(skipped[1].1.contains("reasoning level 'xhigh'"), "{skipped:?}");
+    assert!(skipped[2].1.contains("a chat model's"), "{skipped:?}");
+}
+
+/// The framework's own catalog parses whole, and Qwen4 offers its settings: its contexts left to its plan.
+#[test]
+fn the_framework_catalog_offers_qwen4_its_settings() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../runtime/components/base/framework/ml/catalog.json");
+    let catalog = Catalog::parse(&std::fs::read_to_string(path).expect("the catalog"), "framework").expect("parses");
+    assert!(catalog.problems.is_empty(), "{:?}", catalog.problems);
+    let qwen4 = catalog.get("qwen4-35b-a3b-ud-q4_k_xl").expect("Qwen4");
+    let contexts = qwen4
+        .settings_offered
+        .iter()
+        .find(|s| s.name == "contexts")
+        .expect("contexts offered");
+    assert!(contexts.unset.is_some() && qwen4.settings.get("contexts").is_none());
+    let kv = qwen4
+        .settings_offered
+        .iter()
+        .find(|s| s.name == "kv_cache")
+        .expect("kv_cache offered");
+    assert_eq!(kv.choices, ["auto", "f32", "f16", "fp8"]);
+    assert_eq!(qwen4.keeps_up_on, ["cuda"]);
+    let agent = qwen4.agent.as_ref().expect("its agent defaults");
+    assert_eq!(agent.reasoning.len(), 5);
 }

@@ -147,15 +147,15 @@ fn endpoint_takes_the_built_in_worker_with_no_token() {
 // ---------- the bridge's loop over each transport ----------
 
 /// A stand-in for the driver thread: the real `Media` on a bare SFU, turning every 2 ms; the frames for the room's legs
-/// go to `rooms`.
-fn fake_driver(commands: Receiver<Command>, rooms: Sender<Json>) {
+/// go to the room's own listener in `listeners`, else to `rooms`.
+fn fake_driver(commands: Receiver<Command>, rooms: Sender<Json>, listeners: RoomListeners) {
     let mut sfu = Sfu::new(SfuConfig::default());
     let mut media = Media::default();
     loop {
         match commands.recv_timeout(Duration::from_millis(2)) {
             Ok(Command::Media(command)) => media.command(&mut sfu, Instant::now(), command),
-            Ok(Command::ToRoom { frame, .. }) => {
-                let _ = rooms.send(frame);
+            Ok(Command::ToRoom { room, frame, .. }) => {
+                let _ = lock(&listeners).get(&room).unwrap_or(&rooms).send(frame);
             }
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
@@ -164,9 +164,13 @@ fn fake_driver(commands: Receiver<Command>, rooms: Sender<Json>) {
     }
 }
 
+/// Where the frames of the rooms with a listener of their own go, by room.
+type RoomListeners = Arc<Mutex<std::collections::HashMap<String, Sender<Json>>>>;
+
 /// A media node for one test: the frames sent to the rooms' legs, and the driver to stop.
 struct FakeMedia {
     rooms: Receiver<Json>,
+    listeners: RoomListeners,
     driver: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -175,11 +179,22 @@ impl FakeMedia {
         let (tx, rx) = sync_channel(1_024);
         *lock(super::super::media()) = Some((super::super::next_generation(), tx));
         let (rooms_tx, rooms) = mpsc::channel();
-        let driver = std::thread::spawn(move || fake_driver(rx, rooms_tx));
+        let listeners = RoomListeners::default();
+        let each = Arc::clone(&listeners);
+        let driver = std::thread::spawn(move || fake_driver(rx, rooms_tx, each));
         FakeMedia {
             rooms,
+            listeners,
             driver: Some(driver),
         }
+    }
+
+    /// The frames of `room` alone, apart from [`FakeMedia::rooms`], for a test with several.
+    #[cfg(feature = "ml")]
+    fn listen(&self, room: &str) -> Receiver<Json> {
+        let (tx, frames) = mpsc::channel();
+        lock(&self.listeners).insert(room.to_string(), tx);
+        frames
     }
 
     /// The room frames until one `matches` (panics after `wait`).
@@ -468,6 +483,9 @@ fn an_agent_leg_on_the_built_in_worker_hears_a_turn_and_answers_a_say() {
 /// `MOQUI_ACCEPT_REQUIRE_MODELS=1`. The worker runs without a meter here (no database). Run alone, once (the engine
 /// is registered once a process):
 /// `cargo test -p moqui-host --lib -- --ignored --nocapture --exact rtc::agent::tests::acceptance_the_voice_agent_on_local_with_the_qwen3_models`.
+/// `MOQUI_ACCEPT_ASR_MODEL` and `MOQUI_ACCEPT_TTS_MODEL` bind others (a model's id or a family's, `qwen3-asr` and
+/// `qwen3-tts`: the 1.7B variants on a GPU, plans/archive/ML-Helper.md H-7); what a family resolved to is printed.
+/// `MOQUI_ACCEPT_LEGS` (1, at most 4) is how many legs run at once, each in a call of its own and all in step.
 #[cfg(feature = "ml")]
 #[test]
 #[ignore = "acceptance: needs runtime/models/qwen3-asr-0.6b and runtime/models/qwen3-tts-0.6b-customvoice"]
@@ -483,14 +501,23 @@ fn acceptance_the_voice_agent_on_local_with_the_qwen3_models() {
 
     use super::super::worker::speech::{Bound, Voices};
 
-    const ASR: &str = "qwen3-asr-0.6b";
-    const TTS: &str = "qwen3-tts-0.6b-customvoice";
+    // the legs at once, each in a call of its own
+    const ROOMS: [&str; 4] = [
+        "CS-AGENT-ACCEPT",
+        "CS-AGENT-ACCEPT-2",
+        "CS-AGENT-ACCEPT-3",
+        "CS-AGENT-ACCEPT-4",
+    ];
+    let legs = std::env::var("MOQUI_ACCEPT_LEGS").map_or(1, |n| n.parse().expect("MOQUI_ACCEPT_LEGS is a count"));
+    let rooms = ROOMS
+        .get(..legs)
+        .filter(|rooms| !rooms.is_empty())
+        .expect("MOQUI_ACCEPT_LEGS is 1 to 4");
+    let (asr_name, tts_name) = speech_bindings();
+    let (asr_id, tts_id) = (asr_name.as_str(), tts_name.as_str());
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let models = std::env::var("moqui_conf__ml__models_location")
-        .ok()
-        .filter(|location| !location.trim().is_empty())
-        .map_or_else(|| repo.join("runtime/models"), PathBuf::from);
-    if let Some(missing) = [ASR, TTS].into_iter().find(|id| !models.join(id).is_dir()) {
+    let models = models_dir(&[asr_id, tts_id]);
+    if let Some(missing) = [asr_id, tts_id].into_iter().find(|id| !has_model(&models, id)) {
         let why = format!("{missing} is not in {}", models.display());
         assert!(
             std::env::var("MOQUI_ACCEPT_REQUIRE_MODELS").as_deref() != Ok("1"),
@@ -530,7 +557,7 @@ fn acceptance_the_voice_agent_on_local_with_the_qwen3_models() {
             fell_back_from: None,
         }
     };
-    let (asr, tts) = (target(ASR), target(TTS));
+    let (asr, tts) = (target(asr_id), target(tts_id));
     for model in [&asr, &tts] {
         let loading = Instant::now();
         engine
@@ -538,7 +565,7 @@ fn acceptance_the_voice_agent_on_local_with_the_qwen3_models() {
             .unwrap_or_else(|error| panic!("{} did not load: {error}", model.model.name));
         println!("{} loaded in {} ms", model.model.name, loading.elapsed().as_millis());
     }
-    let device = helper_devices(&engine);
+    let device = format!("{}; {}", helper_devices(&engine), resolved(&engine, &[asr_id, tts_id]));
     assert!(
         moqui_llm::local::set_engine(Box::new(engine)).is_ok(),
         "another engine is registered in this process: run this test alone"
@@ -563,20 +590,48 @@ fn acceptance_the_voice_agent_on_local_with_the_qwen3_models() {
     println!("primed in {} ms", priming.elapsed().as_millis());
 
     let media = FakeMedia::start();
-    let resolve_voices = Arc::clone(&voices);
+    // 9.7 s of speech at 48 kHz
+    let opus = std::fs::read(repo.join("crates/moqui-ml/testdata/audio/fogg16k.opus")).expect("the speech file");
+    let speech = moqui_audio::decode::decode_f32(&opus, 48_000, 30).expect("decoded");
+    println!(
+        "M6 acceptance: the voice agent on local:, ml@device {:?} ({device}), ml@threads {}, {} at once",
+        settings.device,
+        settings.threads,
+        rooms.len()
+    );
+    // the legs in step, the worst case: every person speaks at once, then every agent
+    std::thread::scope(|scope| {
+        for &room in rooms {
+            let (frames, voices, speech) = (media.listen(room), &voices, &speech);
+            scope.spawn(move || agent_leg_heard_and_answered(room, &frames, voices, speech));
+        }
+    });
+    drop(media);
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// One leg of [`acceptance_the_voice_agent_on_local_with_the_qwen3_models`] in `room`, whose frames come by `rooms`: a
+/// person says `speech`, the agent answers, and the times are printed.
+#[cfg(feature = "ml")]
+fn agent_leg_heard_and_answered(
+    room: &'static str,
+    rooms: &Receiver<Json>,
+    voices: &Arc<dyn super::super::worker::speech::Voices>,
+    speech: &[f32],
+) {
+    use std::fmt::Write;
+
+    let resolve_voices = Arc::clone(voices);
     let bridge = super::super::worker::spawn(
         serde_json::Map::from_iter([("language".to_string(), json!("en"))]),
         Box::new(move |_| Ok(resolve_voices)),
         test_limits(),
     )
     .expect("the worker started");
-    let room = "CS-AGENT-ACCEPT";
     let (commands, events, runner) = run_bridge(room, Box::new(bridge));
     sink_event(&events, "session.ready", Duration::from_secs(10));
 
-    // the person: 9.7 s of speech at 48 kHz, one frame each 20 ms on a fixed schedule
-    let opus = std::fs::read(repo.join("crates/moqui-ml/testdata/audio/fogg16k.opus")).expect("the speech file");
-    let speech = moqui_audio::decode::decode_f32(&opus, 48_000, 30).expect("decoded");
+    // the person: the speech, one frame each 20 ms on a fixed schedule
     let mut person = super::super::media::add_pcm_source(room, "PH").expect("a person's leg");
     let mut next = Instant::now();
     for chunk in speech.chunks(FRAME) {
@@ -597,7 +652,7 @@ fn acceptance_the_voice_agent_on_local_with_the_qwen3_models() {
                 turns.push(event);
             }
         }
-        if let Ok(frame) = media.rooms.recv_timeout(Duration::from_millis(10)) {
+        if let Ok(frame) = rooms.recv_timeout(Duration::from_millis(10)) {
             match frame["event"]["type"].as_str() {
                 Some("vad.start") => starts += 1,
                 Some("vad.end") => ends += 1,
@@ -628,7 +683,7 @@ fn acceptance_the_voice_agent_on_local_with_the_qwen3_models() {
                 _ => {}
             }
         }
-        let Ok(frame) = media.rooms.recv_timeout(Duration::from_millis(10)) else {
+        let Ok(frame) = rooms.recv_timeout(Duration::from_millis(10)) else {
             continue;
         };
         let (Some(played), Some(queued)) = (frame["clock"]["playedMs"].as_u64(), frame["clock"]["queuedMs"].as_u64())
@@ -650,7 +705,6 @@ fn acceptance_the_voice_agent_on_local_with_the_qwen3_models() {
     drop(person);
     commands.send(AgentCommand::Stop).expect("sent");
     assert_eq!(runner.join().expect("the bridge ended"), "stopped");
-    let _ = std::fs::remove_dir_all(&scratch);
 
     let texts: Vec<&str> = turns.iter().filter_map(|turn| turn["text"].as_str()).collect();
     let text = texts.join(" ");
@@ -659,24 +713,29 @@ fn acceptance_the_voice_agent_on_local_with_the_qwen3_models() {
     let audio_ms = done["audio_ms"].as_u64().unwrap_or(0);
     let made_ms = done_at.duration_since(said).as_millis();
     let first_ms = first_at.duration_since(said).as_millis();
+    // printed whole, so that the legs' lines do not mix
+    let mut out = String::new();
     let mark = |met: bool| if met { "met" } else { "missed" };
-    println!(
-        "M6 acceptance: the voice agent on local:, ml@engine {}, ml@device {:?} ({device}), ml@threads {}",
-        settings.engine, settings.device, settings.threads
+    let _ = writeln!(
+        out,
+        "  {room} heard ({spoken_ms} ms of speech, {} turns): {text:?}",
+        turns.len()
     );
-    println!("  heard ({spoken_ms} ms of speech, {} turns): {text:?}", turns.len());
-    println!(
+    let _ = writeln!(
+        out,
         "  the last turn.final {turn_after} ms after the speech ended (target <= 1000 ms: {}), the gate closing the \
          turn after 600 ms of silence; the text {} ms after it closed",
         mark(turn_after <= 1000),
         turn["took_ms"]
     );
-    println!(
+    let _ = writeln!(
+        out,
         "  first audio {first_ms} ms after say (worker {} ms; target <= 500 ms: {})",
         first["latency_ms"],
         mark(first_ms <= 500)
     );
-    println!(
+    let _ = writeln!(
+        out,
         "  speech: {audio_ms} ms of audio made in {made_ms} ms (RTF {:.2}; keeps up below 1: {})",
         made_ms as f64 / audio_ms.max(1) as f64,
         mark(made_ms as u64 <= audio_ms)
@@ -684,14 +743,16 @@ fn acceptance_the_voice_agent_on_local_with_the_qwen3_models() {
     if let (Some((start, from)), Some((end, to))) = (play_start, play_end) {
         let wall = end.duration_since(start).as_millis() as u64;
         let played = to - from;
-        println!(
+        let _ = writeln!(
+            out,
             "  played: {played} ms of audio over {wall} ms in the call, {stalls} stalls, {} ms waiting (keeping up: {})",
             wall.saturating_sub(played),
             mark(stalls == 0)
         );
     } else {
-        println!("  played: the play did not end within the test's wait");
+        let _ = writeln!(out, "  played: the play did not end within the test's wait");
     }
+    print!("{out}");
     assert!(!text.trim().is_empty(), "turn.final has the turn's words: {turns:?}");
     assert_eq!(done["type"], "say.done", "the say was spoken: {done}");
     assert_eq!(done["interrupted"], false);
@@ -886,8 +947,56 @@ fn models_dir(ids: &[&str]) -> std::path::PathBuf {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     repo.ancestors()
         .map(|dir| dir.join("runtime/models"))
-        .find(|models| ids.iter().all(|id| models.join(id).is_dir()))
+        .find(|models| ids.iter().all(|id| has_model(models, id)))
         .unwrap_or_else(|| repo.join("runtime/models"))
+}
+
+/// The speech bindings of the acceptance tests: `MOQUI_ACCEPT_ASR_MODEL` and `MOQUI_ACCEPT_TTS_MODEL` (a model's id, or
+/// a family's: `qwen3-asr`, `qwen3-tts`), else the 0.6B models.
+#[cfg(feature = "ml")]
+fn speech_bindings() -> (String, String) {
+    let named = |name: &str, default: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| default.to_string())
+    };
+    (
+        named("MOQUI_ACCEPT_ASR_MODEL", "qwen3-asr-0.6b"),
+        named("MOQUI_ACCEPT_TTS_MODEL", "qwen3-tts-0.6b-customvoice"),
+    )
+}
+
+/// Whether `models` has the model `name`, or for a family's name (`qwen3-asr`) a variant of it (`qwen3-asr-1.7b`).
+#[cfg(feature = "ml")]
+fn has_model(models: &std::path::Path, name: &str) -> bool {
+    models.join(name).is_dir()
+        || std::fs::read_dir(models).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with(&format!("{name}-")))
+        })
+}
+
+/// What each family among `names` resolved to when its session opened, for the printed numbers.
+#[cfg(feature = "ml")]
+fn resolved(engine: &moqui_llm::local::engine::BuiltIn, names: &[&str]) -> String {
+    let each: Vec<String> = names
+        .iter()
+        .map(|name| match engine.resolution(name) {
+            Some(resolved) => format!(
+                "{name} -> {} on {}{}",
+                resolved.model,
+                resolved.device.name(),
+                resolved
+                    .fallback
+                    .map(|why| format!(" (fell back: {why})"))
+                    .unwrap_or_default()
+            ),
+            None => format!("{name} (a model)"),
+        })
+        .collect();
+    each.join(", ")
 }
 
 /// Acceptance (plans/archive/Machine-Learning.md §3 M7 "Done when", §4 "Assist in a call"): a director's spoken request
@@ -921,11 +1030,11 @@ fn acceptance_assist_in_a_call() {
     use super::super::captions::{self, Outside, Speaker, Transcriber};
     use super::super::worker::speech::{Bound, Voices};
 
-    const ASR: &str = "qwen3-asr-0.6b";
-    const TTS: &str = "qwen3-tts-0.6b-customvoice";
+    let (asr_name, tts_name) = speech_bindings();
+    let (asr_id, tts_id) = (asr_name.as_str(), tts_name.as_str());
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let models = models_dir(&[ASR, TTS]);
-    if let Some(missing) = [ASR, TTS].into_iter().find(|id| !models.join(id).is_dir()) {
+    let models = models_dir(&[asr_id, tts_id]);
+    if let Some(missing) = [asr_id, tts_id].into_iter().find(|id| !has_model(&models, id)) {
         let why = format!("{missing} is not in {}", models.display());
         assert!(
             std::env::var("MOQUI_ACCEPT_REQUIRE_MODELS").as_deref() != Ok("1"),
@@ -965,7 +1074,7 @@ fn acceptance_assist_in_a_call() {
             fell_back_from: None,
         }
     };
-    let (asr, mut tts) = (target(ASR), target(TTS));
+    let (asr, mut tts) = (target(asr_id), target(tts_id));
     // text to speech samples: a seed makes the person's phrases the same each run
     tts.model.api_config = Some(json!({"seed": 7}));
     for model in [&asr, &tts] {
@@ -975,7 +1084,7 @@ fn acceptance_assist_in_a_call() {
             .unwrap_or_else(|error| panic!("{} did not load: {error}", model.model.name));
         println!("{} loaded in {} ms", model.model.name, loading.elapsed().as_millis());
     }
-    let device = helper_devices(&engine);
+    let device = format!("{}; {}", helper_devices(&engine), resolved(&engine, &[asr_id, tts_id]));
     assert!(
         moqui_llm::local::set_engine(Box::new(engine)).is_ok(),
         "another engine is registered in this process: run this test alone"
@@ -1193,8 +1302,8 @@ fn acceptance_assist_in_a_call() {
         .map(|(_, frame)| frame["text"].as_str().unwrap_or_default().to_string())
         .collect();
     println!(
-        "M7 acceptance: Assist in a call, ml@engine {}, ml@device {:?} ({device}), ml@threads {}",
-        settings.engine, settings.device, settings.threads
+        "M7 acceptance: Assist in a call, ml@device {:?} ({device}), ml@threads {}",
+        settings.device, settings.threads
     );
     println!("  said {asked:?} and {aside:?}; the person's captions: {person_lines:?}");
     for (at, leg, text) in &heard_now {

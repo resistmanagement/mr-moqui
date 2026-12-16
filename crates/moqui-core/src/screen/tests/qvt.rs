@@ -592,7 +592,11 @@ fn an_alias_transition_link_points_at_the_screen() {
         "{out}"
     );
     // type=none is not a screen URL, so the anchor is <a>. The alias above stays m-link. In a list cell a screen link is text.
-    assert!(out.contains("<a href=\"/List/gone\" class=\"m-link-text\">"), "{out}");
+    // It is the browser's to follow, so the shell does not take the click (onScreenAnchorClick in WebrootVue.qvt.js).
+    assert!(
+        out.contains("<a href=\"/List/gone\" class=\"m-link-text\" data-browser-navigation>"),
+        "{out}"
+    );
     assert!(!out.contains("<m-link href=\"/List/gone\">"), "{out}");
     // An http(s) value with url-type screen is that string, not a screen walk.
     assert!(
@@ -1211,6 +1215,8 @@ fn client_components_are_precompiled() {
             &read("js/WebrootChatJoin.js"),
             &read("js/WebrootFloats.js"),
             &read("js/WebrootAssist.js"),
+            &read("js/WebrootAssistModes.js"),
+            &read("js/WebrootAssistAuto.js"),
             &read("js/WebrootPush.js"),
             &read("js/WebrootExt.js"),
             &read("js/WebrootEmoji.js"),
@@ -1347,9 +1353,9 @@ fn a_section_in_a_list_cell_keeps_the_list_and_link_styles_are_expanded() {
         r#"<m-container-dialog id="RefuseDialog_0" color="negative" button-text="Refuse" title="Refuse"><template v-slot:button><q-btn dense flat no-caps class="m-link" label="Refuse"></q-btn></template>"#,
         r#"id="RefuseForm_reason_0""#,
         // the link after the section, in this row and the next: a text link of the list with the row's id
-        r#"<a href="/open" id="Cells_open_0_open" class="m-link-text">Open A1</a>"#,
-        r#"<a href="/open" id="Cells_open_1_open" class="m-link-text">Open A2</a>"#,
-        r#"<a href="/open" id="Cells_chip_1_open">"#,
+        r#"<a href="/open" id="Cells_open_0_open" class="m-link-text" data-browser-navigation>Open A1</a>"#,
+        r#"<a href="/open" id="Cells_open_1_open" class="m-link-text" data-browser-navigation>Open A2</a>"#,
+        r#"<a href="/open" id="Cells_chip_1_open" data-browser-navigation>"#,
         // btn-type from an expression: primary in the first row, danger (negative) in the second
         r#"<q-btn dense unelevated no-caps color="primary" class="m-link">Chip</q-btn>"#,
         r#"<q-btn dense unelevated no-caps class="m-btn-tonal text-negative m-link">Chip</q-btn>"#,
@@ -1925,7 +1931,7 @@ fn form_list_views_and_the_markdown_view() {
     assert!(out.contains("'stage':'todo','stage_display':'To do'"), "{out}");
     assert!(out.contains("'points':3,'points_display':'3.0'"), "{out}");
     assert!(
-        out.contains("class=\"m-link-text\">Write &#123;&#123;spec}}</a>"),
+        out.contains("class=\"m-link-text\" data-browser-navigation>Write &#123;&#123;spec}}</a>"),
         "{out}"
     );
     // a list without a transition: no moves, its key the title field; a card per row, outside any row form
@@ -2070,6 +2076,8 @@ fn a_status_board_has_the_columns_and_flow_of_the_status_type() {
         "'colors':{'EsNotStarted':'grey-7','EsRunning':'primary','EsComplete':'positive','EsOtherError':'negative'}",
         "'columnOrder':['EsComplete','EsRunning']",
         "'statusId':'EsRunning','statusId_display':'Running'",
+        // a status word, which a list cell keeps on its line
+        r#"class="m-status""#,
         // status-flow-id: that flow's transitions are the drag hints, not Default's
         "'statusFlowId':'FastSync'",
         "'flow':{'EsNotStarted':['EsComplete']}",
@@ -2332,7 +2340,7 @@ fn a_shortcut_marks_its_element_and_shows_its_key() {
     assert!(!html.contains(r#"accesskey="x""#), "{html}");
 }
 
-/// F3 and F7 (plans/MR-Upgrade-Framework.md): a list's rows take a roving tabindex (the first 0, the others -1), the cell
+/// F3 and F7 (plans/archive/MR-Upgrade-Framework.md): a list's rows take a roving tabindex (the first 0, the others -1), the cell
 /// of its `row-open-field` is `data-row-open` (Enter on a row follows its link), and a dialog with `keep-open` passes it and
 /// its `keep-values` to its component; one without keep-open passes neither.
 #[test]
@@ -2378,7 +2386,7 @@ fn a_list_row_takes_the_row_keys_and_a_keep_open_dialog_says_so() {
     assert_compiles(&["entry".to_string()], std::slice::from_ref(&out));
 }
 
-/// A form-list's `focus-field` (plans/MR-Upgrade-Framework.md, Round 2): the first row that takes input in the field has it,
+/// A form-list's `focus-field` (plans/archive/MR-Upgrade-Framework.md, Round 2): the first row that takes input in the field has it,
 /// the first data row's form (Counts) or, when only the add row takes input in it, that row's form (Lines); an add row whose
 /// form does not have it comes back to it, or to its first field, after its own save (`refocus-field`).
 #[test]
@@ -2414,7 +2422,7 @@ fn a_list_focus_field_goes_to_the_first_row_that_takes_it_and_an_add_row_comes_b
     assert_compiles(&["entry-list".to_string()], std::slice::from_ref(&out));
 }
 
-/// F1 (plans/MR-Upgrade-Framework.md): a form-single field that only shows a value (a display, an anchor link) has the box
+/// F1 (plans/archive/MR-Upgrade-Framework.md): a form-single field that only shows a value (a display, an anchor link) has the box
 /// `m-field-ro`, and its widgets `compact-text`, which compact density draws as label and value text in columns; an id
 /// field's display is `m-id` (the mono font). A display beside a button, one in a field-row-big and a field with an input
 /// keep their boxes, and a box-less widget after a shows-only box is not drawn as text. html draws every display as its

@@ -234,7 +234,7 @@ fn section<'a>(doc: &'a Json, name: &str) -> &'a serde_json::Map<String, Json> {
 fn an_empty_section_a_failed_section_and_a_section_iterate_are_one_document() {
     let output = render(
         "sections",
-        r#"<screen require-authentication="false" default-menu-title="Enums"><actions><script>
+        r#"<screen require-authentication="false" default-menu-title="Enums##Sections"><actions><script>
             ec.message.addMessage("saved ok")
             ec.message.addMessage("watch this", "danger")
         </script></actions><widgets>
@@ -264,6 +264,7 @@ fn an_empty_section_a_failed_section_and_a_section_iterate_are_one_document() {
     assert_eq!(doc["v"], json!(1));
     assert_eq!(doc["screen"]["path"], json!("/"));
     assert_eq!(doc["screen"]["pathList"], json!([]));
+    // localized, so a `##` key shows its words
     assert_eq!(doc["screen"]["title"], json!("Enums"));
     assert_eq!(doc["screen"]["standalone"], json!(0));
     assert_eq!(doc["focus"], json!(""));
@@ -2456,6 +2457,44 @@ fn a_transition_asked_for_in_tui_answers_its_redirect_as_json() {
         "{body}"
     );
     assert!(body.contains("Ran it"), "{body}");
+    // url="." is the screen again, which the browser tells from another screen or record by this, not by the address
+    assert_eq!(doc["screenAgain"], json!(true), "{body}");
+}
+
+/// Only a `url="."` answer says `screenAgain`: one to another screen path (a copy landing on its new record) does not.
+#[test]
+fn only_a_dot_url_answer_is_the_screen_again() {
+    let dir = std::env::temp_dir().join(format!("moqui-tui-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Root")).unwrap();
+    std::fs::write(
+        dir.join("Root.xml"),
+        r#"<screen require-authentication="false"><subscreens default-item="Detail"/>
+            <widgets><subscreens-active/></widgets></screen>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Root/Detail.xml"),
+        r#"<screen require-authentication="false">
+            <transition name="copyIt"><default-response url="../Detail"><parameter name="orderId" value="B"/></default-response></transition>
+            <widgets><label text="Detail"/></widgets></screen>"#,
+    )
+    .unwrap();
+    let context = ExecutionContextFactory::test_context();
+    let output = make_render(context.factory())
+        .root_screen(dir.join("Root.xml").to_string_lossy().into_owned())
+        .screen_path("Detail/copyIt")
+        .render_mode("tui")
+        .render()
+        .unwrap_or_else(|err| panic!("{err}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let body = output.body_text();
+    let doc: Json = serde_json::from_str(&body).unwrap_or_else(|err| panic!("{err}: {body}"));
+    assert!(
+        doc["screenUrl"].as_str().is_some_and(|url| url.contains("orderId=B")),
+        "{body}"
+    );
+    assert!(doc.get("screenAgain").is_none(), "{body}");
 }
 
 #[test]
@@ -3037,7 +3076,7 @@ fn submit_columns_are_untitled_align_is_read_and_an_empty_title_is_none() {
     client_model(&output.body_text());
 }
 
-/// F7 (plans/MR-Upgrade-Framework.md): `keep-open` and `keep-values` reach the terminal on a container dialog and a dynamic
+/// F7 (plans/archive/MR-Upgrade-Framework.md): `keep-open` and `keep-values` reach the terminal on a container dialog and a dynamic
 /// dialog, and the index knows the dialogs that stay open with the fields they keep.
 #[test]
 fn a_keep_open_dialog_reaches_the_terminal_with_the_fields_it_keeps() {
@@ -3065,7 +3104,7 @@ fn a_keep_open_dialog_reaches_the_terminal_with_the_fields_it_keeps() {
     );
 }
 
-/// A form-list's add row and its `focus-field` (plans/MR-Upgrade-Framework.md, Round 2): a last row with a transition of its
+/// A form-list's add row and its `focus-field` (plans/archive/MR-Upgrade-Framework.md, Round 2): a last row with a transition of its
 /// own is a form after the list, its fields on one row under their column titles, its hidden values posted; the screen's
 /// focus is the add row's field when only it takes input in the focus-field (Lines), and the form comes back to that field,
 /// or to the field the list names, after its own save (`focusField`).
@@ -3125,7 +3164,7 @@ fn a_list_add_row_is_a_form_after_the_list_and_takes_the_focus_field() {
     assert_eq!(form.focus_field, "Counts.quantity.last", "{body}");
 }
 
-/// Round 2 (plans/MR-Upgrade-Framework.md): a `context` element reaches the terminal as its record (entity, id, the title
+/// Round 2 (plans/archive/MR-Upgrade-Framework.md): a `context` element reaches the terminal as its record (entity, id, the title
 /// expanded) for quick create; one whose id comes to nothing sends nothing, and neither draws.
 #[test]
 fn a_screen_context_reaches_the_terminal_as_its_record() {
@@ -3200,7 +3239,7 @@ fn a_shortcut_reaches_the_terminal_with_its_scope() {
     );
 }
 
-/// The terminal pass (plans/MR-Upgrade-Framework.md, Fixes from the record passes): a `display text=" "` between a list
+/// The terminal pass (plans/archive/MR-Upgrade-Framework.md, Fixes from the record passes): a `display text=" "` between a list
 /// cell's links adds no line of its own (the cell is its two links on one line); a `field-row-big`'s title is drawn as
 /// its row's label, for fields with no titles of their own, and only when a field of the row shows.
 #[test]
@@ -3239,7 +3278,7 @@ fn a_blank_cell_text_adds_no_line_and_a_big_rows_title_is_its_label() {
     client_model(&body);
 }
 
-/// Round 2 terminal fixes (plans/MR-Upgrade-Framework.md): a list field whose conditional-field has no title is titled as
+/// Round 2 terminal fixes (plans/archive/MR-Upgrade-Framework.md): a list field whose conditional-field has no title is titled as
 /// its column is, by its default-field ("Type"), not by its name ("Item Type Enum ID"), so the row editor labels it so;
 /// and a drop-down's `required-manual-select` reaches the client, which then leaves a choice of several to the user.
 #[test]

@@ -320,6 +320,31 @@ along with this software (see the LICENSE.md file). If not, see
                 and closes as it changes, so it switches while the server runs (plans/archive/Runtime-Config.md 3.8); off, a
                 call is UNIMPLEMENTED. Default false.</xs:documentation></xs:annotation>
             </xs:attribute>
+            <xs:attribute name="shed-mode"><xs:annotation><xs:documentation>Targeted per-ingest-key load shedding
+                (plans/proposals/Load-Shedding.md): off, shadow (decides and counts without refusing) or enforce
+                (503 / UNAVAILABLE with Retry-After). Read on each 1s sample tick. Default off.</xs:documentation></xs:annotation>
+                <xs:simpleType><xs:restriction base="xs:token">
+                    <xs:enumeration value="off"/><xs:enumeration value="shadow"/><xs:enumeration value="enforce"/>
+                </xs:restriction></xs:simpleType>
+            </xs:attribute>
+            <xs:attribute name="shed-cpu-trip" type="xs:decimal"><xs:annotation><xs:documentation>Smoothed CPU
+                utilization (0 to 1) at which receiver load shedding trips. Default 0.85.</xs:documentation></xs:annotation>
+            </xs:attribute>
+            <xs:attribute name="shed-cpu-release" type="xs:decimal"><xs:annotation><xs:documentation>Smoothed CPU
+                utilization (0 to 1) below which receiver load shedding releases. Default 0.65.</xs:documentation></xs:annotation>
+            </xs:attribute>
+            <xs:attribute name="shed-queue-trip" type="xs:decimal"><xs:annotation><xs:documentation>Telemetry queue or
+                concurrency-permit occupancy ratio (0 to 1) at which receiver load shedding trips. Default 0.80.</xs:documentation></xs:annotation>
+            </xs:attribute>
+            <xs:attribute name="shed-queue-release" type="xs:decimal"><xs:annotation><xs:documentation>Telemetry queue
+                or concurrency-permit occupancy ratio (0 to 1) below which receiver load shedding releases. Default 0.50.</xs:documentation></xs:annotation>
+            </xs:attribute>
+            <xs:attribute name="shed-step-seconds" type="xs:positiveInteger"><xs:annotation><xs:documentation>Seconds
+                between exponential shed-set widening steps while overload continues. Default 7.</xs:documentation></xs:annotation>
+            </xs:attribute>
+            <xs:attribute name="shed-retry-after" type="xs:positiveInteger"><xs:annotation><xs:documentation>Retry-After
+                seconds sent on receiver overload refusals (503 / 429 and gRPC metadata). Default 5.</xs:documentation></xs:annotation>
+            </xs:attribute>
         </xs:complexType></xs:element>
         <xs:element name="browser" minOccurs="0"><xs:complexType>
             <xs:annotation><xs:documentation>Real-user monitoring from signed-in qvt pages: a page load span with its web
@@ -942,6 +967,35 @@ along with this software (see the LICENSE.md file). If not, see
                         longer is answered 503 instead of run. 0 is no limit.</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="retry-after" type="xs:string"><xs:annotation><xs:documentation>
                         The Retry-After seconds of a 503 for a full queue or a busy server (5).</xs:documentation></xs:annotation></xs:attribute>
+                </xs:complexType></xs:element>
+                <xs:element minOccurs="0" name="load-shedding"><xs:complexType>
+                    <xs:annotation><xs:documentation>Targeted adaptive load shedding at the HTTP edge
+                        (plans/proposals/Load-Shedding.md): protects CPU and the request pool by shedding clients whose
+                        traffic or payload bytes grew the most rather than failing steady clients. Applied live on
+                        web-protection conf reload.</xs:documentation></xs:annotation>
+                    <xs:attribute name="mode" default="off"><xs:annotation><xs:documentation>
+                        off, shadow (decides, counts and tags spans without refusing) or enforce (503 with Retry-After
+                        and X-Moqui-Overload: load-shed). Default off.</xs:documentation></xs:annotation>
+                        <xs:simpleType><xs:restriction base="xs:token">
+                            <xs:enumeration value="off"/><xs:enumeration value="shadow"/><xs:enumeration value="enforce"/>
+                        </xs:restriction></xs:simpleType>
+                    </xs:attribute>
+                    <xs:attribute name="cpu-trip" type="xs:string" default="0.85"><xs:annotation><xs:documentation>
+                        Smoothed CPU utilization (0 to 1) at which load shedding trips (0.85).</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="cpu-release" type="xs:string" default="0.65"><xs:annotation><xs:documentation>
+                        Smoothed CPU utilization (0 to 1) below which load shedding releases (0.65).</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="cpu-alpha" type="xs:string" default="0.35"><xs:annotation><xs:documentation>
+                        EWMA smoothing factor for 1s CPU and queue-wait samples (0.35).</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="queue-wait-trip-ms" type="xs:string" default="2000"><xs:annotation><xs:documentation>
+                        Smoothed request-pool queue wait in milliseconds at which load shedding trips (2000); 0 disables.</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="queue-wait-release-ms" type="xs:string" default="500"><xs:annotation><xs:documentation>
+                        Smoothed request-pool queue wait in milliseconds below which load shedding releases (500).</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="step-seconds" type="xs:string" default="7"><xs:annotation><xs:documentation>
+                        Seconds between exponential shed-set widening steps while overload continues (7).</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="retry-after" type="xs:string" default="5"><xs:annotation><xs:documentation>
+                        Retry-After seconds sent on load-shed 503 responses (5).</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="max-tracked" type="xs:string" default="100000"><xs:annotation><xs:documentation>
+                        Maximum distinct clients tracked for growth ranking (100000); unseen clients fail open past this.</xs:documentation></xs:annotation></xs:attribute>
                 </xs:complexType></xs:element>
                 <xs:element minOccurs="0" maxOccurs="unbounded" name="rate-limit"><xs:complexType>
                     <xs:annotation><xs:documentation>Per client: requests per seconds sustained and burst at once, over
@@ -1647,7 +1701,7 @@ along with this software (see the LICENSE.md file). If not, see
         <xs:annotation><xs:documentation>The model endpoints, models and feature bindings of the agents and the LLM
             services (crates/moqui-core/src/llm, plans/archive/LLM-A2A-Assist.md section 6). LlmEndpoint, LlmModel and
             LlmFeatureBinding rows override the entries here with the same id. A component or runtime conf merges by
-            endpoint id, model id, bind feature, data-entity package and entity, user-facts service, and ai-task name; limits, content-log, retention, screen-sessions, a2a, mcp and gateway merge
+            endpoint id, model id, bind feature, data-entity package and entity, user-facts service, and ai-task name; limits, auto-approve, content-log, retention, screen-sessions, a2a, mcp and gateway merge
             their attributes.</xs:documentation></xs:annotation>
         <xs:sequence>
             <xs:element name="endpoint" minOccurs="0" maxOccurs="unbounded"><xs:complexType>
@@ -1749,6 +1803,13 @@ along with this software (see the LICENSE.md file). If not, see
                 <xs:attribute name="side-calls" type="boolean-expandable" default="true"><xs:annotation><xs:documentation>
                     false: no calls besides a step's own (no intent hint, the deterministic compaction summary, no schema
                     repair call)</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="prompt-cache-key" type="boolean-expandable"><xs:annotation><xs:documentation>
+                    true: a call sends its conversation's id as prompt_cache_key, which a server keys its prompt cache
+                    by (a moqui-ml-helper serve, OpenAI); false: never. Unset is the protocol's own: responses sends
+                    it, chat-completions does not.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="image-max-side" type="xs:string" default="1568"><xs:annotation><xs:documentation>The
+                    long side of an image sent to the model, in pixels: a larger image is scaled down to it. 256 to
+                    2576, what Claude 4.7 and later take.</xs:documentation></xs:annotation></xs:attribute>
                 <xs:attribute name="chars-per-token" type="xs:string"/>
                 <xs:attribute name="disabled" type="boolean-expandable" default="false"/>
             </xs:complexType></xs:element>
@@ -1761,21 +1822,53 @@ along with this software (see the LICENSE.md file). If not, see
                     default-model.</xs:documentation></xs:annotation></xs:attribute>
                 <xs:attribute name="fallback" type="xs:string"/>
                 <xs:attribute name="reasoning" type="xs:string" default="low"/>
+                <xs:attribute name="local-only" type="xs:string" default="false"><xs:annotation><xs:documentation>true:
+                    only an endpoint marked local takes the feature's calls, its fallbacks and a tier the user picks
+                    included; with none usable the call fails.</xs:documentation></xs:annotation></xs:attribute>
             </xs:complexType></xs:element>
             <xs:element name="limits" minOccurs="0"><xs:complexType>
                 <xs:attribute name="max-concurrent-runs" type="xs:string" default="8"/>
                 <xs:attribute name="run-queue" type="xs:string" default="64"/>
-                <xs:attribute name="max-steps" type="xs:string" default="40"/>
-                <xs:attribute name="max-run-seconds" type="xs:string" default="900"/>
-                <xs:attribute name="user-daily-tokens" type="xs:string" default="2000000"/>
+                <xs:attribute name="max-steps" type="xs:string" default="100">
+                    <xs:annotation><xs:documentation>A run's steps (model calls) when its agent sets none; a standard model's
+                        tool calls in a run follow it. An interactive run that reaches it asks the user whether to
+                        continue.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="user-max-steps" type="xs:string" default="400">
+                    <xs:annotation><xs:documentation>The most steps a user's Turns allowed setting (Assist settings) may
+                        give a drawer or terminal run, above or below its agent's; 0 is no ceiling.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="max-run-seconds" type="xs:string" default="1800"/>
+                <xs:attribute name="user-daily-tokens" type="xs:string" default="10000000"/>
                 <xs:attribute name="user-daily-cost" type="xs:string" default="20"/>
                 <xs:attribute name="approval-ttl-minutes" type="xs:string" default="30"/>
+                <xs:attribute name="plan-ttl-minutes" type="xs:string" default="240">
+                    <xs:annotation><xs:documentation>The minutes a plan of an agent in Plan mode waits for its user's
+                        approval. The plan is kept when the wait runs out.</xs:documentation></xs:annotation></xs:attribute>
                 <xs:attribute name="lease-seconds" type="xs:string" default="60"/>
                 <xs:attribute name="heartbeat-seconds" type="xs:string" default="15"/>
                 <xs:attribute name="event-text-flush-ms" type="xs:string" default="300"/>
                 <xs:attribute name="user-open-runs" type="xs:string" default="4">
                     <xs:annotation><xs:documentation>The most agent runs of one user waiting or working at once, so one user
                         does not fill the node's agent workers; a start past it is refused (429). 0 is no limit.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="long-wait-seconds" type="xs:string" default="1800">
+                    <xs:annotation><xs:documentation>The longest a drawer or terminal run waits for a command that is still
+                        going when the agent's own wait is over: the run is paused and holds no worker until the command
+                        ends. 0 is not at all.</xs:documentation></xs:annotation></xs:attribute>
+            </xs:complexType></xs:element>
+            <xs:element name="auto-approve" minOccurs="0"><xs:complexType>
+                <xs:annotation><xs:documentation>Auto-approve: the mode in which a classifier approves, asks or denies each
+                    write of an agent whose modes have auto (docs/ai/Assist.md). A convenience, not a security
+                    boundary. The classifier's model is the one bound to the feature auto-approve, else the agent's
+                    own.</xs:documentation></xs:annotation>
+                <xs:attribute name="enabled" type="boolean-expandable" default="false"/>
+                <xs:attribute name="max-denials-in-row" type="xs:string" default="3">
+                    <xs:annotation><xs:documentation>Denials in a row that put a conversation back in Manual; 0 never.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="max-denials" type="xs:string" default="10">
+                    <xs:annotation><xs:documentation>Denials in a conversation that put it back in Manual; 0 never.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="timeout-seconds" type="xs:string" default="20">
+                    <xs:annotation><xs:documentation>How long the classifier has; past it the user is asked.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="environment" type="xs:string">
+                    <xs:annotation><xs:documentation>What the classifier is told of this server, in the administrator's words:
+                        what it is for, which accounts and remotes are yours.</xs:documentation></xs:annotation></xs:attribute>
             </xs:complexType></xs:element>
             <xs:element name="content-log" minOccurs="0"><xs:complexType>
                 <xs:annotation><xs:documentation>Keep the request and response of each call in LlmCall. Off by default;
@@ -1904,6 +1997,33 @@ along with this software (see the LICENSE.md file). If not, see
                 <xs:attribute name="request-state-key" type="xs:string"/>
                 <xs:attribute name="approval-wait" type="xs:string" default="20"/>
                 <xs:attribute name="max-direct-tools" type="xs:string" default="40"/>
+                <xs:attribute name="oauth-enabled" type="boolean-expandable" default="false"><xs:annotation><xs:documentation>
+                    Serve OAuth 2.1 for the MCP server (docs/ai/MCP.md "OAuth"): the protected resource and authorization
+                    server metadata, client registration, the consent page /oauth/mcp/authorize and the token endpoint;
+                    off (or with the server off) they answer 404. Read on each request. Set public-url in production (the
+                    issuer and resource are the request's Host without it); OAuth stays off when public-url has a path.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="oauth-access-minutes" type="xs:string" default="60"><xs:annotation><xs:documentation>
+                    How long an access token (a UserLoginKey of scope mcp) lasts.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="turn-minutes" type="xs:string" default="30"><xs:annotation><xs:documentation>
+                    How long a remote chat member's turn lasts from the message that woke it: it replies (chat_reply) and
+                    asks for approvals in its room until then (docs/ai/Assist.md "Remote members"). Read on each
+                    call.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="turn-replies" type="xs:string" default="3"><xs:annotation><xs:documentation>
+                    The replies a remote chat member may post in one turn; the last closes it.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="oauth-refresh-days" type="xs:string" default="30"><xs:annotation><xs:documentation>
+                    How long a grant's refresh tokens last from the code's exchange: the grant's hard end, not moved by a
+                    refresh.</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="oauth-code-seconds" type="xs:string" default="60"><xs:annotation><xs:documentation>
+                    How long an authorization code may wait for its exchange (at most 600).</xs:documentation></xs:annotation></xs:attribute>
+                <xs:attribute name="oauth-registration" default="open"><xs:annotation><xs:documentation>
+                    Which clients are taken: open, dynamic registration (RFC 7591) and Client ID Metadata Documents;
+                    cimd-only, metadata documents alone; off, neither (the clients registered before stay).</xs:documentation></xs:annotation>
+                    <xs:simpleType><xs:restriction base="xs:token"><xs:enumeration value="open"/><xs:enumeration value="cimd-only"/>
+                        <xs:enumeration value="off"/></xs:restriction></xs:simpleType></xs:attribute>
+                <xs:attribute name="oauth-redirect-hosts" type="xs:string" default="claude.ai"><xs:annotation><xs:documentation>
+                    The hosts, comma separated, a client's https redirect URI may name; empty for none. A redirect URI to
+                    loopback (127.0.0.1, [::1], localhost; Claude Code and other clients on the user's computer) is always
+                    taken.</xs:documentation></xs:annotation></xs:attribute>
             </xs:complexType></xs:element>
             <xs:element name="gateway" minOccurs="0"><xs:complexType>
                 <xs:annotation><xs:documentation>The OpenAI-compatible gateway at /llm/v1 (docs/ai/Gateway.md), off by
@@ -2023,7 +2143,7 @@ along with this software (see the LICENSE.md file). If not, see
         <xs:annotation><xs:documentation>The built-in engine, the models of the llm-facade's local endpoint
             (plans/archive/Machine-Learning.md §2.1.4, §2.3; docs/ai/Built-In-Models.md): catalog models of the
             components' ml/catalog.json run in a helper process the server supervises (moqui-ml-helper,
-            plans/ML-Helper.md §2.1). Read once at boot.</xs:documentation></xs:annotation>
+            plans/archive/ML-Helper.md §2.1). Read once at boot.</xs:documentation></xs:annotation>
         <xs:complexType>
             <xs:attribute name="enabled" type="xs:string" default="true"><xs:annotation><xs:documentation>false: no
                 engine runs, and every model on the local endpoint (but the fake) answers notBuiltIn.</xs:documentation></xs:annotation></xs:attribute>
@@ -2045,43 +2165,49 @@ along with this software (see the LICENSE.md file). If not, see
                 environment variable (else RAYON_NUM_THREADS, else the physical cores), so to leave cores free set
                 CANDLE_NUM_THREADS and RAYON_NUM_THREADS in the server's environment too.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="max-concurrent" type="xs:string" default="4"><xs:annotation><xs:documentation>Session
-                threads, busy or idle; a caller past them waits in its mode's queue, with a fair share per user.</xs:documentation></xs:annotation></xs:attribute>
+                threads, busy or idle; a caller past them waits in its mode's queue, with a fair share per user. auto:
+                computed by the helper from its device, on a GPU two sessions for each of its live legs (two per 16 GB)
+                and two more, at least 4; 4 on a CPU.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="max-memory-mb" type="xs:string" default="0"><xs:annotation><xs:documentation>What loaded
-                models may hold in all; 0 is no cap beyond the free memory, against which every load is checked.</xs:documentation></xs:annotation></xs:attribute>
+                models may hold in all in the host's memory (a GPU's weights are the GPU's, not counted here); 0 is no cap beyond the free memory, against which every load is checked.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="idle-unload-minutes" type="xs:string" default="30"><xs:annotation><xs:documentation>How
                 long a model with no caller stays loaded; 0 unloads it at once.</xs:documentation></xs:annotation></xs:attribute>
-            <xs:attribute name="engine" type="xs:string" default="candle"><xs:annotation><xs:documentation>The tensor
-                engine model scripts run on (plans/ML-Burn-Engine.md): candle, or burn in a build with the burn feature
-                (its GPUs with burn-cuda, burn-vulkan and burn-metal).</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="device" type="xs:string" default="auto"><xs:annotation><xs:documentation>cpu, metal, cuda,
-                vulkan (metal:1, cuda:1, vulkan:1 for another) or auto (the best this build has: on candle CUDA in a
-                cuda build, else Metal, which every macOS build has, else the CPU, as in the Linux packages; on burn
-                CUDA, then Vulkan's discrete GPU, then Metal, then Flex). vulkan is Burn's alone, metal both engines'
-                (Burn's in a burn-metal build); on burn cpu is Flex.</xs:documentation></xs:annotation></xs:attribute>
+                vulkan (metal:1, cuda:1, vulkan:1 for another; Vulkan's discrete GPUs are numbered first) or auto (the
+                best GPU the helper has: CUDA, then Metal, which every macOS build has, then a discrete Vulkan GPU, then
+                an integrated Vulkan GPU that beat the CPU in a short probe, measured once and kept in the models
+                location's .kernels; else the CPU). vulkan is the default helper's, built where glslc is.
+                cuda:N is nvidia-smi's GPU N (the helper numbers CUDA's GPUs in the PCI bus's order): this is how a GPU
+                is picked, the helper getting no CUDA_VISIBLE_DEVICES.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="isolation" type="xs:string" default="in-process"><xs:annotation><xs:documentation>in-process
                 (within the helper's process); worker (a child process of the helper) is later.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="helper" type="xs:string" default="auto"><xs:annotation><xs:documentation>The helper
-                program the engine runs in: auto takes moqui-ml-helper-cuda, then moqui-ml-helper-vulkan, when one is
-                installed (beside the server's binary, else on the PATH) and its hello reports a working GPU of its kind,
-                else moqui-ml-helper (the CPU; Metal on a Mac). Any other value is a program's name on the PATH or a path
-                (a program alone, no arguments).</xs:documentation></xs:annotation></xs:attribute>
+                program the engine runs in: auto takes moqui-ml-helper-cuda when it is installed (beside the server's
+                binary, else on the PATH) and its hello reports a working CUDA GPU, else moqui-ml-helper (the CPU; Metal
+                on a Mac; candle's Vulkan where it was built with glslc). Any other value is a program's name on the
+                PATH or a path (a program alone, no arguments).</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="helper-idle-exit-minutes" type="xs:string" default="30"><xs:annotation><xs:documentation>How
                 long the helper runs with no session open and no call before it is stopped, giving its memory back; it is
                 started again at the next use. 0 never stops it.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="map-weights" type="boolean-expandable" default="true"><xs:annotation><xs:documentation>Whether
+                a GGUF's tensors held on the CPU, or on a Mac's GPU, are mapped from their file (its pages in the page
+                cache, read at their first use) rather than copied into the helper's memory; Unix only. false for model
+                files on a network filesystem, where a mapped page may fault when the server goes away. A mapped file
+                must be replaced by writing beside it and renaming, never by copying over it.</xs:documentation></xs:annotation></xs:attribute>
         </xs:complexType>
     </xs:element>
 
     <xs:element name="media">
-        <xs:annotation><xs:documentation>Media processing (plans/Media.md §2.2, §2.3; docs/interfaces/Media-Helper.md):
-            video and audio probed, thumbnailed and transcoded by the media helper (mr-gpl-helper media, a separate
+        <xs:annotation><xs:documentation>Media processing (plans/archive/Media.md §2.2, §2.3; docs/interfaces/Media-Helper.md):
+            video and audio probed, thumbnailed and transcoded by the media helper (moqui-gpl-helper media, a separate
             GPL-3.0 program that links FFmpeg) through org.moqui.media.MediaServices. Read on each job. Without the media
             build feature (Lite), without a helper, or with enabled false, the services answer notAvailable.</xs:documentation></xs:annotation>
         <xs:complexType>
             <xs:sequence><xs:element minOccurs="0" maxOccurs="unbounded" ref="preset"/></xs:sequence>
             <xs:attribute name="enabled" type="boolean-expandable" default="true"><xs:annotation><xs:documentation>Whether
                 the helpers start; on with no helper found, a readiness check under Needs attention says so.</xs:documentation></xs:annotation></xs:attribute>
-            <xs:attribute name="helper-command" type="xs:string" default="mr-gpl-helper"><xs:annotation><xs:documentation>The
-                helper's program: by default mr-gpl-helper beside the server's own executable, else on the PATH; any other
+            <xs:attribute name="helper-command" type="xs:string" default="moqui-gpl-helper"><xs:annotation><xs:documentation>The
+                helper's program: by default moqui-gpl-helper beside the server's own executable, else on the PATH; any other
                 value is used as it is (a program alone, no arguments).</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="workers" type="non-neg-int-expandable" default="2"><xs:annotation><xs:documentation>The
                 helpers, each a long-running process running one job at a time.</xs:documentation></xs:annotation></xs:attribute>
@@ -2112,7 +2238,7 @@ along with this software (see the LICENSE.md file). If not, see
         </xs:complexType>
     </xs:element>
     <xs:element name="preset">
-        <xs:annotation><xs:documentation>An admin's own media preset (plans/Media.md §2.2): FFmpeg's options, set in the
+        <xs:annotation><xs:documentation>An admin's own media preset (plans/archive/Media.md §2.2): FFmpeg's options, set in the
             conf only, never from a request; it names no input or output, and is held to the codecs the helper was built
             with and to the job's directories.</xs:documentation></xs:annotation>
         <xs:complexType>
@@ -2266,7 +2392,7 @@ along with this software (see the LICENSE.md file). If not, see
         <xs:complexType>
             <xs:attribute name="http-enabled" type="boolean-expandable" default="true"><xs:annotation><xs:documentation>Serve git over HTTP and Git LFS at /git/; when false they answer as a path the server does not know (404) and a transfer in progress is cut. Read on each request, so it switches while the server runs (plans/archive/Runtime-Config.md 3.8). Git over SSH is the SSH server's git-enabled; the CI runner REST under /ci/runner/ is git-ci's runner-enabled.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="public-url" type="xs:string"><xs:annotation><xs:documentation>The base URL clone URLs show; from the webapp host and port when empty.</xs:documentation></xs:annotation></xs:attribute>
-            <xs:attribute name="shared-storage" type="boolean-expandable" default="false"><xs:annotation><xs:documentation>runtime/git (and every localPath) is on storage every cluster member mounts. A local or remote repository is one directory, so on a cluster member without this a new one is refused (GitNeedsSharedStorage) and the ones there are named in a warning at start; with it the writers of one take its lease (moqui.resource.GitLease) as well as this process's lock, and the pass of mirror fetches runs on one member at a time. db repositories need nothing (docs/interfaces/Git-Hosting.md, Shared storage in a cluster).</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="shared-storage" type="boolean-expandable" default="false"><xs:annotation><xs:documentation>runtime/git (and every localPath) is on storage every cluster member mounts. A local or remote repository is one directory, so on a cluster member without this a new one is refused (GitNeedsSharedStorage) and the ones there are named in a warning at start; with it the writers of one take its lease (moqui.server.NamedLock, GitLease scope) as well as this process's lock, and the pass of mirror fetches runs on one member at a time. db repositories need nothing (docs/interfaces/Git-Hosting.md, Shared storage in a cluster).</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="repository-roots" type="xs:string" default=""><xs:annotation><xs:documentation>The absolute directories, comma separated, a GitRepository.localPath may be under besides runtime/git (plans/archive/Sealed-Secrets.md §3.7). A row's localPath is a name under runtime/git or an absolute path under one of these; anything else is refused, so no row names a place the server writes. None by default.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="shared-lock-wait-seconds" type="non-neg-int-expandable" default="120"><xs:annotation><xs:documentation>With shared-storage, how long a push or write waits for another member's write to the same repository before it is refused (GitLeaseBusy).</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="lfs-token-key" type="xs:string"><xs:annotation><xs:documentation>The key Git LFS action tokens are signed with.</xs:documentation></xs:annotation></xs:attribute>
@@ -2316,7 +2442,7 @@ along with this software (see the LICENSE.md file). If not, see
             <xs:attribute name="review-max-request-bytes" type="non-neg-int-expandable" default="65536"><xs:annotation><xs:documentation>The most bytes of the commands, shallow lines and push options of one push from a user with no push right.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="review-max-built-on" type="non-neg-int-expandable" default="8"><xs:annotation><xs:documentation>The most commits of the repository one push for review from a user with no push right builds on (the parents of its commits that it does not bring); more is refused (GitReviewPushTooWide).</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="review-max-trees" type="non-neg-int-expandable" default="20000"><xs:annotation><xs:documentation>The most trees the server reads to check that what a push for review from a user with no push right names without bringing it (unchanged files and directories, delta bases) are files of the branch it is for; a user who may push gets 1,000,000. In a repository with more directories than this such a push may be refused as missing objects.</xs:documentation></xs:annotation></xs:attribute>
-            <xs:attribute name="review-max-refused" type="non-neg-int-expandable" default="30"><xs:annotation><xs:documentation>After this many pushes for review and proposals of one account with no push right were refused in an hour, on this node, the account's next ones that hour are refused before anything is read (GitReviewRefusals); 0 for no cap.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="review-max-refused" type="non-neg-int-expandable" default="30"><xs:annotation><xs:documentation>After this many pushes for review and proposals of one account with no push right were refused in one UTC hour across the cluster, the account's next ones that hour are refused before anything is read (GitReviewRefusals); 0 for no cap.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="push-max-commands" type="non-neg-int-expandable" default="100000"><xs:annotation><xs:documentation>The most commands (refs), the most shallow lines and the most push options (each) of one push from a user who may push.</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="push-max-request-bytes" type="non-neg-int-expandable" default="16777216"><xs:annotation><xs:documentation>The most bytes of the commands, shallow lines and push options of one push from a user who may push; the pack is not counted (max-push-size).</xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="merge-request-url" type="xs:string"><xs:annotation><xs:documentation>The page of a merge request, told to the client of a push for review: {repositoryPath}, {repositoryId}, {mergeRequestNum} and {mergeRequestId} are filled in. A full URL (http:// or https://) is taken as given, so it may name an application's pages on another host or under a mount; anything else is a path that follows public-url. None when empty.</xs:documentation></xs:annotation></xs:attribute>
@@ -2608,10 +2734,10 @@ along with this software (see the LICENSE.md file). If not, see
                     <xs:attribute name="confirm-seconds" type="non-neg-int-expandable" default="60"><xs:annotation><xs:documentation>
                         How long a changing command over a mesh waits for the same address to send its confirmation
                         number.</xs:documentation></xs:annotation></xs:attribute>
-                    <xs:attribute name="helper-command" type="xs:string" default="mr-gpl-helper"><xs:annotation><xs:documentation>
-                        The program that drives a radio running Meshtastic (plans/archive/Chat-Mesh.md §4.9): mr-gpl-helper,
+                    <xs:attribute name="helper-command" type="xs:string" default="moqui-gpl-helper"><xs:annotation><xs:documentation>
+                        The program that drives a radio running Meshtastic (plans/archive/Chat-Mesh.md §4.9): moqui-gpl-helper,
                         GPL-3.0, not bundled, started as a process of its own and never linked. The default (or empty)
-                        looks for mr-gpl-helper beside the moqui executable first, where ./moq build puts it, then on
+                        looks for moqui-gpl-helper beside the moqui executable first, where ./moq build puts it, then on
                         the PATH; any other value is used as it is, a name on the PATH or a path, a program alone (no
                         arguments are read from it). Not installed, the radio's row says it needs it.</xs:documentation></xs:annotation></xs:attribute>
                 </xs:complexType></xs:element>
@@ -2629,7 +2755,7 @@ along with this software (see the LICENSE.md file). If not, see
             <xs:attribute name="edit-window-minutes" type="non-neg-int-expandable" default="1440"/>
             <xs:attribute name="link-previews" type="boolean-expandable" default="true"/>
             <xs:attribute name="link-preview-service" type="xs:string"/>
-            <xs:attribute name="agent-entry-services" type="xs:string" default="org.moqui.agent.AgentServices.handle#ChatMessage"/>
+            <xs:attribute name="agent-entry-services" type="xs:string" default="org.moqui.agent.AgentServices.handle#ChatMessage,org.moqui.agent.RemoteAgentServices.deliver#ChatTurn"/>
             <xs:attribute name="held-overdue-days" type="non-neg-int-expandable" default="7"/>
             <xs:attribute name="schedule-user-per-run" type="non-neg-int-expandable" default="20"/>
             <xs:attribute name="groupme-node-max" type="non-neg-int-expandable" default="50"/>
@@ -2778,6 +2904,14 @@ along with this software (see the LICENSE.md file). If not, see
             <xs:attribute name="link-max-failed-tries" type="non-neg-int-expandable" default="10"><xs:annotation><xs:documentation>
                 The wrong secrets given with a guest link's selector after which the link is refused (plans/archive/Location-Sharing.md
                 §3.7); its owner adds a new link.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="allow-ongoing" type="boolean-expandable" default="false"><xs:annotation><xs:documentation>
+                true: create#Share takes ongoing=true, a share that runs until its owner stops it. It keeps a real end,
+                never more than max-share-hours ahead, which the server moves forward in the answer to a report when less
+                than half of the window is left, and in the hourly clean when no report came. Turned off, no end moves, so
+                each ongoing share ends at its current end.</xs:documentation></xs:annotation></xs:attribute>
+            <xs:attribute name="ongoing-reminder-days" type="non-neg-int-expandable" default="30"><xs:annotation><xs:documentation>
+                How often, in days, the owner of an ongoing share gets a notice that lists each of their ongoing shares and
+                its audience (the daily remind#OngoingShares); 0 sends none.</xs:documentation></xs:annotation></xs:attribute>
         </xs:complexType>
     </xs:element>
     <xs:element name="cluster-member">
@@ -2921,7 +3055,7 @@ along with this software (see the LICENSE.md file). If not, see
                     <xs:attribute name="url" type="xs:string"><xs:annotation><xs:documentation>The worker: local: for the built-in worker in this process (options as a query, local:?hear=barge), or an external worker's WebSocket URL, only ws://. Empty: agents cannot join calls.</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="token" type="xs:string"><xs:annotation><xs:documentation>The bearer token sent to the worker (a secret).</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="token-file" type="xs:string"><xs:annotation><xs:documentation>A file with the token, used when token is empty; ~/ is the home directory.</xs:documentation></xs:annotation></xs:attribute>
-                    <xs:attribute name="local-legs" type="xs:string" default="1"><xs:annotation><xs:documentation>The most agent legs on the built-in worker (url local:) one node runs at once; a further one is refused (session.error busy). Each holds its speech models' compute for the length of the call.</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="local-legs" type="xs:string" default="1"><xs:annotation><xs:documentation>The most agent legs on the built-in worker (url local:) one node runs at once; a further one is refused (session.error busy). Each holds its speech models' compute for the length of the call. auto: on the built-in engine's GPU helper two per 16 GB of the GPU, no more than its memory holds at the speech families' GPU variants and Assist's chat model when it is a built-in model on that GPU; 1 on a CPU.</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="services" type="xs:string" default=""><xs:annotation><xs:documentation>A comma list of the services an agent user's moqui.call.agentService preference may name; a preference naming another service is ignored. Empty: no agent is asked to join a call.</xs:documentation></xs:annotation></xs:attribute>
                 </xs:complexType></xs:element>
                 <xs:element minOccurs="0" name="presenter"><xs:annotation><xs:documentation>The Assist presenter: a browser worker's Chromium on a call's stage, worked by an agent (plans/archive/Assist-Presenter.md).</xs:documentation></xs:annotation><xs:complexType>
@@ -2938,6 +3072,7 @@ along with this software (see the LICENSE.md file). If not, see
                     <xs:attribute name="failure-limit" type="xs:string" default="3"><xs:annotation><xs:documentation>Failed requests in a row that pause a presenter.</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="external-allow" type="xs:string" default=""><xs:annotation><xs:documentation>With external sites on, a comma list of the only domains reachable; empty allows every public one.</xs:documentation></xs:annotation></xs:attribute>
                     <xs:attribute name="external-block" type="xs:string" default=""><xs:annotation><xs:documentation>With external sites on, a comma list of domains refused.</xs:documentation></xs:annotation></xs:attribute>
+                    <xs:attribute name="mcp-hold-minutes" type="xs:string" default="5"><xs:annotation><xs:documentation>An MCP client's hold on a presenter (the present tool) is let go after this long with no call of it.</xs:documentation></xs:annotation></xs:attribute>
                 </xs:complexType></xs:element>
                 <xs:element minOccurs="0" name="captions"><xs:complexType>
                     <xs:attribute name="enabled" type="xs:string" default="false"/>

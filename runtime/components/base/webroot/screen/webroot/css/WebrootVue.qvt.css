@@ -357,6 +357,8 @@ body.m-float-over-modal .q-menu, body.m-float-over-modal .q-dialog.m-assist-popu
 /* a caption: grey-7 in light, grey-5 in dark */
 .m-muted { color:var(--m-text-muted); }
 .m-wrap-anywhere { overflow-wrap:anywhere; }
+/* a field whose text may take several lines where it would keep its line (a list cell of a number, a date or an id) */
+.m-wrap { overflow-wrap:break-word; }
 /* the tonal tint of .m-btn-tonal on a q-chip or q-badge, a status chip: the tint follows the text color, so the variants are the
    text-<color> classes (class="m-tonal text-positive"; not color=, whose bg-* class would cover the tint); primary without one */
 .q-chip.m-tonal, .q-badge.m-tonal { color:var(--m-link); background:color-mix(in srgb, currentColor 12%, transparent); }
@@ -472,6 +474,32 @@ td, .td { min-height:21px; }
 .q-table .tbody .td { font-size: calc(13px * var(--m-fs-small-scale)); }
 
 .q-table--no-wrap .th, .q-table--no-wrap .td { white-space: nowrap; }
+/* A list cell's text wraps (docs/ui/Qvt-Client.md, Lists by width): a long name takes a second line rather than being cut. What
+   reads as one token keeps its line whole, neither wrapped nor cut: an id (m-id), a date or a time (m-date, the value classes), a
+   number or an amount (right aligned, a number's value class), a status word (m-status, a chip) and a button. m-wrap lets such
+   a field wrap after all. m-clip, which a field asks for in its style, keeps a long text to one line of at most --m-clip-width,
+   cut with an ellipsis and whole on hover (moqui.clippedCell sets its title) or, on a touch screen, a tap (m-clip-open). */
+.q-table .tbody .td { overflow-wrap: break-word; }
+.q-table .tbody .td :is(.m-id, .m-date, .Timestamp, .Date, .Time, .currency, .BigDecimal, .Long, .Integer, .Double, .m-status, .q-chip, .q-btn),
+    .q-table .tbody .td > .form-group.text-right { white-space: nowrap; }
+.q-table .tbody .td .m-wrap { white-space: normal; }
+.q-table .tbody .td .m-clip { display: inline-block; max-width: var(--m-clip-width, 24rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    vertical-align: bottom; }
+.q-table .tbody .td .m-clip.m-clip-open { white-space: normal; overflow-wrap: anywhere; }
+/* Columns chosen by width (moqui.listColumns): a column the list's width leaves out (m-col-off), the two layouts it measures the
+   columns in (each column on one line; each at its narrowest), the probe of its room, and the header's control that shows the
+   columns left out */
+.q-table .m-col-off { display: none !important; }
+.table.m-cols-natural, .table.m-cols-least { table-layout: auto; }
+.table.m-cols-natural { width: max-content !important; }
+.table.m-cols-natural :is(.th, .td), .table.m-cols-natural :is(.th, .td) * { white-space: nowrap !important; }
+.table.m-cols-least { width: min-content !important; }
+/* the room probe: the grid as wide as it could be, so a box with a max-width, or one that follows its content, gives its room */
+.table.m-cols-probe { min-width: 200vw !important; }
+.q-table .th.m-cols-more { width: 1%; padding-left: 0; padding-right: 4px; text-align: right; vertical-align: middle; }
+.m-cols-more-btn { font: inherit; font-size: calc(12px * var(--m-fs-small-scale)); line-height: 18px; padding: 0 6px; border: 0; border-radius: 9px;
+    color: var(--m-link); background: color-mix(in srgb, currentColor 12%, transparent); cursor: pointer; white-space: nowrap; }
+.m-cols-more-btn:focus-visible { outline: 2px solid var(--q-primary); outline-offset: 1px; }
 .q-table--grid .q-table__middle .thead, .q-table--grid .q-table__middle .thead .th { border: 0 !important; }
 
 .q-table--horizontal-separator .thead .th, .q-table--cell-separator .thead .th, .q-table--horizontal-separator .tbody .tr:not(:last-child) .td,
@@ -498,7 +526,7 @@ body.desktop .q-table .tr:not(.q-tr--no-hover):hover .td:not(.q-td--no-hover):be
 .q-table--dark .tbody .td:before { background: rgba(255,255,255,0.07); }
 .q-table--dark .tbody .td:after { background: rgba(255,255,255,0.1); }
 .q-table--dark .tbody .tr.selected .td:after { background: var(--m-selection-bg, rgba(255,255,255,0.1)); }
-/* a list's current row (the row keys, moqui.listKeys; plans/MR-Upgrade-Framework.md F3): the focused row has the hover tint, and with the
+/* a list's current row (the row keys, moqui.listKeys; plans/archive/MR-Upgrade-Framework.md F3): the focused row has the hover tint, and with the
    keys a ring, as the tree's row */
 /* a transparent outline, which forced colors (Windows High Contrast) draws where the shadows are dropped */
 .q-table .tbody .tr[tabindex]:not(.m-tree-row):focus { outline: 2px solid transparent; outline-offset: -2px; }
@@ -936,7 +964,9 @@ body.m-chat-single .m-chat-attach-menu .m-chat-attach-more { display:none; }
 .m-peek-sep::after { content:''; position:absolute; top:0; bottom:0; left:3px; width:1px; background:rgba(0,0,0,0.12); }
 .body--dark .m-peek-sep::after { background:rgba(255,255,255,0.16); }
 .m-peek-sep:hover::after { left:2px; width:3px; background:var(--q-primary); }
-.m-peek-pane { flex:none; min-width:320px; position:sticky; top:56px; max-height:calc(100vh - 64px); overflow:auto; padding:0 4px 8px 4px; }
+/* the pane's width (55%, or the width dragged to) gives way down to 320px when the list's 480px would not fit beside it
+   (a 1280px window with the menu open) */
+.m-peek-pane { flex:0 1 auto; min-width:320px; position:sticky; top:56px; max-height:calc(100vh - 64px); overflow:auto; padding:0 4px 8px 4px; }
 /* a side column of a row (the Book's chapter list and On this page): in view under the fixed header while the page
    scrolls, and scrolling inside the column when it is taller; below md the columns stack, so it must not stick over the
    text. The row's items-start keeps each column only as tall as itself, which is what gives sticky its range */
@@ -1240,14 +1270,42 @@ body.m-density-compact .m-container-box .q-card__section--vert { padding:4px 8px
 body.m-density-compact .q-table--dense .q-table .th, body.m-density-compact .q-table--dense .q-table .td { padding:2px 6px; }
 body.m-density-compact .q-table--dense .q-table .thead .tr, body.m-density-compact .q-table--dense .q-table .tbody .tr,
     body.m-density-compact .q-table--dense .q-table .tbody .td { height:24px; }
+/* compact: a row of text cells reads as lines of text. Each cell starts on the row's first line (baseline: a wrapped name's first
+   line, an amount, a status chip and a button's label on one line), every line 18 px, so a row is 24 px and grows a line at a
+   time; the text-wrap rules of a list's cells are above (the div table) and the same in both densities */
+body.m-density-compact .q-table .tbody .td { line-height:18px; vertical-align:baseline; }
+/* a row's dense buttons and its selection checkbox fit the 24 px row: a button 20 px high on the text's line */
+body.m-density-compact .q-table .tbody .td .q-btn--dense { min-height:20px; margin-top:0; margin-bottom:0; padding:0 6px; font-size:13px; line-height:18px; vertical-align:top; }
+body.m-density-compact .q-table .tbody .td .q-btn--dense .q-btn__content { line-height:18px; }
+body.m-density-compact .q-table .tbody .td .q-btn--dense .q-icon { font-size:18px; }
+/* compact fields: 34 px with a label, 32 without (a list's row editor). The label sits small at the top of the box (always floated:
+   the fields are stack-label) and the value on its own line under it, both inside the box, whether the value is an input's text, a
+   date or a drop-down's chosen option (q-select is auto-height: its control-container takes the label's room, not the native's
+   padding; a single select's chosen option is cut with an ellipsis beside its search input rather than pushing it to a second
+   line). A field that grows (a select with chips, a text area) keeps its minimum and grows. A labeled field of a form (not a
+   list header's filter) is at least wide enough for a short label (Quantity over a five-character input) rather than cutting
+   it. */
 body.m-density-compact .q-field--dense .q-field__control, body.m-density-compact .q-field--dense .q-field__marginal { height:32px; min-height:32px; }
-body.m-density-compact .q-field--readonly.q-textarea--autogrow .q-field__control { height:auto; }
-body.m-density-compact .q-field--dense.q-field--labeled .q-field__native { padding-top:12px; }
+body.m-density-compact .q-field--dense.q-field--labeled .q-field__control,
+    body.m-density-compact .q-field--dense.q-field--labeled .q-field__marginal { height:34px; min-height:34px; }
+body.m-density-compact .q-field--dense :is(.q-field__native, .q-field__prefix, .q-field__suffix) { padding-top:4px; padding-bottom:4px; line-height:24px; }
+body.m-density-compact .q-field--dense.q-field--labeled :is(.q-field__native, .q-field__prefix, .q-field__suffix) { padding-top:14px; padding-bottom:2px; line-height:18px; }
+body.m-density-compact .q-field--dense .q-field__label { top:2px; font-size:13px; line-height:15px; }
+body.m-density-compact .q-field--dense.q-field--float .q-field__label { transform:scale(.8); max-width:125%; }
+body.m-density-compact .q-field--dense.q-field--labeled:not(:is(.thead, .th, form[id$="_header"]) *) { min-width:6rem; }
+body.m-density-compact .q-field--dense:is(.q-field--auto-height, .q-textarea) .q-field__control { height:auto; }
+body.m-density-compact .q-field--dense.q-field--auto-height .q-field__native { min-height:32px; padding-top:0; padding-bottom:0; line-height:18px; }
+body.m-density-compact .q-field--dense.q-field--auto-height .q-field__input { min-height:18px; line-height:18px; }
+body.m-density-compact .q-field--dense.q-select--single .q-field__native { flex-wrap:nowrap; }
+body.m-density-compact .q-field--dense.q-field--labeled:is(.q-field--auto-height, .q-textarea) .q-field__control-container { padding-top:14px; }
+body.m-density-compact .q-field--dense.q-field--labeled.q-field--auto-height .q-field__native { min-height:18px; padding-bottom:2px; }
+body.m-density-compact .q-field--dense.q-textarea .q-field__native { padding-top:4px; line-height:18px; }
+body.m-density-compact .q-field--dense.q-field--labeled.q-textarea .q-field__native { min-height:18px; padding-top:0; padding-bottom:2px; }
 body.m-density-compact .q-item { min-height:32px; padding:4px 12px; }
 body.m-density-compact .q-list--dense > .q-item, body.m-density-compact .q-item--dense { min-height:28px; padding:2px 12px; }
 body.m-density-compact .q-mb-md { margin-bottom:8px; }
 /* compact: a form-single field that only shows a value (the box m-field-ro; m-display, and m-field read-only) is label and value text
-   rather than a field box (plans/MR-Upgrade-Framework.md F1), and a run of them in a form or a field group flows into columns of at
+   rather than a field box (plans/archive/MR-Upgrade-Framework.md F1), and a run of them in a form or a field group flows into columns of at
    least 22rem, two or three on a desktop; a field with an input takes a whole row */
 body.m-density-compact .m-field-ro { margin:1px 8px; min-width:0; }
 body.m-density-compact :is(fieldset, .form-single-field-group):has(> .m-field-ro) { display:grid; grid-template-columns:repeat(auto-fill, minmax(22rem, 1fr));
@@ -1258,6 +1316,10 @@ body.m-density-compact :is(fieldset, .form-single-field-group):has(> .m-field-ro
 .m-field-text-value { margin:0; min-width:0; white-space:pre-line; overflow-wrap:anywhere; }
 .m-field-text.m-id .m-field-text-value { font-family:var(--m-font-mono); }
 .m-field-text:is(.Integer, .Long, .Double, .BigDecimal, .currency) .m-field-text-value { text-align:right; font-variant-numeric:tabular-nums; }
+
+/* an app home's saved-find pins and recent records (home_widgets.rs): the title, then the links (or None yet) on a line that wraps,
+   apart from each other */
+.m-home-pins, .m-home-recent { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; margin:4px 8px; }
 
 /* the header's place of a record in the list it was opened from ("3 of 212", [ and ]; moqui.recordWalk) */
 .m-record-walk-text { white-space:nowrap; font-variant-numeric:tabular-nums; font-size:calc(13px * var(--m-fs-small-scale)); opacity:0.85; }
@@ -1331,6 +1393,8 @@ body.m-radius-round :is(.q-btn:not(.q-btn--round), .q-field--outlined .q-field__
 .m-assist-actions { opacity:0.6; }
 .m-assist-answer:hover .m-assist-actions { opacity:1; }
 .m-assist-step, .m-assist-thought { color:var(--m-text-muted); }
+.m-assist-step-brief { flex:none; white-space:nowrap; }
+.m-assist-step-output { padding-left:18px; font-family:var(--m-font-mono); font-size:0.8em; }
 .m-assist-step-detail { font-family:var(--m-font-mono); font-size:0.8em; max-height:240px; overflow:auto; }
 .m-assist-note { padding:6px 8px; border-radius:6px; background:rgba(127,127,127,0.1); }
 .m-assist-changes { border-collapse:collapse; width:100%; font-size:0.9em; }
@@ -1339,6 +1403,30 @@ body.m-radius-round :is(.q-btn:not(.q-btn--round), .q-field--outlined .q-field__
 .m-assist-proposed { font-weight:500; }
 .m-assist-composer .m-assist-textarea { max-height:200px; }
 .m-assist-mentions { max-height:220px; overflow-y:auto; }
+/* the mode under the composer and the plan's card (js/WebrootAssistModes.js): a color for each mode, beside its name and icon */
+.m-assist-mode { display:inline-flex; align-items:center; border:1px solid currentColor; border-radius:12px; overflow:hidden; }
+.m-assist-mode-line .q-btn { font-size:.75rem; min-height:2em; }
+.m-assist-mode--manual { color:var(--m-text-muted); }
+.m-assist-mode--plan { color:var(--m-blue-text); }
+.m-assist-mode--auto { color:var(--m-warning-text); }
+.m-assist-mode.m-assist-mode--plan, .m-assist-mode.m-assist-mode--auto { background:color-mix(in srgb, currentColor 10%, transparent); }
+.m-assist-mode-active { color:inherit; background:color-mix(in srgb, var(--q-primary) 10%, transparent); }
+.m-assist-plan, .m-assist-plan-text { overflow-wrap:anywhere; }
+.m-assist-plan-text { max-height:40vh; overflow-y:auto; overscroll-behavior:contain; padding:6px 8px; border:1px solid var(--m-border); border-radius:6px; }
+.m-assist-plan-text--all { max-height:none; }
+.m-assist-plan-text :is(h1,h2,h3) { font-size:1.05em; line-height:1.4; margin:.6em 0 .3em; font-weight:600; }
+.m-assist-plan-text .m-markdown-body > :first-child { margin-top:0; }
+.m-assist-plan-steps { list-style:none; margin:4px 0; padding:0; }
+.m-assist-plan-steps li { display:flex; gap:6px; align-items:baseline; padding:1px 0; }
+.m-assist-plan-steps li > :first-child { flex:none; white-space:nowrap; }
+.m-assist-plan-steps li > .q-icon { align-self:flex-start; margin-top:3px; }
+.m-assist-plan-done { color:var(--m-positive-text); }
+.m-assist-plan-file { color:inherit; overflow-wrap:anywhere; }
+a.m-assist-plan-file { color:var(--m-link); }
+.m-assist-plan-file .q-icon, .m-assist-plan-try .q-icon { margin-right:4px; }
+.m-assist-plan-edit { font-family:var(--m-font-mono); font-size:12px; }
+.m-assist-step-mode { padding-left:18px; color:var(--m-text); }
+.m-assist-auto-mark { padding:0 4px; border:1px solid currentColor; border-radius:4px; font-size:.85em; color:var(--m-warning-text); }
 .m-assist-image { display:inline-block; padding:2px 6px; border:1px dashed rgba(127,127,127,0.6); border-radius:4px; font-size:0.85em; }
 .m-markdown-body a.m-assist-external::after { content:" (" attr(title) ")"; font-size:0.85em; opacity:0.7; }
 .m-markdown-body a.m-assist-chip { display:inline-block; padding:0 6px; border-radius:4px; background:color-mix(in srgb, var(--q-primary) 12%, transparent); }
@@ -1350,6 +1438,11 @@ body.m-radius-round :is(.q-btn:not(.q-btn--round), .q-field--outlined .q-field__
 .m-assist-file { display:inline-flex; align-items:center; gap:4px; padding:1px 8px; border-radius:4px; font-size:0.85em; text-decoration:none; color:inherit;
     border:1px solid rgba(127,127,127,0.35); }
 .m-assist-file:hover { background:rgba(127,127,127,0.12); }
+.m-assist-thumb { padding:0; border:1px solid rgba(127,127,127,0.35); border-radius:4px; background:none; cursor:zoom-in; line-height:0; overflow:hidden; }
+.m-assist-thumb:focus-visible { outline:2px solid var(--q-primary); outline-offset:1px; }
+.m-assist-thumb img { height:72px; width:auto; max-width:200px; object-fit:cover; background:#fff; }
+.q-dialog__inner > .m-assist-image-dialog { max-width:95vw; max-height:95vh; }
+.m-assist-image-dialog img { max-width:100%; height:auto; }
 .m-assist-queued-edit { width:88%; }
 .m-assist-days { width:96px; }
 .m-assist-skill-input { min-height:320px; font-family:var(--m-font-mono); font-size:12px; }
@@ -1480,6 +1573,8 @@ body.m-terminal-solo .q-page-container { padding:0 !important; }
 .m-terminal-preview { margin:0; font-family:ui-monospace, monospace; font-size:12px; white-space:pre; overflow:hidden; }
 /* a long press is the terminal's own (its menu at the finger, Terminal-Fancy2 §4.1): no callout of iOS's */
 .m-terminal-screen, .m-terminal-screen textarea { -webkit-touch-callout:none; }
+/* Jump to end, over the last rows of a terminal scrolled up, clear of its scrollbar */
+.m-terminal-end { position:absolute; right:20px; bottom:8px; z-index:5; }
 .m-terminal-bell { outline:2px solid color-mix(in srgb, var(--q-warning) 70%, transparent); outline-offset:-2px; }
 /* the phone's key bar of the terminal (Terminal-Fancy §12) */
 .m-terminal-keys { overflow-x:auto; gap:2px; padding:2px 0; border-top:1px solid var(--m-border, rgba(0,0,0,.12)); }

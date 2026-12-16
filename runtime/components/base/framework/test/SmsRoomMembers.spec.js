@@ -58,8 +58,8 @@ const pairRoomOf = (ours, theirs) => sys(() => (ec.entity.find("moqui.chat.ChatR
     .condition("externalRoomId", ours + "/" + theirs).condition("thruDate", null).list()[0] || {}).chatRoomId || null)
 const deliveries = (chatRoomId, chatRoomBridgeId) => sys(() => ec.entity.find("moqui.chat.ChatBridgeDelivery").condition({chatRoomId, chatRoomBridgeId}).count())
 const lastEvent = (chatRoomId) => sys(() => ec.entity.find("moqui.chat.ChatEvent").condition("chatRoomId", chatRoomId).orderBy("-eventSeq").one())
-const counted = (counterKey) => sys(() => Number((ec.entity.find("moqui.call.SmsSendCount").condition("counterKey", counterKey)
-    .condition("dayDate", new Date(nowMs()).toISOString().slice(0, 10)).one() || {}).sentCount || 0))
+const counters = () => ec.resource.script("component://framework/service/org/moqui/BucketCounter.js")
+const counted = (counterKey) => sys(() => Number(counters().adjust("SmsSend", counterKey, nowMs()).countValue))
 function nowMs() {
     const number = Number(ec.user.nowTimestamp)
     return Number.isNaN(number) ? new Date(String(ec.user.nowTimestamp)).getTime() : number
@@ -341,5 +341,19 @@ feature("an add's other refusals: a room open to every user, the room's members,
         adds.reasonCode == "dailyLimit"
         blocked.reasonCode == "blocked"
         optedOut.reasonCode == "optedOut"
+    }
+})
+
+// a day's count is kept for the longest key: a prefix and a 40-character id (plans/Data-Model-Review.md, fault B13)
+feature("a day's count of a room or a user with a 40-character id is kept", {
+    when() {
+        const counterKey = "room:" + "R".repeat(40)
+        sys(() => counters().adjust("SmsSend", counterKey, nowMs(), 1))
+        const kept = counted(counterKey)
+        sys(() => ec.entity.find("moqui.server.BucketCounter").condition("counterScope", "SmsSend").condition("counterKey", counterKey).deleteAll())
+        return {kept}
+    },
+    then({kept}) {
+        kept == 1
     }
 })

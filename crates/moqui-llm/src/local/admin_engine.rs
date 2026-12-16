@@ -26,7 +26,7 @@ use moqui_ml_meta::catalog::{Catalog, CatalogEntry, Mode};
 use moqui_ml_meta::device::DeviceKind;
 use moqui_ml_meta::hardware::{self, Hardware};
 use moqui_ml_meta::store::{Status, Store};
-use moqui_ml_proto::types::Fit;
+use moqui_ml_proto::types::{Fit, FitReport};
 
 use super::{add_error, EntityFacade, ExecutionContext, LocalModelRow, Value};
 use super::{
@@ -34,7 +34,7 @@ use super::{
     registry, size_text, text, valid_hand_id, Out, Parameters, ADMIN_CALL, FEATURES, ML_MODEL_ADMIN,
 };
 use crate::local::engine::{self, own_script_path, BuiltIn, FetchState};
-use crate::local::models::{MlSettings, Sources};
+use crate::local::models::{files_location_for, MlSettings, Sources};
 use crate::local::remote;
 use crate::local::{rows, with_permit, Call};
 
@@ -62,9 +62,29 @@ impl Here {
                 },
                 Err(why) => {
                     let sources = Sources::of_factory(factory);
+                    let catalog = sources.catalog();
+                    // the catalog models' own files locations, checked as the engine checks them
+                    let store = settings.store();
+                    let rows = factory.entity().map(|entity| rows::list(&entity)).transpose();
+                    for row in rows.ok().flatten().unwrap_or_default() {
+                        let Some(location) = row.files_location.as_deref().filter(|_| !row.is_hand()) else {
+                            continue;
+                        };
+                        if let Some(entry) = catalog.get(&row.id) {
+                            let checked = files_location_for(
+                                &row.id,
+                                location,
+                                row.files_mounted,
+                                &settings.runtime,
+                                &store,
+                                &catalog,
+                            );
+                            store.set_files_location(entry, Some(checked));
+                        }
+                    }
                     Here {
-                        catalog: sources.catalog(),
-                        store: settings.store(),
+                        catalog,
+                        store,
                         sources,
                         settings,
                         engine: Err(why),
@@ -74,22 +94,59 @@ impl Here {
         })
     }
 
-    /// The fit mark of `name`, and why there is none (its files cannot be measured).
-    fn fit_of(&self, name: &str, row: Option<&LocalModelRow>) -> Option<Fit> {
+    /// The fit of `name` and where (its budget, plans/archive/ML-Helper.md H-6), or none (its files cannot be
+    /// measured).
+    pub(crate) fn fit_of(&self, name: &str, row: Option<&LocalModelRow>) -> Option<FitReport> {
         if let Ok(engine) = &self.engine {
-            return engine.fit_of(name);
+            return engine.fit_report(name);
         }
         // as the engine would: the row's device, dtype and working memory (on the CPU: no helper has said what GPUs
         // it has)
-        let (engine, device) = (self.settings.engine, self.settings.device);
+        let device = self.settings.device;
         let need = engine::need_for(&self.store, &self.catalog, name, row, &|kind| {
-            remote::held_on(engine, kind.unwrap_or(device), &[])
+            remote::held_on(kind.unwrap_or(device), None)
         })?;
-        Some(remote::fit_unloaded(
-            &self.settings.engine_config(),
-            &need,
-            hardware::memory(),
-        ))
+        let memory = hardware::memory();
+        Some(FitReport {
+            fit: remote::fit_unloaded(&self.settings.engine_config(), &need, memory),
+            device: None,
+            need,
+            free: memory.available_bytes,
+            total: memory.total_bytes,
+            note: None,
+            plan: None,
+        })
+    }
+
+    /// Where a catalog model's files are read from, for the page: its own files location, the store's directory, or
+    /// nowhere when its location is refused (and why).
+    fn files_text(&self, id: &str) -> String {
+        if let Some(own) = self.store.files_location(id) {
+            return format!("{} (its own location)", own.display());
+        }
+        if let Some(why) = self.store.files_refused(id) {
+            return format!("nowhere: it cannot be used until its files location is put right or cleared ({why})");
+        }
+        format!("{} (the store)", self.store.location().join(id).display())
+    }
+
+    /// What a catalog model's family says on the page: the family, and where its sessions last opened.
+    fn family_text(&self, entry: &CatalogEntry) -> String {
+        let Some(family) = &entry.family else {
+            return String::new();
+        };
+        let resolved = self.engine.as_ref().ok().and_then(|engine| engine.resolution(family));
+        match resolved {
+            Some(resolved) if resolved.model == entry.id => {
+                let fell_back = resolved
+                    .fallback
+                    .map(|why| format!("; fell back: {why}"))
+                    .unwrap_or_default();
+                format!("family {family}, its sessions on {}{fell_back}", resolved.device.name())
+            }
+            Some(resolved) => format!("family {family}, its sessions on {}", resolved.model),
+            None => format!("family {family}"),
+        }
     }
 
     /// The hardware report: with what the engine's helper said of itself, once one did.
@@ -113,9 +170,26 @@ pub(crate) fn device_name(kind: DeviceKind) -> String {
     }
 }
 
-/// The fit mark's fields: `fit` (`fits`, `tight`, `too-large` or empty), its label and its color.
-fn fit_fields(fit: Option<Fit>) -> [(&'static str, Value); 3] {
-    let (key, label, color) = match fit {
+/// The fit mark's fields: `fit` (`fits`, `tight`, `too-large` or empty), its label, its color and its budget's text
+/// (`fitText`: where it would load, what it needs there and what is free).
+fn fit_fields(report: Option<&FitReport>) -> [(&'static str, Value); 4] {
+    let text = report.map_or_else(String::new, |report| {
+        let place = report
+            .device
+            .as_ref()
+            .map_or_else(|| "in memory".to_string(), |device| format!("on {device}"));
+        let free = match (report.free, report.total) {
+            (Some(free), Some(total)) => format!(", {} of {} free", size_text(free), size_text(total)),
+            (Some(free), None) => format!(", {} free", size_text(free)),
+            _ => String::new(),
+        };
+        let note = report
+            .note
+            .as_ref()
+            .map_or_else(String::new, |note| format!(" ({note})"));
+        format!("{place}: needs {}{free}{note}", size_text(report.need.total()))
+    });
+    let (key, label, color) = match report.map(|report| report.fit) {
         Some(Fit::Fits) => ("fits", "Fits", "positive"),
         Some(Fit::Tight) => ("tight", "Tight", "warning"),
         Some(Fit::TooLarge) => ("too-large", "Too large", "negative"),
@@ -125,6 +199,7 @@ fn fit_fields(fit: Option<Fit>) -> [(&'static str, Value); 3] {
         ("fit", Value::string(key)),
         ("fitLabel", Value::string(label)),
         ("fitColor", Value::string(color)),
+        ("fitText", Value::string(text)),
     ]
 }
 
@@ -420,12 +495,30 @@ pub(super) fn get(_parameters: &Parameters, facade: &EntityFacade) -> Out {
     let mut installed = Vec::new();
     let mut catalog_list = Vec::new();
     for entry in &here.catalog.models {
-        let status = here.store.status(entry);
         let row = row_of(&entry.id).filter(|row| !row.is_hand());
+        // a row changed since the engine took it (another server, a data load) is taken now, as a use would
+        if let Ok(engine) = &here.engine {
+            engine.apply_files_location(&entry.id, row);
+        }
+        let status = here.store.status(entry);
+        // with its files location refused, what is left in its store directory is still shown (and Remove takes it)
+        let left = here
+            .store
+            .files_refused(&entry.id)
+            .map(|_| here.store.status_in_store(entry))
+            .filter(|left| *left != Status::Missing);
         let fit = here.fit_of(&entry.id, row);
         let gguf = entry.files.iter().any(|file| file.path.ends_with(".gguf"));
-        if status != Status::Missing {
-            let (size, state) = match status {
+        if status != Status::Missing || left.is_some() {
+            let (size, state) = match left.unwrap_or(status) {
+                Status::Partial { have, .. } if left.is_some() => (
+                    have,
+                    "Partly left in the store, not read while its files location is refused".to_string(),
+                ),
+                _ if left.is_some() => (
+                    entry.download_bytes(),
+                    "Left in the store, not read while its files location is refused".to_string(),
+                ),
                 Status::Partial { have, need } => (
                     have,
                     format!("Partly downloaded ({} of {})", size_text(have), size_text(need)),
@@ -449,7 +542,8 @@ pub(super) fn get(_parameters: &Parameters, facade: &EntityFacade) -> Out {
             ];
             fields.extend(shared.of(&entry.id));
             fields.extend(settings_fields(row, &device));
-            fields.extend(fit_fields(fit));
+            fields.extend(fit_fields(fit.as_ref()));
+            fields.push(("familyText", Value::string(here.family_text(entry))));
             installed.push(map(fields));
         }
         let fetch = here
@@ -515,8 +609,11 @@ pub(super) fn get(_parameters: &Parameters, facade: &EntityFacade) -> Out {
                 ),
             ),
             ("retry", Value::Bool(state == "failed")),
+            ("familyText", Value::string(here.family_text(entry))),
+            ("filesLocation", opt(row.and_then(|row| row.files_location.as_ref()))),
+            ("filesText", Value::string(here.files_text(&entry.id))),
         ];
-        fields.extend(fit_fields(fit));
+        fields.extend(fit_fields(fit.as_ref()));
         catalog_list.push(map(fields));
     }
     for row in all_rows.iter().filter(|row| row.is_hand()) {
@@ -575,7 +672,7 @@ pub(super) fn get(_parameters: &Parameters, facade: &EntityFacade) -> Out {
         ];
         fields.extend(shared.of(&row.id));
         fields.extend(settings_fields(Some(row), &device));
-        fields.extend(fit_fields(here.fit_of(&row.id, Some(row))));
+        fields.extend(fit_fields(here.fit_of(&row.id, Some(row)).as_ref()));
         installed.push(map(fields));
     }
 
@@ -848,7 +945,37 @@ pub(super) fn download(parameters: &Parameters, _facade: &EntityFacade) -> Out {
     }
 }
 
-/// The ids of the `LlmModel` rows on `endpoint` that name `id`.
+/// What a catalog model's removal leaves using it, said after "Removed the files of {id}": the bindings and aliases of
+/// the local models named `id` (which answer that it is not downloaded until it is fetched again), and of those named
+/// its `family` (which open another of its variants meanwhile, plans/archive/ML-Helper.md H-6). Empty when nothing
+/// does.
+fn still_using(facade: &EntityFacade, id: &str, family: Option<&str>) -> Result<String, moqui_lib::error::Error> {
+    let Some(endpoint) = registry(facade).and_then(|registry| local_endpoint(&registry)) else {
+        return Ok(String::new());
+    };
+    let mut said = String::new();
+    let direct = references(facade, &model_rows_naming(facade, &endpoint, id)?)?;
+    if !direct.is_empty() {
+        said.push_str(&format!(
+            "; {} still {} it, answering that it is not downloaded until it is fetched again",
+            direct.join(", "),
+            if direct.len() == 1 { "uses" } else { "use" }
+        ));
+    }
+    if let Some(family) = family {
+        let through = references(facade, &model_rows_naming(facade, &endpoint, family)?)?;
+        if !through.is_empty() {
+            said.push_str(&format!(
+                "; {} {} its family {family}, which opens another of its variants meanwhile",
+                through.join(", "),
+                if through.len() == 1 { "uses" } else { "use" }
+            ));
+        }
+    }
+    Ok(said)
+}
+
+/// The ids of the `LlmModel` rows on `endpoint` that name `id` (a model's id, or a family's).
 fn model_rows_naming(facade: &EntityFacade, endpoint: &str, id: &str) -> Result<Vec<String>, moqui_lib::error::Error> {
     Ok(facade
         .find("moqui.llm.LlmModel")?
@@ -958,15 +1085,35 @@ pub(super) fn remove(parameters: &Parameters, facade: &EntityFacade) -> Out {
                 return Ok(BTreeMap::new());
             }
         }
+        let family = here.catalog.get(&id).and_then(|entry| entry.family.clone());
+        let still = still_using(facade, &id, family.as_deref())?;
         unload();
-        if let Err(error) = here.store.remove(&id) {
-            add_error(format!("The files of {id} were not removed: {error}"));
-            return Ok(BTreeMap::new());
-        }
+        let removed = match here.catalog.get(&id) {
+            Some(entry) => here.store.remove_entry(entry),
+            None => here.store.remove(&id).map(|()| Vec::new()),
+        };
+        let kept = match removed {
+            Ok(kept) => kept,
+            Err(error) => {
+                add_error(format!("The files of {id} were not removed: {error}"));
+                return Ok(BTreeMap::new());
+            }
+        };
         speeds(facade)?;
+        let kept = if kept.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; left in its files location, not being the catalog's: {}",
+                kept.iter()
+                    .map(|(file, why)| format!("{file} ({why})"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
         return Ok(out([(
             "removedText",
-            Value::string(format!("Removed the files of {id}")),
+            Value::string(format!("Removed the files of {id}{kept}{still}")),
         )]));
     }
     let Some(row) = all.iter().find(|row| row.id == id && row.is_hand()).cloned() else {
@@ -1080,4 +1227,90 @@ pub(super) fn unload(parameters: &Parameters, _facade: &EntityFacade) -> Out {
         }
     };
     Ok(out([("unloaded", count(engine.unload(&id) as u64))]))
+}
+
+/// `store#LocalModelFilesLocation` (AgentAdmin and ML_MODEL_ADMIN, checked by the caller): where catalog model
+/// `localModelId`'s files are read from, `filesLocation` checked ([`check_files_location`]) and kept resolved on its
+/// row, an empty one cleared (the store again); the running engine takes it at once, restarting its helper when what
+/// the helper reads changed. Refuses a model in no catalog and one being downloaded. Out: `filesLocation`, `filesText`.
+pub(super) fn files_location(parameters: &Parameters, facade: &EntityFacade) -> Out {
+    let Some(here) = Here::of_current() else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(id) = text(parameters, "localModelId") else {
+        add_error("localModelId is required");
+        return Ok(BTreeMap::new());
+    };
+    if here.catalog.get(&id).is_none() {
+        add_error(format!(
+            "{id} is in no model catalog: a files location is a catalog model's (one added from disk is read from its \
+             own location)"
+        ));
+        return Ok(BTreeMap::new());
+    }
+    if let Ok(engine) = &here.engine {
+        if matches!(engine.fetch_state(&id), Some(FetchState::Running(_))) {
+            add_error(format!(
+                "{id} is being downloaded: change where its files are once its download has ended"
+            ));
+            return Ok(BTreeMap::new());
+        }
+    }
+    // whether it is a mount point is recorded now, so a disk not mounted later is refused, never written beneath
+    let checked = match text(parameters, "filesLocation") {
+        None => None,
+        Some(location) => {
+            match files_location_for(&id, &location, None, &here.settings.runtime, &here.store, &here.catalog) {
+                Ok(own) => Some(own),
+                Err(why) => {
+                    add_error(why);
+                    return Ok(BTreeMap::new());
+                }
+            }
+        }
+    };
+    let resolved = checked.as_ref().map(|own| own.dir.display().to_string());
+    let mounted = checked.as_ref().is_some_and(|own| own.mount);
+    let _authz = disable_authz();
+    let mut row = match facade
+        .find(rows::LOCAL_MODEL)?
+        .eq("localModelId", Value::string(&id))
+        .use_cache(false)
+        .disable_authz()
+        .one()?
+    {
+        Some(row) => row,
+        None => {
+            let mut row = facade.make_value(rows::LOCAL_MODEL)?;
+            row.set("localModelId", Value::string(&id));
+            row
+        }
+    };
+    row.set("filesLocation", opt(resolved.as_ref()));
+    row.set(
+        "filesMounted",
+        opt(resolved.as_ref().map(|_| if mounted { "Y" } else { "N" })),
+    );
+    row.set("lastUpdatedByUserId", opt(current_user()));
+    row.create_or_update(facade)?;
+    match (&here.engine, here.catalog.get(&id)) {
+        (Ok(engine), _) => {
+            let taken = LocalModelRow {
+                id: id.clone(),
+                files_location: resolved.clone(),
+                files_mounted: Some(mounted),
+                ..LocalModelRow::default()
+            };
+            engine.apply_files_location(&id, Some(&taken));
+        }
+        (Err(_), Some(entry)) => {
+            here.store.set_files_location(entry, checked.map(Ok));
+        }
+        (Err(_), None) => {}
+    }
+    Ok(out([
+        ("filesLocation", opt(resolved)),
+        ("filesMounted", Value::Bool(mounted)),
+        ("filesText", Value::string(here.files_text(&id))),
+    ]))
 }

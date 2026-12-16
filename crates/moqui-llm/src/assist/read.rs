@@ -70,6 +70,7 @@ pub(super) fn pause_code(kind: PauseKind) -> &'static str {
         PauseKind::Auth => "auth",
         PauseKind::Budget => "budget",
         PauseKind::Worker => "worker",
+        PauseKind::Wait => "wait",
     }
 }
 
@@ -85,7 +86,7 @@ pub(super) fn drawer_agents(facade: &EntityFacade) -> Result<Vec<(AgentDef, Enti
 }
 
 /// The agents the user may use on `surface`: not disabled, serving it, in id order.
-pub(super) fn surface_agents(
+pub(crate) fn surface_agents(
     facade: &EntityFacade,
     surface: Surface,
 ) -> Result<Vec<(AgentDef, EntityValue)>, DrawerError> {
@@ -130,10 +131,15 @@ pub(super) fn bootstrap(caller: &Caller) -> Answer {
     let agent_list: Vec<Json> = agents
         .iter()
         .map(|(agent, row)| {
-            let tiers: Vec<&str> = registry
-                .usable_tiers(agent.local_only)
-                .into_iter()
-                .map(|tier| tier.as_str())
+            let usable = registry.usable_tiers(crate::run::step::keeps_local(&registry, agent));
+            let tiers: Vec<&str> = usable.iter().map(|tier| tier.as_str()).collect();
+            // whether the agent's model is sent images, so the composer says so before one is sent to a model that is not
+            let sees = |tier| {
+                crate::run::step::target_of_agent(&registry, agent, tier).map_or(true, |target| target.sees_images())
+            };
+            let sees_by_tier: serde_json::Map<String, Json> = usable
+                .iter()
+                .map(|tier| (tier.as_str().to_string(), json!(sees(Some(*tier)))))
                 .collect();
             // the user's own name for Assist (crate::name), else the agent's
             let user_name = (agent.agent_id == crate::name::AGENT_ID)
@@ -151,9 +157,13 @@ pub(super) fn bootstrap(caller: &Caller) -> Answer {
                 "tier": agent.tier.map(|tier| tier.as_str()),
                 "tierFixed": agent.tier.is_some(),
                 "tiers": tiers,
+                "sees": sees(None),
+                "seesByTier": sees_by_tier,
                 // the canvas dialects the drawer offers this agent (built here, with the drawer's capability, and the agent's)
                 "dialects": dialects_of(agent),
                 "startPath": agent.start_path,
+                // the modes the user may choose; empty is Manual only, with no chip
+                "modes": super::mode::names(agent),
             })
         })
         .collect();
@@ -164,14 +174,17 @@ pub(super) fn bootstrap(caller: &Caller) -> Answer {
         .map(|(agent, _)| agent.agent_id.clone());
     let conf = llm.conf();
     let transcribe = registry.bindings.contains_key("transcribe") && registry.resolve_feature("transcribe").is_ok();
+    let speak = registry.bindings.contains_key(crate::speak::FEATURE)
+        && registry.resolve_feature(crate::speak::FEATURE).is_ok();
     let username = moqui_core::user::current_username().ok().flatten();
-    let locale = moqui_core::user::locale().ok().flatten();
+    // the user's choice, else the browser's, else the server's (instance@default-locale), as every screen
+    let locale = Some(moqui_core::l10n::locale());
     Ok(json!({
         "user": {
             "userId": caller.user_id,
             "username": username,
             "locale": locale,
-            "timeZone": moqui_core::user::time_zone().ok().flatten(),
+            "timeZone": moqui_core::l10n::time_zone().iana_name().unwrap_or("UTC"),
             "weekStart": super::state::week_start(locale.as_deref().unwrap_or_default()),
         },
         "agents": agent_list,
@@ -188,13 +201,15 @@ pub(super) fn bootstrap(caller: &Caller) -> Answer {
             // dictation through the model bound to transcribe; else the browser's speech API only when the admin allows it
             "transcribe": transcribe,
             "browserDictation": !transcribe && conf.assist.browser_dictation,
+            // reading answers aloud through the model bound to speak (POST speak)
+            "speak": speak,
             "textActions": registry.resolve(&crate::registry::Want {
                 feature: Some("text-action"),
                 tier: Some(crate::conf::Tier::Fast),
                 ..crate::registry::Want::default()
             }).is_ok(),
             // what a Translate may target, the user's language first (the text action proposal's select)
-            "languages": languages(moqui_core::user::locale().ok().flatten().as_deref()),
+            "languages": languages(Some(&moqui_core::l10n::locale())),
             "saveSkill": caller.has_permission(crate::skills::learn::AUTHOR_PERMISSION),
             "memory": true,
             "admin": caller.has_permission("AgentAdmin"),
@@ -206,7 +221,9 @@ pub(super) fn bootstrap(caller: &Caller) -> Answer {
             "maxFormValues": super::state::MAX_FORM_VALUES,
             "maxValueChars": super::state::MAX_VALUE_CHARS,
             "approvalTtlMinutes": conf.limits.approval_ttl_minutes,
-            "maxSteps": conf.limits.max_steps,
+            "planTtlMinutes": conf.limits.plan_ttl_minutes,
+            // the user's Turns allowed, else the conf's (an agent may set its own)
+            "maxSteps": crate::turns::user_turns(&caller.user_id, &conf.limits).unwrap_or(conf.limits.max_steps),
             "maxRunSeconds": conf.limits.max_run_seconds,
             "maxAttachmentBytes": conf.assist.max_attachment_bytes,
             "maxAttachments": conf.assist.max_attachments,
@@ -319,7 +336,8 @@ pub(super) fn conversations(caller: &Caller, params: &Params) -> Answer {
         "all" => {}
         "running" | "waiting" => {
             let states: Vec<RunState> = if filter == "running" {
-                vec![RunState::Submitted, RunState::Working]
+                // and one that waits for a command, which is at work
+                vec![RunState::Submitted, RunState::Working, RunState::InputRequired]
             } else {
                 vec![RunState::InputRequired, RunState::AuthRequired]
             };
@@ -337,6 +355,7 @@ pub(super) fn conversations(caller: &Caller, params: &Params) -> Answer {
             let ids: Vec<Value> = active
                 .values()
                 .iter()
+                .filter(|row| RunRow::of(row).waits_for_user() == (filter == "waiting"))
                 .filter_map(|row| text_of(row, "runId"))
                 .map(Value::string)
                 .collect();
@@ -399,7 +418,7 @@ pub(super) fn conversations(caller: &Caller, params: &Params) -> Answer {
                 "statusId": text_of(row, "statusId"),
                 "activeRunId": active.map(|run| run.run_id.clone()),
                 "activeRunState": active.map(|run| run.state.wire()),
-                "waiting": active.is_some_and(|run| run.state.is_paused()),
+                "waiting": active.is_some_and(|run| run.waits_for_user()),
                 "lastMessageDate": millis(row, "lastMessageDate"),
                 "createdDate": millis(row, "createdDate"),
                 "recordEntityName": text_of(row, "recordEntityName"),
@@ -430,6 +449,8 @@ fn run_json(run: &RunRow, row: Option<&EntityValue>, admin: bool) -> Json {
         "outputTokens": run.output_tokens,
         "activeSeconds": run.active_seconds,
         "tier": run.tier.map(|tier| tier.as_str()),
+        // the mode it started with
+        "mode": run.mode.as_str(),
         "errorCode": field("errorCode"),
         "errorText": field("errorText"),
         "cost": if admin { json!(run.cost.to_string()) } else { Json::Null },
@@ -442,13 +463,7 @@ pub(super) fn approval_card(row: &EntityValue, tool: Option<&str>, can_preview: 
     let mut card = view.to_json();
     card["tool"] = json!(tool);
     // a tool call's write (another system's, a canvas Mutation) has no sim preview
-    card["canPreview"] = json!(
-        can_preview
-            && !matches!(
-                view.target_kind,
-                approval::TargetKind::Tool | approval::TargetKind::File
-            )
-    );
+    card["canPreview"] = json!(can_preview && view.target_kind.in_sim());
     card
 }
 
@@ -539,9 +554,17 @@ fn json_field(row: &EntityValue, field: &str) -> Json {
         .unwrap_or(Json::Null)
 }
 
+/// The images a part's data names, as `of` reads them.
+fn data_images(
+    part: &EntityValue,
+    of: impl Fn(&serde_json::Map<String, Json>) -> Vec<crate::images::ImageRef>,
+) -> Vec<crate::images::ImageRef> {
+    json_field(part, "dataJson").as_object().map(of).unwrap_or_default()
+}
+
 /// The part of a message as the thread shows it. A tool call with an approval carries the approval as it stands
 /// (`decided`: id, status, summary), so a decided card is drawn collapsed after a reload or in another tab.
-fn part_json(
+pub(crate) fn part_json(
     part: &EntityValue,
     calls: &HashMap<String, EntityValue>,
     decided: &HashMap<String, Json>,
@@ -573,6 +596,7 @@ fn part_json(
                 "toolCallId": tool_call_id,
                 "name": data.get("name").and_then(Json::as_str),
                 "arguments": arguments,
+                "title": data.get("title"),
                 "status": call.and_then(|call| text_of(call, "statusId")),
                 "classification": classification,
                 "approvalId": approval_id,
@@ -590,7 +614,9 @@ fn part_json(
                 "toolCallId": text_of(part, "toolCallId"),
                 "name": meta.get("name"),
                 "isError": meta.get("isError").and_then(Json::as_bool).unwrap_or(false),
+                "brief": meta.get("brief"),
                 "text": cut(&crate::usage::redact(&text, extra_keys), STEP_TEXT_CHARS),
+                "images": super::pictures::shown(&data_images(part, crate::images::of_result)),
             })
         }
         "AgpkFile" => {
@@ -604,6 +630,8 @@ fn part_json(
                 "mediaType": text_of(part, "mediaType"),
                 "size": data.get("size"),
                 "fileUrl": text_of(part, "fileUrl"),
+                "image": super::pictures::shown(&data_images(part, |data| crate::images::of_file(data).into_iter().collect()))
+                    .get(0),
             })
         }
         _ => json!({"part": seq, "kind": "data", "data": json_field(part, "dataJson")}),
@@ -669,6 +697,8 @@ pub(super) fn conversation(caller: &Caller, params: &Params) -> Answer {
     // the messages: the newest `limit` (before `beforeSeq`), in order
     let mut find = quietly(|| facade.find(run::MESSAGE))?
         .eq("conversationId", Value::string(&conversation_id))
+        // the notes that tell the model its mode are not the user's nor the agent's words
+        .condition(Condition::not_equals("role", Value::string(run::mode_note::ROLE)))
         .disable_authz();
     if let Some(before) = before {
         find = find.condition(Condition::less("messageSeq", Value::I64(before)));
@@ -729,6 +759,12 @@ pub(super) fn conversation(caller: &Caller, params: &Params) -> Answer {
                 .disable_authz()
                 .list()
         })?;
+        // the denials of Auto-approve the user allowed once
+        let allowed: BTreeSet<String> = rows
+            .values()
+            .iter()
+            .filter_map(|row| text_of(row, "allowsApprovalId"))
+            .collect();
         for approval_row in rows.values() {
             if let Some(id) = text_of(approval_row, "approvalId") {
                 approval_rows.insert(id, approval_row.clone());
@@ -741,8 +777,13 @@ pub(super) fn conversation(caller: &Caller, params: &Params) -> Answer {
                 approvals.push(card);
             } else if let Some(id) = text_of(approval_row, "approvalId") {
                 let compact = json!({"approvalId": card["approvalId"], "runId": card["runId"], "toolCallId": card["toolCallId"],
-                    "classification": card["classification"], "targetName": card["targetName"], "summary": card["summary"],
-                    "status": card["status"], "decisionChannel": card["decisionChannel"]});
+                    "classification": card["classification"], "targetKind": card["targetKind"], "targetName": card["targetName"],
+                    "summary": card["summary"],
+                    "status": card["status"], "decisionChannel": card["decisionChannel"], "auto": card["auto"]});
+                let mut compact = compact;
+                if allowed.contains(&id) {
+                    compact["allowedOnce"] = json!(true);
+                }
                 decided.insert(id, compact);
             }
         }
@@ -861,6 +902,8 @@ pub(super) fn conversation(caller: &Caller, params: &Params) -> Answer {
             "memoryCreate": text_of(&row, "memoryCreate").map(|flag| flag == "Y"),
             // the user asked for its earlier messages to be summarized by the next run (POST summarize)
             "summarizeNext": text_of(&row, "summarizeNext").as_deref() == Some("Y"),
+            "mode": super::mode::now(caller, &row)?,
+            "modes": super::mode::of_conversation(caller, &row),
         },
         "activeRun": active,
         "runs": runs,
@@ -873,7 +916,9 @@ pub(super) fn conversation(caller: &Caller, params: &Params) -> Answer {
             "queued": queued,
         },
         "canvas": super::canvas::conversation_canvas(caller, &conversation_id),
-        "context": context_meter(caller, &run_ids),
+        "plan": crate::tools::plan::of_conversation(facade, &conversation_id),
+        "openPlans": crate::tools::plan::open_of_conversation(facade, &conversation_id),
+        "context": context_meter(caller, &run_ids, text_of(&row, "agentId").as_deref()),
         "memory": memory_gate(caller, &conversation_id),
         "follow": {
             "clientId": follow_client,
@@ -884,9 +929,11 @@ pub(super) fn conversation(caller: &Caller, params: &Params) -> Answer {
 }
 
 /// The context meter (plan 4.11): the tokens of the conversation's last model call (its prompt and its reply) against
-/// the window of its model: `{usedTokens, windowTokens, budgetTokens, percent, compactAt, modelId, estimated}`, or null
-/// before any call. A read that fails is logged and gives null.
-fn context_meter(caller: &Caller, run_ids: &[Value]) -> Json {
+/// the window of its model: `{usedTokens, windowTokens, budgetTokens, percent, compactAt, modelId, estimated,
+/// agentWindowTokens, short}`, or null before any call. `agentWindowTokens` is the window the conversation's agent needs
+/// (its `minContextWindow`), assumed when the model gives none; `short` is true when the model's own window is less. A
+/// read that fails is logged and gives null.
+fn context_meter(caller: &Caller, run_ids: &[Value], agent_id: Option<&str>) -> Json {
     if run_ids.is_empty() {
         return Json::Null;
     }
@@ -926,7 +973,14 @@ fn context_meter(caller: &Caller, run_ids: &[Value]) -> Json {
         .and_then(|id| registry.models.get(id))
         .map(|model| model.conf.clone());
     let model = model.unwrap_or_else(|| crate::conf::ModelConf::new("", "", ""));
-    let window = crate::tokens::Window::for_model(&model, None, false);
+    let agent_window = agent_id
+        .and_then(|id| {
+            quietly(|| crate::run::AgentDef::load(&caller.facade, id))
+                .ok()
+                .flatten()
+        })
+        .and_then(|agent| agent.min_context_window);
+    let window = crate::tokens::Window::for_agent(&model, None, false, agent_window);
     let percent = (used * 100).checked_div(window.budget).unwrap_or(0).min(999);
     json!({
         "usedTokens": used,
@@ -936,6 +990,8 @@ fn context_meter(caller: &Caller, run_ids: &[Value]) -> Json {
         "compactAt": window.high,
         "modelId": model_id,
         "estimated": text_of(call, "usageEstimated").as_deref() == Some("Y"),
+        "agentWindowTokens": agent_window,
+        "short": agent_window.is_some_and(|needed| window.context < needed),
     })
 }
 
@@ -1011,6 +1067,12 @@ pub(super) fn tasks(caller: &Caller) -> Answer {
     let failed = recent(vec![RunState::Failed], Some(now - 7 * 86_400_000), 20)?;
     let done = recent(vec![RunState::Completed], Some(now - 86_400_000), 20)?;
     let waiting_runs = recent(vec![RunState::InputRequired, RunState::AuthRequired], None, 100)?;
+    // one that waits for a command goes on by itself: it is at work
+    let commands: Vec<&EntityValue> = waiting_runs
+        .values()
+        .iter()
+        .filter(|row| RunRow::of(row).pause_kind == Some(PauseKind::Wait))
+        .collect();
 
     let mut run_ids: Vec<String> = Vec::new();
     for rows in [&approvals, &questions, &handoffs] {
@@ -1070,9 +1132,8 @@ pub(super) fn tasks(caller: &Caller) -> Answer {
         item["surface"] = surface;
         waiting.push(item);
     }
-    let run_items = |rows: &moqui_core::entity::EntityList| -> Vec<Json> {
-        rows.values()
-            .iter()
+    let run_items = |rows: &[&EntityValue]| -> Vec<Json> {
+        rows.iter()
             .map(|row| {
                 let run = RunRow::of(row);
                 let (conversation_id, title, surface) = context(Some(run.run_id.clone()));
@@ -1087,14 +1148,15 @@ pub(super) fn tasks(caller: &Caller) -> Answer {
             .collect()
     };
     let count = waiting.len();
+    let at_work: Vec<&EntityValue> = running.values().iter().chain(commands).collect();
     Ok(json!({
         "waiting": waiting,
-        "running": run_items(&running),
-        "failed": run_items(&failed),
-        "done": run_items(&done),
+        "running": run_items(&at_work),
+        "failed": run_items(&failed.values().iter().collect::<Vec<_>>()),
+        "done": run_items(&done.values().iter().collect::<Vec<_>>()),
         // threads started by triggered agents come with phase 13.9
         "inbox": Json::Array(Vec::new()),
-        "counts": {"waiting": count, "running": running.values().len()},
+        "counts": {"waiting": count, "running": at_work.len()},
     }))
 }
 

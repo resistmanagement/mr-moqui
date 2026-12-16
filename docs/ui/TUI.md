@@ -164,9 +164,9 @@ session is found only by its own user. It ends on `close`, or after 10 minutes w
 | `go <path[?query]>` | go to a screen |
 | `focus <element>` | move the focus |
 | `set <element> <value>` | replace a field's value; a drop-down takes a choice's value or label and chooses it as a person does, so its dependent fields follow; a radio takes an option's value or label. `set <element>` alone, or with `""` as its value, empties it (over ssh, quote it from the local shell: `'""'`) |
-| `do <element>` | focus and press Enter: a button, link, dialog button, menu (a submit button by its text); a subscreen tab by its title (one past the ninth too, which has no number key); with a confirm open, `do Yes` answers it |
+| `do <element>` | focus and press Enter: a button, link, dialog button, menu (a submit button by its text); a subscreen tab by its title (one past the ninth too, which has no number key); a tree's row by its path or text (a path opens the folders on its way; a folder opens or closes); with a confirm open, `do Yes` answers it. An editor (`code`) only takes the focus, since Enter writes in it |
 | `do Find [list]` | open a list's find fields (as `f` on the list), and with the find open, find: the list again with the fields set, each with its own operator, and none of an empty field's flags |
-| `find <text>` | move to the text on the screen, a list or tree row's included (it becomes the current row), and a button menu by its items; then `key Right` follows the row's link (an agent's keys are Classic unless `--keys modern`). A subscreen tab is no stop: `find` names it and how it opens |
+| `find <text>` | move to the text on the screen, a list or tree row's included (it becomes the current row), an editor's whole text (the line comes into view; then `key PageDown`), and a button menu by its items; then `key Right` follows the row's link (an agent's keys are Classic unless `--keys modern`). A subscreen tab is no stop: `find` names it and how it opens |
 | `elements` | the focusable elements: number, kind, id, label, value, and required, changed or error marks, and the screen's key that presses one (`[key h]`, `"key"` in JSON) |
 | `size <cols>x<rows>` | the drawing size; a tall one shows a long list whole (the page size follows the rows) |
 | `format text\|json` | the answers' form; `--json` on one command for that one |
@@ -271,13 +271,13 @@ The keys that differ:
 | Esc | Close the top dialog, list or row editor; with nothing open, the palette | Close the top dialog or list; else clear the message; else leave the edits, after asking (F12 too) |
 | Previous / next page | PgUp / PgDn | F7 / F8, PgUp / PgDn |
 | Prompt: a drop-down's list, a date's picker, a text find's operator | F4, Alt+Down | F4 |
-| The palette | Ctrl+K, Ctrl+P, `:` | Ctrl+K, `:` |
+| The palette (a typed path, `/apps/...`, is its first row, Go to) | Ctrl+K, Ctrl+P, `:` | Ctrl+K, `:` |
 | Go to a path (`/apps/...`) or a menu title; with the apps' go-to chords, `g` then the chord's key (`g /` the path) | `g`, Ctrl+G | `g` |
 | Find text on the screen, then the next and previous match | Ctrl+F, `/`; F3, `n`; Shift+F3, `N` | `/`; `n`; `N` |
 | Quick create (with the screen's record, as the browser's +: `recordEntity`, `recordId`, `recordTitle` from its `context`; a kind that needs a record only on a screen with one) | `+` | F6, `+` |
 | Select all rows | Ctrl+A, `*` | `*` |
 
-**Screen keys** (plans/MR-Upgrade-Framework.md F2). A `link`, `container-dialog`, `dynamic-dialog` or `submit` with a
+**Screen keys** (plans/archive/MR-Upgrade-Framework.md F2). A `link`, `container-dialog`, `dynamic-dialog` or `submit` with a
 `shortcut` (one character; a capital is the letter with Shift) is pressed by that key, as Enter on it would: the link
 followed, the dialog opened, the form submitted, with its confirmation. The keys of the screen act on the screen; those in a
 dialog act while that dialog is open; an item of a button menu is picked by its key while the menu (or F10) is open. The
@@ -482,7 +482,7 @@ Leaving a changed form (a link, Back, Ctrl+Q) asks: Stay, Discard or Save. A but
 No or Yes, starting at No.
 
 A form in a dialog closes the dialog when it saves, and the screen loads again or goes where the answer says. A dialog
-with `keep-open` (plans/MR-Upgrade-Framework.md F7), for a run of entries, stays: the form's fields go back to their
+with `keep-open` (plans/archive/MR-Upgrade-Framework.md F7), for a run of entries, stays: the form's fields go back to their
 first values but those named in `keep-values` (a party, a date), the form's `focus-field` (else its first field) takes
 the focus, the answer's message is
 on the message line, and the screen loads again on the screen shown (never the answer's), so its list shows the new
@@ -503,7 +503,12 @@ header's box is remembered on each of the record's subscreens) and the box's id,
 
 A screen with a record (its `context`) is posted once for each record and screen to `/apps/recentRecord`, as the browser's
 shell posts it, so an app home's `recent-records` lists what the user opened in either client; `saved-find-pins` and
-`recent-records` draw as a section of links ([Qvt-Client](Qvt-Client.md), Home pins and recent records).
+`recent-records` draw as a section of links ([Qvt-Client](Qvt-Client.md), Home pins and recent records). The palette's
+Recent is the same list (`/apps/recentRecords`, the records the user may still see, newest first; at most 8 rows, each the
+record's title under its app's title, to its screen), asked as the palette opens once the answer is a minute old, in the
+background: the palette shows what it has and never waits, and an answer that comes while it is open is shown from its next
+opening. A record shown goes first at once; the record of the screen shown is left out. With no answer yet, or an empty
+one, Recent is the screens the session went to.
 
 A form-list's first, second and last rows with a transition of their own (`transition-last-row`: an entry list's add row)
 are forms after the list, their fields on one line under the columns' titles, posting to that transition with the row's
@@ -574,7 +579,7 @@ The client measures the canvas: the terminal less a docked drawer. The width cla
 | Class | Canvas columns | What changes |
 | --- | --- | --- |
 | xs | under 80 | A form narrower than 40 columns puts its labels above the values (one of 40 or more keeps label and value on a line); dialogs are full screen; the mobile column set is asked for |
-| sm | 80–119 | One column of boxes; a `field-row` keeps its cells side by side while each has its label and 24 columns; a row of short parts (a `field-row-big`'s title, label widgets, untitled inputs: a phone's `+ [1] - [702] - [555-1234]`) is one line, the title in the label column, wrapping where it does not fit |
+| sm | 80–119 | One column of boxes; a `field-row` keeps its cells side by side while each has its label and 24 columns; a row of short parts (a `field-row-big`'s title, label widgets, untitled inputs: a phone's `+ [1] - [702] - [555-1234]`) is one line, the title in the label column, wrapping where it does not fit; so is one field's widgets (an input and a label widget, `Pick . . : [4] of 4 · scan or type`), its title once in the label column |
 | md | 120–179 | Two columns: `row-col md` and `lg` sizes apply; panels and splits show their sides |
 | lg | 180–239 | As md, three columns where `row-col lg="4"` asks |
 | xl | 240 and up | As lg |
@@ -805,11 +810,11 @@ for your approval, …) and the composer.
 | --- | --- |
 | Enter | In the composer: send. On a card: review it |
 | F4 | The composer in a box of several lines; Alt+Enter (or Ctrl+S) sends, Esc puts the text back in the composer |
-| Tab, Shift+Tab | Composer, cards (when any wait), transcript |
+| Tab, Shift+Tab | Composer, cards (when any wait), transcript; in the composer Shift+Tab is the mode's, for an agent that has modes |
 | Up, Down, PgUp, PgDn | On the cards: the next card. In the transcript: scroll |
 | `o` | The conversation's canvas in the browser (the screen's address with `?assist=`) |
 | Alt+X | Stop the run; what it wrote so far stays |
-| F10 | New conversation, History, Tasks (what waits for the user across surfaces), Agent, Follow on or off |
+| F10 | New conversation, History, Tasks (what waits for the user across surfaces), Agent, Follow on or off, Mode, Settings |
 | Esc | The keys back to the screen; F2 again closes the pane |
 
 A message is a turn with `surface=tui`, a client id made once per session, a message id per message, the page version
@@ -841,6 +846,24 @@ Skip) is refused with 403 `decider_ticket` and the pane asks for the password, t
 the account has one (`POST deciderTicket`); the server's ticket, bound to the user and to that key and held ten minutes in
 the server's memory, then rides on each decision, which counts as the terminal's. A question card lists its options (the recommended one marked), Enter offers them and "Other:
 type an answer" when the question takes text.
+
+**The mode and plans** (docs/ai/Assist.md "Modes"; `assist/plan.rs`, `session/assist_modes.rs`). For an agent with modes
+the composer's line begins with the mode, `Plan ▸ `. Shift+Tab in the composer goes to the next, and so do F10 › Mode, `/mode
+manual|plan` and `/plan`; `/plan <text>` also sends the text. The message line says what the mode does, and while a run works
+that it holds from the next step. A mode chosen before the first message goes with it. The mode shown is the conversation's on the server, read again when
+another client chose one. The composer takes `/new` and `/help`
+too, and shows the commands while one is typed.
+
+**Auto-approve** (docs/ai/Assist.md "Auto-approve"; `session/assist_auto.rs`), where the server lists it: a confirmation says what it
+is before its first use in a session, and only Yes turns it on. Under a step it let through is `auto:` with the reason, and under a
+denied one why; `/allow` shows the call denied last and, on a Yes, lets exactly that one through once (over `moqui tui
+--server` with the password, as a decision). A card it asks with has the reason, and a line says when its denials ended it. The
+composer takes no bracketed paste, so a message here is what the user typed.
+
+A plan that waits is in the thread as written, with its card under it. Enter reviews it: **Approve, ask for each change** (for
+Assist **Approve, show me each step**), **Approve, auto-approve** where the server offers it, or **Keep planning**, which asks
+what should change. Approved, its steps end the thread, `[x]` for one that is done. A plan is edited in its file or in the
+browser. A write that Plan refused is a step that says `not done, Plan is on`.
 
 **Not in the terminal.** Canvases are not drawn (the canvas line and `o` open the browser), nor Markdown in the answers
 (they show as written), record chips, attachments, dictation, suggested prompts, response actions, thumbs, the approval's

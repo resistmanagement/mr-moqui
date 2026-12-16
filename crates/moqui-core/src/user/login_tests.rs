@@ -860,8 +860,8 @@ fn a_login_once_the_account_is_known_leaves_one_history_row_a_minute() {
     session::reset_session();
 }
 
-/// SEC-WEB-85: the history's key is only the user and `fromDate`, so a failure and a success of one user in the same
-/// millisecond take one after the other and both rows are kept (the success's starts the new-device notice).
+/// SEC-WEB-85: a failure and a success of one user in the same millisecond are both kept (the success's starts the
+/// new-device notice): each row has an id of its own (plans/Data-Model-Review.md, fault B10).
 #[test]
 fn a_failure_and_a_success_in_one_millisecond_leave_two_history_rows() {
     let (ctx, facade) = open_ctx();
@@ -883,9 +883,8 @@ fn a_failure_and_a_success_in_one_millisecond_leave_two_history_rows() {
     let mut kinds: Vec<String> = rows.iter().map(|row| text(row, "successfulLogin")).collect();
     kinds.sort();
     assert_eq!(kinds, ["N", "Y"]);
-    // the key: the test database does not refuse a second row with one, a real one does
-    let keys: Vec<Option<Value>> = rows.iter().map(|row| row.get("fromDate").cloned()).collect();
-    assert_ne!(keys[0], keys[1], "{keys:?}");
+    let keys: Vec<String> = rows.iter().map(|row| text(row, "userLoginHistoryId")).collect();
+    assert!(!keys[0].is_empty() && keys[0] != keys[1], "{keys:?}");
     logout().unwrap();
     session::reset_session();
 }
@@ -1465,7 +1464,8 @@ fn change_password_stores_argon2_and_rejects_history() {
     let (ctx, facade) = open_ctx();
     let _guard = ctx.enter();
     create_user(&facade, "ada", "Secret1!", |_| {});
-    for millis in 1..=5 {
+    // Two distinct history entries can share a date. Evict just the oldest by id.
+    for millis in [1, 1, 2, 3, 4] {
         let mut row = facade.make_value(PASSWORD_HISTORY).unwrap();
         row.set("userId", Value::string("ada"));
         row.set("fromDate", stamp(millis));
@@ -1487,7 +1487,14 @@ fn change_password_stores_argon2_and_rejects_history() {
         .list()
         .unwrap();
     assert_eq!(history.len(), 5);
-    assert!(history.iter().all(|row| field_millis(row, "fromDate") != Some(1)));
+    assert_eq!(
+        history
+            .iter()
+            .filter(|row| field_millis(row, "fromDate") == Some(1))
+            .count(),
+        1
+    );
+    assert!(history.iter().all(|row| !text(row, "userPasswordHistoryId").is_empty()));
     let current = change_password("ada", "Secret2!").unwrap_err();
     assert!(current.to_string().contains("current"), "{current}");
     let reused = change_password("ada", "Secret1!").unwrap_err();

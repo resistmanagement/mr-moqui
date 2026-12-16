@@ -1,12 +1,12 @@
-// The record pass fixes of MR Upgrade in a real page (plans/MR-Upgrade-Framework.md, Fixes from the record passes): the keys of
+// The record pass fixes of MR Upgrade in a real page (plans/archive/MR-Upgrade-Framework.md, Fixes from the record passes): the keys of
 // dialogs and of a status bar, _openDialog, a box's memory, focus-field and a keep-open dialog's fresh form.
 spec({ server: false, timeout: 60 })
 
-// MR Upgrade, fixes from the record passes (plans/MR-Upgrade-Framework.md): in a real page the keys of a dynamic-dialog, of a
+// MR Upgrade, fixes from the record passes (plans/archive/MR-Upgrade-Framework.md): in a real page the keys of a dynamic-dialog, of a
 // container-dialog in a section of a tab panel and of a status-bar's buttons open them as their clicks do; a capital key is the
 // character typed (Shift, or Caps Lock, or a key event of "B" alone), so Caps Lock's b is not the small b's; _openDialog in the
 // screen's query opens the dialog it names as it is made; a box with an id opens as the user left it on that screen.
-feature("the dialogs' and a status bar's keys open them, a capital by the character typed, _openDialog opens one, a box remembers", {
+feature("the dialogs' and a status bar's keys open them, a capital by the character typed, _openDialog opens one, a box remembers, a .qvue list is a grid", {
     expect() {
         const page = browser.newPage({ viewport: { width: 1200, height: 800 } })
         // the dynamic dialog's screen is not served here
@@ -24,16 +24,24 @@ feature("the dialogs' and a status bar's keys open them, a capital by the charac
             <m-container-dialog v-if="asked" id="ReviewDialog" button-text="Review"><div id="review-body">review</div></m-container-dialog>
             <m-container-box v-if="boxes" id="MoreBox" title="More" :initial-open="false"><div id="more-body">more</div></m-container-box>
             <m-container-box v-if="boxes" id="KeyBox" memory-key="s1abc" title="Key" :initial-open="false"><div id="key-body">key</div></m-container-box>
+            <m-form-list name="Lines" :rows="[{a:'one'},{a:'two'}]" skip-form selection header-form>
+              <template v-slot:[hf]><input name="a"></template>
+              <template v-slot:header><div class="th">A</div><div>B</div></template>
+              <template v-slot:row="{fields}"><div class="td">{{fields.a}}</div><div>x</div></template>
+            </m-form-list>
+            <m-form-list name="Plain" :rows="[{a:'one'},{a:'two'}]" skip-form>
+              <template v-slot:row="{fields}"><div class="td">{{fields.a}}</div></template>
+            </m-form-list>
             </div><script src="/libs/vue/vue.global.prod.js"></script><script src="/libs/quasar/quasar.umd.prod.js"></script>
             <script src="/js/MoquiLib.js"></script><script src="/js/WebrootVue.qvt.js"></script><script>
             Quasar.QDialog.props.transitionDuration.default=0;
             window.posted=[];
             window.fetch=async(url,init)=>{ if(String(url)==='/status'){posted.push(Object.fromEntries(init.body.entries()));return new Response('{}',{status:200});} return new Response('',{status:404}); };
             localStorage.removeItem('moqui.boxOpen');
-            const app=Vue.createApp({data(){return {appRootPath:'',moquiSessionToken:'t',loading:0,tab:'one',asked:false,boxes:true,currentPath:'/qapps/app/Supplier',
+            const app=Vue.createApp({data(){return {appRootPath:'',moquiSessionToken:'t',loading:0,tab:'one',asked:false,boxes:true,hf:'headerForm',currentPath:'/qapps/app/Supplier',
                 currentParameters:{}};},methods:{getCsrfToken(){},addNotify(){},addContainer(){},removeContainer(){}}});
             app.use(Quasar,{plugins:moqui.qvt.quasarPlugins(Quasar)});app.config.globalProperties.moqui=moqui;
-            ['m-form','m-dialog','m-container-dialog','m-dynamic-dialog','m-status-bar','m-container-box'].forEach(name=>app.component(name,moqui.qvt.components[name]));
+            ['m-form','m-dialog','m-container-dialog','m-dynamic-dialog','m-status-bar','m-container-box','m-form-list','m-form-link','m-form-paginate','m-form-go-page'].forEach(name=>app.component(name,moqui.qvt.components[name]));
             moqui.keymap.screenDoc=document;
             document.addEventListener('keydown',(e)=>moqui.keymap.handle(e));
             window.vm=moqui.webrootVue=app.mount('#app');
@@ -109,23 +117,55 @@ feature("the dialogs' and a status bar's keys open them, a capital by the charac
         page.evaluate(() => { document.querySelector('#KeyBox .m-box-toggle').click(); return true })
         assert.equal(page.evaluate(() => moqui.boxMemory.get('s1abc', 'KeyBox')), false)
         assert.equal(page.evaluate(() => moqui.boxMemory.get('/qapps/app/Supplier', 'KeyBox')), null)
+        // a .qvue's list (m-form-list) is a grid as the macros' are: its own parts and the slots' cells by their roles, its header
+        // find form before the grid; with selection the checked rows are aria-selected and the keys' row aria-current, else the
+        // keys' row is aria-selected, as the focus moves
+        const grid = (id) => page.evaluate((id) => {
+            const table = document.getElementById(id + '_table');
+            const roles = (list) => list.map((el) => el.getAttribute('role')).join(',');
+            const rows = Array.from(table.querySelectorAll('.tbody > [role="row"]'));
+            const attr = (name) => rows.map((row) => row.getAttribute(name)).join(',');
+            return { grid: table.getAttribute('role'), multi: table.getAttribute('aria-multiselectable'), groups: roles(Array.from(table.children)),
+                head: roles(Array.from(table.querySelectorAll('.thead > [role="row"] > *'))), form: !!table.querySelector('form'),
+                cells: rows.map((row) => roles(Array.from(row.children))), selected: attr('aria-selected'), current: attr('aria-current') };
+        }, id)
+        assert.deepEqual(grid('Lines'), { grid: 'grid', multi: 'true', groups: 'rowgroup,rowgroup', head: 'columnheader,columnheader,columnheader',
+            form: false, cells: ['gridcell,gridcell,gridcell', 'gridcell,gridcell,gridcell'], selected: 'false,false', current: 'true,' })
+        assert.equal(page.evaluate(() => !!document.querySelector('form input[name="a"]')), true)
+        page.evaluate(() => { document.querySelector('#Lines_table .tbody .tr').focus(); return true })
+        page.keyboard.press("ArrowDown")
+        page.waitFor(() => document.activeElement === document.querySelectorAll('#Lines_table .tbody .tr')[1])
+        // Space checks the row, which keeps the focus (the check box's own Space would uncheck it again)
+        page.keyboard.press("Space")
+        page.waitFor(() => document.querySelectorAll('#Lines_table .tbody .tr')[1].getAttribute('aria-selected') === 'true')
+        assert.deepEqual([grid('Lines').selected, grid('Lines').current], ['false,true', ',true'])
+        assert.equal(page.evaluate(() => document.activeElement === document.querySelectorAll('#Lines_table .tbody .tr')[1]), true)
+        assert.deepEqual([grid('Plain').multi, grid('Plain').selected, grid('Plain').current], [null, 'true,false', ','])
+        page.evaluate(() => { document.querySelector('#Plain_table .tbody .tr').focus(); return true })
+        page.keyboard.press("ArrowDown")
+        page.waitFor(() => document.activeElement === document.querySelectorAll('#Plain_table .tbody .tr')[1])
+        assert.equal(grid('Plain').selected, 'false,true')
     },
 })
 
-// The entry row and a keep-open dialog (plans/MR-Upgrade-Framework.md): a form's focus-field naming a drop-down focuses its search
-// input (its name is on a hidden input); after a submit the screen answered with itself, the form drawn again takes the cursor and
-// another form's focus-field does not; a keep-open dialog's form starts again with no Required shown on its emptied fields.
+// The entry row and a keep-open dialog (plans/archive/MR-Upgrade-Framework.md): a form's focus-field naming a drop-down focuses its search
+// input (its name is on a hidden input), without scrolling the page to a form below the first screen, and left untouched it shows
+// no Required; after a submit the screen answered with itself, the form drawn again takes the cursor and another form's
+// focus-field does not; a keep-open dialog's form starts again with no Required shown on its emptied fields.
 feature("focus-field reaches a drop-down and comes back to the submitted form only, and a kept-open form starts clean", {
     expect() {
         const page = browser.newPage({ viewport: { width: 1200, height: 800 } })
         page.setContent(`<!doctype html><html><head><link rel="stylesheet" href="/libs/quasar/quasar.prod.css"></head><body><div id="app">
             <div v-if="shown" :key="round">
               <m-form id="NoteForm" action="/note" focus-field="note" :fields-initial="{note:''}" v-slot="form">
-                <m-text-line id="NoteForm_note" name="note" label="Note" v-model="form.fields.note"></m-text-line></m-form>
+                <m-text-line id="NoteForm_note" name="note" label="Note" required v-model="form.fields.note"></m-text-line></m-form>
+              <div id="lines" style="height:1600px"></div>
               <m-form id="EntryRow" action="/add" focus-field="productId" :fields-initial="{productId:''}" v-slot="form">
-                <m-drop-down id="EntryRow_productId" name="productId" label="Product" v-model="form.fields.productId"
+                <m-drop-down id="EntryRow_productId" name="productId" label="Product" required v-model="form.fields.productId"
                     :options="[{value:'W1',label:'Widget'}]"></m-drop-down></m-form>
             </div>
+            <m-form v-if="solo" id="Solo" action="/solo" focus-field="code" :fields-initial="{code:''}" v-slot="form">
+              <m-text-line id="Solo_code" name="code" label="Code" required v-model="form.fields.code"></m-text-line></m-form>
             <m-container-dialog id="AddLineDialog" button-text="Add line" keep-open keep-values="partyId" :open-dialog="true">
               <m-form id="AddLine" action="/line" :fields-initial="{partyId:'',productId:''}" v-slot="form">
                 <m-text-line id="AddLine_partyId" name="partyId" label="Party" v-model="form.fields.partyId"></m-text-line>
@@ -136,7 +176,7 @@ feature("focus-field reaches a drop-down and comes back to the submitted form on
             <script src="/js/MoquiLib.js"></script><script src="/js/WebrootVue.qvt.js"></script><script>
             Quasar.QDialog.props.transitionDuration.default=0;
             window.fetch=async()=>new Response(JSON.stringify({messageInfos:['Added']}),{status:200});
-            const app=Vue.createApp({data(){return {appRootPath:'',moquiSessionToken:'t',loading:0,shown:false,round:0,currentLinkUrl:'/qapps/app/Order',currentParameters:{}};},
+            const app=Vue.createApp({data(){return {appRootPath:'',moquiSessionToken:'t',loading:0,shown:false,solo:false,round:0,currentLinkUrl:'/qapps/app/Order',currentParameters:{}};},
                 methods:{getCsrfToken(){},addNotify(){},addContainer(){},removeContainer(){},reloadSubscreens(){},hideContainer(){},reloadContainer(){}}});
             app.use(Quasar,{plugins:moqui.qvt.quasarPlugins(Quasar)});app.config.globalProperties.moqui=moqui;
             ['m-form','m-dialog','m-container-dialog','m-text-line','m-drop-down'].forEach(name=>app.component(name,moqui.qvt.components[name]));
@@ -153,22 +193,39 @@ feature("focus-field reaches a drop-down and comes back to the submitted form on
         assert.equal(page.evaluate(() => document.getElementById('AddLine_partyId').value), 'P1')
         page.keyboard.press("Escape")
         page.waitFor(() => !document.querySelector('.q-dialog'))
-        // a screen gone to: the forms focus their field as they are drawn (the last drawn has it); a drop-down's search input
+        // a screen gone to: the forms focus their field as they are drawn (the last drawn has it); a drop-down's search input.
+        // The entry row is below the first screen (an order's lines): the page is not scrolled to it, so the header stays in view
         page.evaluate(() => { moqui.formFocus.navigate(); vm.shown = true; return true })
         page.waitFor(() => !!document.getElementById('EntryRow_productId'))
         assert.equal(page.evaluate(() => document.activeElement.id), 'EntryRow_productId')
-        // EntryRow submitted, the screen answered with itself: EntryRow drawn again takes the cursor, NoteForm does not
+        page.evaluate(() => new Promise((resolve) => setTimeout(() => resolve(true), 200)))
+        assert.equal(page.evaluate(() => Math.round(document.scrollingElement.scrollTop)), 0, "the page stays at its top")
+        // the cursor leaving it untouched shows no Required (Quasar validates a field on its first blur)
+        page.evaluate(() => { document.activeElement.blur(); return new Promise((resolve) => setTimeout(() => resolve(true), 150)) })
+        // (NoteForm's required note had the cursor first, and lost it to the entry row drawn after it)
+        assert.equal(page.evaluate(() => document.querySelectorAll('#NoteForm .q-field--error, #EntryRow .q-field--error').length), 0,
+            "no Required on a field the user never typed in")
+        // EntryRow submitted, the screen answered with itself: EntryRow drawn again takes the cursor, NoteForm does not, and
+        // the page goes to it (the user is typing lines there)
         page.evaluate(() => { document.getElementById('NoteForm_note').focus(); return true })
         page.evaluate(() => { moqui.formFocus.submit({ $refs: { qForm: { $el: document.getElementById('EntryRow') } } }); moqui.formFocus.reload(); vm.round++; return true })
         page.waitFor(() => document.activeElement && document.activeElement.id === 'EntryRow_productId')
+        assert.ok(page.evaluate(() => document.scrollingElement.scrollTop) > 0, "scrolled to the row submitted")
         // another reload of the same screen draws the forms again and takes no focus
         page.evaluate(() => { document.activeElement.blur(); moqui.formFocus.reload(); vm.round++; return true })
         page.evaluate(() => new Promise((resolve) => setTimeout(() => resolve(true), 200)))
         assert.equal(page.evaluate(() => document.activeElement === document.body), true)
+        // Enter in a field the form focused submits it, whose Required stays when the cursor then leaves
+        page.evaluate(() => { moqui.formFocus.navigate(); vm.solo = true; return true })
+        page.waitFor(() => document.activeElement && document.activeElement.id === 'Solo_code')
+        page.keyboard.press("Enter")
+        page.waitFor(() => !!document.querySelector('#Solo .q-field--error'))
+        page.evaluate(() => { document.activeElement.blur(); return new Promise((resolve) => setTimeout(() => resolve(true), 150)) })
+        assert.equal(page.evaluate(() => document.querySelectorAll('#Solo .q-field--error').length), 1, "the submit's Required stays")
     },
 })
 
-// A form-list's add row and focus-field (plans/MR-Upgrade-Framework.md, Round 2): the add row's form (refocus-field) takes no focus as
+// A form-list's add row and focus-field (plans/archive/MR-Upgrade-Framework.md, Round 2): the add row's form (refocus-field) takes no focus as
 // the page is drawn and takes the cursor back after its own save; a text field a focus-field put the cursor in as the page was drawn
 // lets the screen's keys act while it is empty and untouched, and types them once the user has typed or clicked in it.
 feature("an add row comes back to its field after its save, and the screen's keys act in an untouched empty focus field", {
@@ -242,3 +299,4 @@ feature("an add row comes back to its field after its save, and the screen's key
         assert.equal(page.evaluate(() => vm.held), before)
     },
 })
+

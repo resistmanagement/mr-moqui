@@ -585,6 +585,9 @@ moqui_binary() {
     else
         ensure_vault_wasm soft
     fi
+    if [ -z "$built" ] && package_has_ml "$package"; then
+        ml_helper_warn_no_vulkan "$(dirname "$bin")/$(ml_helper_name cpu)"
+    fi
     if [ -n "$built" ] && package_has_ml "$package" &&
         { [ "${MOQ_ML_HELPER:-}" != 0 ] || [ -n "${ML_HELPER_NEEDED:-}" ]; }; then
         build_ml_helper "$package"
@@ -635,13 +638,22 @@ apply_run_env() {
     done
 }
 
+# A target directory of its own ($1) for a helper's cargo build, made with the cache directory tag cargo writes in one
+# it makes itself: cargo clean -p refuses a target directory without it, and moq makes this one before cargo runs.
+cargo_target_dir() {
+    run_cmd mkdir -p "$1" || return 1
+    dry_run || [ -f "$1/CACHEDIR.TAG" ] || printf '%s\n' 'Signature: 8a477f597d28d172789f06886806bc55' \
+        '# This file is a cache directory tag created by cargo.' \
+        '# For information about cache directory tags see https://bford.info/cachedir/' >"$1/CACHEDIR.TAG"
+}
+
 # ========== the GPL helper ==========
 
-# mr-gpl-helper (GPL-3.0), the program the server starts as a process of its own for a radio running Meshtastic
+# moqui-gpl-helper (GPL-3.0), the program the server starts as a process of its own for a radio running Meshtastic
 # (docs/interfaces/Mesh-Helper.md) and for media processing (its media subcommand, which links FFmpeg;
 # docs/interfaces/Media-Helper.md): a repository of its own, cloned into helpers/mr-gpl-helper (ignored by this
-# repository's git) and built beside moqui by ./moq build, never linked into it, and packaged only when asked
-# (--with-gpl-helper; docs/Build-Test.md, The GPL helper).
+# repository's git) and built beside moqui by ./moq build, never linked into it, and packaged beside moqui with its
+# source offer unless --no-gpl-helper (docs/Build-Test.md, The GPL helper).
 # MOQ_GPL_HELPER_URL names another (a mirror, or moq-test.sh's local repository).
 GPL_HELPER_URL=${MOQ_GPL_HELPER_URL:-https://github.com/moqui/mr-gpl-helper}
 # The git source of moqui-mesh in the helper's Cargo.toml, which the build patches to this checkout's crate.
@@ -715,82 +727,132 @@ gpl_helper_has_libclang() {
     return 1
 }
 
+# Whether the GPL helper in the clone $1 is built with its media subcommand for the package $2: the package has media,
+# and the helper has the feature and its FFmpeg script (a helper of before has neither).
+gpl_helper_media_wanted() {
+    package_has_media "$2" || return 1
+    [ -f "$(gpl_helper_ffmpeg_script "$1")" ] || return 1
+    grep -Eq '^[[:space:]]*media[[:space:]]*=' "$1/Cargo.toml" 2>/dev/null
+}
+
+# The helper's media subcommand cannot be built ($1 explicit when the helper was asked for, then why): a stop when it
+# was asked for (--gpl-helper, a package), since a package's helper has media; else a warning, and the helper is built
+# without it.
+gpl_helper_no_media() {
+    local explicit=$1
+    shift
+    [ -z "$explicit" ] || die "$*: the GPL helper is not built without its media subcommand when it is asked for (--gpl-helper, a package); docs/Build-Test.md, The GPL helper"
+    warn "$*: the GPL helper is built without its media subcommand"
+}
+
 # Build the FFmpeg the helper's media subcommand links, for the package $2, with the helper's clone $1's
 # scripts/build-ffmpeg.sh into target/gpl-helper/ffmpeg-<version> (the script skips the build when its stamp there
-# matches), and print that prefix. Nothing is printed, and the helper is built without media, for Lite, a helper with no
-# media feature or no script (the helper of before), or a script that fails (a warning: it needs nasm and a C
-# toolchain, docs/Build-Test.md).
+# matches), and print that prefix. Nothing is printed for Lite or a helper with no media feature or no script (the
+# helper of before). One that cannot be built (no pkg-config or libclang, or a script that fails: it needs nasm, meson
+# and a C toolchain, docs/Build-Test.md) is a warning and nothing printed, or with $3 explicit a stop: the caller checks
+# the status. The tarballs come from vendor/gpl-helper/ffmpeg-downloads in a source release, which builds offline.
 gpl_helper_ffmpeg() {
-    local dir=$1 package=$2 script version prefix
-    package_has_media "$package" || return 0
+    local dir=$1 package=$2 explicit=${3:-} script version prefix
+    gpl_helper_media_wanted "$dir" "$package" || return 0
     script=$(gpl_helper_ffmpeg_script "$dir")
-    [ -f "$script" ] || return 0
-    grep -Eq '^[[:space:]]*media[[:space:]]*=' "$dir/Cargo.toml" 2>/dev/null || return 0
     version=$(gpl_helper_ffmpeg_version "$script")
     if [ -z "$version" ]; then
-        warn "$(rel "$script") names no FFMPEG_VERSION: the GPL helper is built without its media subcommand"
+        gpl_helper_no_media "$explicit" "$(rel "$script") names no FFMPEG_VERSION"
         return 0
     fi
     # ffmpeg-sys-next finds the prefix's libraries with pkg-config and makes its bindings with bindgen, on libclang
     if ! command -v pkg-config >/dev/null 2>&1 && ! command -v pkgconf >/dev/null 2>&1; then
-        warn "no pkg-config (or pkgconf) on the PATH: the GPL helper is built without its media subcommand"
+        gpl_helper_no_media "$explicit" "no pkg-config (or pkgconf) on the PATH"
         return 0
     fi
     if ! gpl_helper_has_libclang; then
-        warn "no libclang found (bindgen's; LIBCLANG_PATH names it): the GPL helper is built without its media subcommand"
+        gpl_helper_no_media "$explicit" "no libclang found (bindgen's; LIBCLANG_PATH names it)"
         return 0
     fi
+    local -a cache=()
+    [ ! -d "$ROOT/vendor/gpl-helper/ffmpeg-downloads" ] || cache=(--cache "$ROOT/vendor/gpl-helper/ffmpeg-downloads")
     # the operator's H.264 build is scripts/build-ffmpeg.sh --h264 into ffmpeg-<version>-h264 and --features h264, by
     # hand (docs/Build-Test.md, The GPL helper); ./moq build makes the royalty-free one
     prefix=$ROOT/target/gpl-helper/ffmpeg-$version
     info "FFmpeg $version for the GPL helper's media subcommand, in $(rel "$prefix") (built once, again when its pins move)" >&2
     if ! run_cmd mkdir -p "$prefix" ||
-        ! run_cmd env BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" bash "$script" "$prefix" >&2; then
-        warn "FFmpeg for the GPL helper did not build ($(rel "$script") $(rel "$prefix")): the helper is built without its media subcommand"
+        ! run_cmd env BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" bash "$script" ${cache[@]+"${cache[@]}"} "$prefix" >&2; then
+        gpl_helper_no_media "$explicit" "FFmpeg for the GPL helper did not build ($(rel "$script") $(rel "$prefix"))"
         return 0
     fi
     printf '%s\n' "$prefix"
 }
 
-# Whether a package (./moq archive, the desktop bundle) takes the GPL helper: $1 is set by --with-gpl-helper, else
-# MOQ_PACKAGE_GPL_HELPER=1. Off by default until the codec-patent read of plans/Media.md open point 1 is done.
+# Whether a package (./moq archive, the desktop bundle) of the package $1 takes the GPL helper: one with the mesh or
+# media does (not Lite), unless $2 is 0 (--no-gpl-helper) or, with $2 empty, MOQ_PACKAGE_GPL_HELPER=0. The user's
+# decision of 2026-12-10 (plans/archive/Media.md D30): the helper goes beside moqui as a separate program, with its
+# source offer.
 gpl_helper_packaged() {
-    case ${1:-${MOQ_PACKAGE_GPL_HELPER:-}} in
-        1) return 0 ;;
-        '' | 0) return 1 ;;
-        *) die "MOQ_PACKAGE_GPL_HELPER is 0 or 1, not '${MOQ_PACKAGE_GPL_HELPER:-}'" ;;
+    local setting=${2:-${MOQ_PACKAGE_GPL_HELPER:-}}
+    case $setting in
+        0) return 1 ;;
+        '' | 1) ;;
+        *) die "MOQ_PACKAGE_GPL_HELPER is 0 or 1, not '$setting'" ;;
     esac
+    package_has_mesh "$1" || package_has_media "$1"
 }
 
-# The GPL helper built beside the package $1's moqui, for packaging: its path, or a stop saying how to build it.
+# The GPL helper's path beside the package $1's moqui.
+gpl_helper_path() {
+    local name=moqui-gpl-helper
+    ! moq_on_windows || name=moqui-gpl-helper.exe
+    printf '%s\n' "$ROOT/target/$(package_dir "$1")/$name"
+}
+
+# The GPL helper of the package $1, for a package: built first, as asked for (a failure, its media subcommand's too,
+# stops), or under --nobuild the one there, built when it is not; then checked: it has a build record, its tree had no
+# local changes (no offer could name its source), and it has media when it was meant to. Its path, or a stop.
 gpl_helper_for_package() {
-    local package=$1 name=mr-gpl-helper helper
-    ! moq_on_windows || name=mr-gpl-helper.exe
-    helper=$ROOT/target/$(package_dir "$package")/$name
-    dry_run || [ -f "$helper" ] ||
-        die "--with-gpl-helper: there is no $(rel "$helper"); build it first (./moq build --gpl-helper)"
+    local package=$1 helper
+    helper=$(gpl_helper_path "$package")
+    if [ -z "${OPT_NOBUILD:-}" ] || [ ! -f "$helper" ]; then
+        # its output to stderr: the caller takes the path from stdout
+        build_gpl_helper "$package" explicit >&2
+    fi
     if ! dry_run; then
+        [ -f "$helper" ] || die "there is no GPL helper at $(rel "$helper") after its build"
         [ -f "$helper.rev" ] ||
-            die "--with-gpl-helper: $(rel "$helper") has no build record ($(rel "$helper.rev")); build it again (./moq build --gpl-helper)"
+            die "$(rel "$helper") has no build record ($(rel "$helper.rev")); build it again (./moq build --gpl-helper), or leave it out with --no-gpl-helper"
         ! grep -qx 'dirty=1' "$helper.rev" ||
-            die "--with-gpl-helper: $(rel "$helper") was built from a helper tree with local changes, whose source no offer can name; build it from a commit"
+            die "$(rel "$helper") was built from a helper tree with local changes, whose source no offer can name; build it from a commit, or leave it out with --no-gpl-helper"
+        ! { grep -qx 'media=0' "$helper.rev" && grep -qx 'media-wanted=1' "$helper.rev"; } ||
+            die "$(rel "$helper") was built without its media subcommand (docs/Build-Test.md, The GPL helper, for what FFmpeg's build needs); drop --nobuild to build it again"
     fi
     printf '%s\n' "$helper"
 }
 
-# The build record of a GPL helper, into the file $1, beside the binary: the revision of the helper's clone $2 built,
-# whether that tree had local changes, whether its media subcommand ($3 media) was built against FFmpeg (its prefix's
-# stamp $4), and then the tarballs that FFmpeg was built from. A package's source offer is written from it, so it names
-# what was built rather than what the clone holds later.
+# The revision a source release (./moq source-archive) records for the tree $1 under this one (. for this one), from its
+# vendor/revisions.txt; nothing, and a failure, outside a source release.
+source_release_revision() {
+    [ -f "$ROOT/vendor/revisions.txt" ] || return 1
+    awk -v path="$1" '$2 == path { print $1; found = 1; exit } END { exit !found }' "$ROOT/vendor/revisions.txt"
+}
+
+# The build record of a GPL helper, into the file $1, beside the binary: the revision of the helper's clone $2 built
+# (in a source release, the one it records), whether that tree had local changes, whether its media subcommand ($3
+# media) was built against FFmpeg (its prefix's stamp $4) and whether it was meant to be ($5 1), and then the tarballs
+# that FFmpeg was built from. A package's source offer is written from it, so it names what was built rather than what
+# the clone holds later.
 gpl_helper_write_record() {
-    local file=$1 dir=$2 media=$3 stamp=$4 revision dirty=0 script
+    local file=$1 dir=$2 media=$3 stamp=$4 wanted=${5:-0} revision dirty=0 script ours
     dry_run && return 0
-    revision=$(git -C "$dir" rev-parse HEAD 2>/dev/null) || revision=unknown
-    [ -z "$(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null)" ] || dirty=1
+    if [ ! -e "$dir/.git" ] && revision=$(source_release_revision "$(rel "$dir")"); then
+        ours=$(source_release_revision .) || ours=unknown
+    else
+        revision=$(git -C "$dir" rev-parse HEAD 2>/dev/null) || revision=unknown
+        [ -z "$(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null)" ] || dirty=1
+        ours=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null) || ours=unknown
+    fi
     {
         printf 'revision=%s\n' "$revision"
         printf 'dirty=%s\n' "$dirty"
-        printf 'mr-moqui=%s\n' "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+        printf 'mr-moqui=%s\n' "$ours"
+        printf 'media-wanted=%s\n' "$wanted"
         if [ "$media" = media ]; then
             printf 'media=1\n'
             printf 'ffmpeg-stamp=%s\n' "$(printf '%s' "$stamp" | tr '\n' ' ')"
@@ -814,9 +876,9 @@ gpl_helper_source_offer() {
     pins=$(sed -n 's/^pin=/  /p' "$record")
     {
         cat <<EOF
-mr-gpl-helper: source offer
+moqui-gpl-helper: source offer
 
-mr-gpl-helper (mr-gpl-helper.exe on Windows) is a separate program under the GNU General Public License,
+moqui-gpl-helper (moqui-gpl-helper.exe on Windows) is a separate program under the GNU General Public License,
 version 3 (GPL-3.0), packaged beside moqui as an aggregate: moqui starts it as a process of its own and
 nothing of it is linked into moqui.
 EOF
@@ -828,7 +890,7 @@ EOF
         fi
         cat <<EOF
 
-The Corresponding Source of this mr-gpl-helper is:
+The Corresponding Source of this moqui-gpl-helper is:
   the helper: $GPL_HELPER_URL at revision ${revision:-unknown}
   the protocol crates its build takes from mr-moqui (moqui-mesh, moqui-media, moqui-helper):
     $GPL_HELPER_MESH_SOURCE at revision ${ours:-unknown}
@@ -841,6 +903,10 @@ $pins
 EOF
         fi
         cat <<EOF
+
+All of it is also in mr-moqui's source release of the revision above (./moq source-archive,
+mr-moqui-source.tar.gz): the helper in helpers/mr-gpl-helper, its Rust crates in vendor/cargo, and the
+tarballs in vendor/gpl-helper/ffmpeg-downloads.
 
 Whoever distributes this package offers that source as GPL-3.0 section 6 asks: from the places above
 at no charge, and on written request, for at least three years from $(date +%Y-%m-%d), a copy of it on a
@@ -880,54 +946,83 @@ gpl_helper_restore_lock() {
         warn "could not put back $(rel "$1")/Cargo.lock (git -C $(rel "$1") checkout -- Cargo.lock)"
 }
 
-# Clone mr-gpl-helper into helpers/mr-gpl-helper when it is not there (https, no credentials prompt; in a git worktree
-# from the main checkout's clone when it has one), build it with the profile family of the package $1 (dev for Debug,
+# The cargo arguments that patch the helper's mr-moqui crates in its clone $1 to the crates in the directory $2 (this
+# checkout's crates/, or a source release's), one a line: moqui-mesh always, and each of GPL_HELPER_PATCHED_CRATES its
+# Cargo.toml names. The paths may have no " or \, which a TOML string of cargo's --config cannot take as they are.
+gpl_helper_patches() {
+    local dir=$1 crates=$2 crate
+    printf '%s\n' --config "patch.\"$GPL_HELPER_MESH_SOURCE\".moqui-mesh.path=\"$(toml_path "$crates/moqui-mesh")\""
+    for crate in $GPL_HELPER_PATCHED_CRATES; do
+        # named anywhere: `moqui-media = ...`, `[dependencies.moqui-media]`, `moqui-media.git = ...`,
+        # `package = "moqui-media"` (a name with a letter, digit, - or _ beside it is another crate)
+        if grep -Eq "(^|[^A-Za-z0-9_-])$crate([^A-Za-z0-9_-]|$)" "$dir/Cargo.toml" 2>/dev/null; then
+            printf '%s\n' --config "patch.\"$GPL_HELPER_MESH_SOURCE\".$crate.path=\"$(toml_path "$crates/$crate")\""
+        fi
+    done
+}
+
+# Make sure of the GPL helper's clone, helpers/mr-gpl-helper: there already (in a source release, its tree as exported),
+# else cloned from mr-gpl-helper's repository (https, no credentials prompt; in a git worktree from the main checkout's
+# clone when it has one). $1 is explicit when the helper was asked for: a failure then stops. Otherwise a failure, or an
+# offline build with no clone, is a warning or a note and a non-zero status.
+gpl_helper_clone() {
+    local explicit=$1 dir source=''
+    dir=$(gpl_helper_dir)
+    [ ! -e "$dir/.git" ] || return 0
+    # a source release's tree, exported without its .git (vendor/revisions.txt names its revision)
+    if [ -f "$dir/Cargo.toml" ] && source_release_revision "$(rel "$dir")" >/dev/null; then
+        return 0
+    fi
+    if [ "${CARGO_NET_OFFLINE:-}" = true ] && [ -z "$explicit" ]; then
+        info "An offline build: the GPL helper is not in $(rel "$dir"), so it is not built (--gpl-helper clones it)" >&2
+        return 1
+    fi
+    need_tool git
+    source=$(gpl_helper_main_clone)
+    info "Cloning the GPL helper, ${source:-$GPL_HELPER_URL}, into $(rel "$dir")" >&2
+    run_cmd mkdir -p "$ROOT/helpers" || { gpl_helper_failed "$explicit" "could not create $(rel "$ROOT/helpers")"; return 1; }
+    # from the main checkout's clone, its master branch, whatever that clone has checked out
+    local -a branch=()
+    [ -z "$source" ] || branch=(--branch master)
+    if ! run_cmd env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= git -c credential.helper= clone --quiet \
+        ${branch[@]+"${branch[@]}"} "${source:-$GPL_HELPER_URL}" "$dir" >&2; then
+        gpl_helper_failed "$explicit" "could not clone the GPL helper, ${source:-$GPL_HELPER_URL}, into $(rel "$dir")"
+        return 1
+    fi
+    # a clone of the main checkout's pulls from GitHub, as that one does, its origin/* GitHub's branches rather
+    # than the main checkout's local ones (a fetch that fails is a warning: the build needs only the clone)
+    if [ -n "$source" ]; then
+        if ! run_cmd git -C "$dir" remote set-url origin "$GPL_HELPER_URL"; then
+            gpl_helper_failed "$explicit" "could not set the origin of $(rel "$dir") to $GPL_HELPER_URL"
+            return 1
+        fi
+        # every later fetch prunes too (./moq git-pull's plain pull), so the main checkout's local-only branches go
+        run_cmd git -C "$dir" config remote.origin.prune true || true
+        if [ "${CARGO_NET_OFFLINE:-}" = true ]; then
+            warn "an offline build: $(rel "$dir") is not fetched from $GPL_HELPER_URL; its origin/* branches are the main checkout's until ./moq git-pull"
+        else
+            run_cmd env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= git -c credential.helper= -C "$dir" fetch --quiet --prune origin >&2 ||
+                warn "could not fetch $GPL_HELPER_URL into $(rel "$dir"); its origin/* branches are the main checkout's until ./moq git-pull"
+        fi
+    fi
+    return 0
+}
+
+# Build the GPL helper (cloned first by gpl_helper_clone) with the profile family of the package $1 (dev for Debug,
 # else release) in its own target directory, target/gpl-helper, with its moqui-mesh patched to this checkout's
 # crates/moqui-mesh, so both sides speak the same protocol, and put the binary beside the package's moqui. The patch
 # rewrites the helper's tracked Cargo.lock, which a trap puts back when the build ends, however it ends; a lock with
-# changes of its own is left alone. $2 is explicit when it was asked for: a failure then stops the build.
+# changes of its own is left alone. $2 is explicit when it was asked for (--gpl-helper, a package): a failure then
+# stops the build, its media subcommand's too where the package has media.
 build_gpl_helper() {
-    local package=$1 explicit=$2 dir profile out_dir name=mr-gpl-helper target_dir mesh restore='' status=0 source=''
+    local package=$1 explicit=$2 dir profile out_dir name=moqui-gpl-helper target_dir mesh restore='' status=0
     dir=$(gpl_helper_dir)
-    if [ ! -e "$dir/.git" ]; then
-        if [ "${CARGO_NET_OFFLINE:-}" = true ] && [ -z "$explicit" ]; then
-            info "An offline build: the GPL helper is not in $(rel "$dir"), so it is not built (--gpl-helper clones it)" >&2
-            return 0
-        fi
-        need_tool git
-        source=$(gpl_helper_main_clone)
-        info "Cloning the GPL helper, ${source:-$GPL_HELPER_URL}, into $(rel "$dir")" >&2
-        run_cmd mkdir -p "$ROOT/helpers" || { gpl_helper_failed "$explicit" "could not create $(rel "$ROOT/helpers")"; return 0; }
-        # from the main checkout's clone, its master branch, whatever that clone has checked out
-        local -a branch=()
-        [ -z "$source" ] || branch=(--branch master)
-        if ! run_cmd env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= git -c credential.helper= clone --quiet \
-            ${branch[@]+"${branch[@]}"} "${source:-$GPL_HELPER_URL}" "$dir" >&2; then
-            gpl_helper_failed "$explicit" "could not clone the GPL helper, ${source:-$GPL_HELPER_URL}, into $(rel "$dir")"
-            return 0
-        fi
-        # a clone of the main checkout's pulls from GitHub, as that one does, its origin/* GitHub's branches rather
-        # than the main checkout's local ones (a fetch that fails is a warning: the build needs only the clone)
-        if [ -n "$source" ]; then
-            if ! run_cmd git -C "$dir" remote set-url origin "$GPL_HELPER_URL"; then
-                gpl_helper_failed "$explicit" "could not set the origin of $(rel "$dir") to $GPL_HELPER_URL"
-                return 0
-            fi
-            # every later fetch prunes too (./moq git-pull's plain pull), so the main checkout's local-only branches go
-            run_cmd git -C "$dir" config remote.origin.prune true || true
-            if [ "${CARGO_NET_OFFLINE:-}" = true ]; then
-                warn "an offline build: $(rel "$dir") is not fetched from $GPL_HELPER_URL; its origin/* branches are the main checkout's until ./moq git-pull"
-            else
-                run_cmd env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= git -c credential.helper= -C "$dir" fetch --quiet --prune origin >&2 ||
-                    warn "could not fetch $GPL_HELPER_URL into $(rel "$dir"); its origin/* branches are the main checkout's until ./moq git-pull"
-            fi
-        fi
-    fi
+    gpl_helper_clone "$explicit" || return 0
     case $package in
         debug) profile=dev out_dir=debug ;;
         *) profile=release out_dir=release ;;
     esac
-    ! moq_on_windows || name=mr-gpl-helper.exe
+    ! moq_on_windows || name=moqui-gpl-helper.exe
     target_dir=$ROOT/target/gpl-helper
     mesh=$(toml_path "$ROOT/crates/moqui-mesh")
     # the path goes into a TOML string of cargo's --config
@@ -938,7 +1033,7 @@ build_gpl_helper() {
             ;;
     esac
     info "Building the GPL helper ($(rel "$dir")) against $(rel "$ROOT/crates/moqui-mesh")" >&2
-    run_cmd mkdir -p "$target_dir" || { gpl_helper_failed "$explicit" "could not create $(rel "$target_dir")"; return 0; }
+    cargo_target_dir "$target_dir" || { gpl_helper_failed "$explicit" "could not create $(rel "$target_dir")"; return 0; }
     # Only a tracked lock with no changes of its own is put back; one with changes is left as the build writes it.
     if dry_run; then
         restore=1
@@ -949,22 +1044,16 @@ build_gpl_helper() {
             warn "$(rel "$dir")/Cargo.lock has changes of its own: the build's moqui-mesh patch rewrites it and it is not put back"
         fi
     fi
-    local -a patches
-    patches=(--config "patch.\"$GPL_HELPER_MESH_SOURCE\".moqui-mesh.path=\"$mesh\"")
-    # the checkout's path has no " or \ (checked above), so its other crates' paths have none either
-    local crate
-    for crate in $GPL_HELPER_PATCHED_CRATES; do
-        # named anywhere: `moqui-media = ...`, `[dependencies.moqui-media]`, `moqui-media.git = ...`,
-        # `package = "moqui-media"` (a name with a letter, digit, - or _ beside it is another crate)
-        if grep -Eq "(^|[^A-Za-z0-9_-])$crate([^A-Za-z0-9_-]|$)" "$dir/Cargo.toml" 2>/dev/null; then
-            patches+=(--config "patch.\"$GPL_HELPER_MESH_SOURCE\".$crate.path=\"$(toml_path "$ROOT/crates/$crate")\"")
-        fi
-    done
+    # the checkout's path has no " or \ (checked above), so its crates' paths have none either
+    local -a patches=()
+    local arg
+    while IFS= read -r arg; do patches+=("$arg"); done < <(gpl_helper_patches "$dir" "$ROOT/crates")
     # The media subcommand, where the package has media and the helper the feature: its FFmpeg first. ffmpeg-sys-next
     # copies the static libraries into its own output and does not notice a prefix built again, so it is cleaned when
     # the prefix's stamp is not the one the last helper build of this profile used.
-    local ffmpeg ffmpeg_stamp='' ffmpeg_used=$target_dir/ffmpeg-used-$profile
-    ffmpeg=$(gpl_helper_ffmpeg "$dir" "$package")
+    local ffmpeg ffmpeg_stamp='' ffmpeg_used=$target_dir/ffmpeg-used-$profile wanted=0
+    ! gpl_helper_media_wanted "$dir" "$package" || wanted=1
+    ffmpeg=$(gpl_helper_ffmpeg "$dir" "$package" "$explicit") || exit 1
     if [ -n "$ffmpeg" ]; then
         ffmpeg_stamp="$ffmpeg $(cat "$ffmpeg/.build-ffmpeg-stamp" 2>/dev/null || true)"
         if [ "$(cat "$ffmpeg_used" 2>/dev/null || true)" != "$ffmpeg_stamp" ]; then
@@ -1020,7 +1109,7 @@ build_gpl_helper() {
             break
         fi
         [ "$media" = plain ] ||
-            warn "cargo build of the GPL helper with its media subcommand failed; building it without media"
+            gpl_helper_no_media "$explicit" "cargo build of the GPL helper with its media subcommand failed"
     done
     if [ "$status" -ne 0 ]; then
         gpl_helper_failed "$explicit" "cargo build of the GPL helper ($(rel "$dir")) failed"
@@ -1039,16 +1128,20 @@ build_gpl_helper() {
         gpl_helper_failed "$explicit" "could not put $(rel "$built") at $(rel "$dest")"
         return 0
     fi
-    gpl_helper_write_record "$dest.rev" "$dir" "$media" "$ffmpeg_stamp" || warn "could not write $(rel "$dest.rev")"
+    gpl_helper_write_record "$dest.rev" "$dir" "$media" "$ffmpeg_stamp" "$wanted" || warn "could not write $(rel "$dest.rev")"
+    # the executable's name before 2026-12-10, which nothing looks for now
+    dry_run || rm -f "$(dirname "$dest")/mr-gpl-helper" "$(dirname "$dest")/mr-gpl-helper.exe" \
+        "$(dirname "$dest")/mr-gpl-helper.rev" "$target_dir/$out_dir/mr-gpl-helper" "$target_dir/$out_dir/mr-gpl-helper.exe"
     info "The GPL helper is at $(rel "$dest")" >&2
 }
 
 # ========== the ML helpers ==========
 
 # moqui-ml-helper (crates/moqui-ml-helper), the built-in engine's program, which a package with the ml feature starts
-# and supervises (plans/ML-Helper.md H1; docs/Build-Test.md, The ML helpers): the CPU helper (Metal and Accelerate on
-# macOS) beside every such package's moqui, and on request the GPU builds, moqui-ml-helper-cuda (candle's CUDA) and
-# moqui-ml-helper-vulkan (Burn's Vulkan), which ml@helper auto looks for beside it.
+# and supervises (plans/archive/ML-Helper.md H1; docs/Build-Test.md, The ML helpers): the default helper beside every
+# such package's moqui (Metal and Accelerate on macOS; candle's Vulkan elsewhere where glslc is found,
+# plans/Candle-Vulkan.md V6), and on request the CUDA build, moqui-ml-helper-cuda (candle's CUDA), which ml@helper auto
+# looks for beside it.
 
 # Whether the package $1 has the built-in engine (moqui-host's ml feature): Maximal, Debug and Enterprise; not Lite.
 package_has_ml() {
@@ -1058,7 +1151,7 @@ package_has_ml() {
     return 0
 }
 
-# The helper's file name for the build $1 (cpu, cuda or vulkan), .exe on Windows.
+# The helper's file name for the build $1 (cpu or cuda), .exe on Windows.
 ml_helper_name() {
     local name=moqui-ml-helper
     [ "$1" = cpu ] || name=$name-$1
@@ -1070,8 +1163,113 @@ ml_helper_name() {
 ml_helper_features() {
     case $1 in
         cuda) echo cuda ;;
-        vulkan) echo burn-vulkan ;;
     esac
+}
+
+# Whether the default helper is built with candle's Vulkan on this system: everywhere but macOS, where Metal is its GPU.
+ml_helper_vulkan_system() {
+    case $MOQ_UNAME in
+        Darwin) return 1 ;;
+    esac
+    return 0
+}
+
+# The glslc to try, as candle-vulkan-kernels' build looks for it: GLSLC when it is set (a path, or a name on the PATH),
+# else glslc on the PATH (glslc.exe on Windows, which the LunarG Vulkan SDK puts there). Nothing when there is none.
+ml_helper_glslc_candidate() {
+    if [ -n "${GLSLC:-}" ]; then
+        printf '%s\n' "$GLSLC"
+        return 0
+    fi
+    command -v glslc 2>/dev/null
+}
+
+# Whether the glslc $1 compiles a compute shader, from its standard input: what candle's Vulkan shaders need of it.
+ml_helper_glslc_compiles() {
+    printf '#version 450\nlayout(local_size_x = 1) in;\nvoid main() {}\n' |
+        "$1" -fshader-stage=compute - -o - >/dev/null 2>&1
+}
+
+# The optional GLSL extensions of candle's Vulkan shaders that the glslc $1 lacks, each with the shader variants
+# candle-vulkan-kernels' build leaves out without it (its OPTIONAL_EXTENSIONS), one a line as "<extension>|<variants>":
+# GL_EXT_bfloat16 (shaderc 2026.1, glslang 16, or newer; Debian 13's 2025.2 has not) for the bf16 product on
+# cooperative matrices, which the backend then runs on its other kernels.
+ml_helper_glslc_missing() {
+    printf '#version 450\n#extension GL_EXT_bfloat16 : require\nlayout(local_size_x = 1) in;\nvoid main() {}\n' |
+        "$1" -fshader-stage=compute - -o - >/dev/null 2>&1 || echo 'GL_EXT_bfloat16|matmul_cm_bf16'
+}
+
+# glslc, the GLSL to SPIR-V compiler candle's Vulkan shaders are compiled with when the helper builds
+# (plans/Candle-Vulkan.md VK2): the candidate (ml_helper_glslc_candidate) when it runs and compiles a compute shader
+# (ml_helper_glslc_compiles). Nothing else: one that does not run, or does not compile, is none (ml_helper_glslc_warning
+# says which). One without an optional extension still builds Vulkan, less the variants that need it
+# (ml_helper_glslc_partial says which).
+ml_helper_find_glslc() {
+    local found
+    found=$(ml_helper_glslc_candidate) || return 1
+    "$found" --version >/dev/null 2>&1 || return 1
+    ml_helper_glslc_compiles "$found" || return 1
+    printf '%s\n' "$found"
+}
+
+# A warning when the glslc $1 lacks an optional extension of the shaders: which, and the variants candle's build leaves
+# out without it (it says so too, as a cargo warning), which the Vulkan backend runs on its other kernels.
+ml_helper_glslc_partial() {
+    local line ext variants
+    while IFS= read -r line; do
+        ext=${line%%|*}
+        variants=${line#*|}
+        warn "$1 ($("$1" --version 2>/dev/null | head -n 1)) has no $ext: candle's Vulkan is built without its $variants shader variant, whose products run on the backend's other kernels; a newer glslc (shaderc 2026.1, glslang 16) builds it"
+    done < <(ml_helper_glslc_missing "$1")
+}
+
+# Why there is no glslc for the helper's build: none, GLSLC naming one that does not run, or one that does not compile a
+# compute shader (with its version).
+ml_helper_glslc_why() {
+    local found
+    if ! found=$(ml_helper_glslc_candidate); then
+        echo "no glslc here"
+    elif ! "$found" --version >/dev/null 2>&1; then
+        echo "GLSLC is set to $found, which does not run"
+    else
+        echo "$found ($("$found" --version 2>/dev/null | head -n 1)) does not compile a compute shader"
+    fi
+}
+
+# How to install a glslc, on each system: the lines after a warning or refusal without one.
+ml_helper_glslc_hint() {
+    cat <<'EOF'
+  glslc compiles candle's Vulkan shaders when the helper builds (docs/Build-Test.md, The ML helpers).
+  To use a GPU through Vulkan, install one and build again (shaderc 2026.1, glslang 16, or newer builds every variant):
+    Debian, Ubuntu:    sudo apt install glslc
+    Fedora:            sudo dnf install glslc
+    Arch:              sudo pacman -S shaderc
+    openSUSE:          sudo zypper install shaderc
+    Windows:           the LunarG Vulkan SDK (winget install KhronosGroup.VulkanSDK), which carries glslc
+    elsewhere:         set GLSLC to the compiler's path
+EOF
+}
+
+# The warning of a build without glslc: why (ml_helper_glslc_why), that the default helper is built without candle's
+# Vulkan, and how to install one (ml_helper_glslc_hint).
+ml_helper_glslc_warning() {
+    warn "$(ml_helper_glslc_why): the ML helper is built without candle's Vulkan, so it computes on the CPU; the rest of the build goes on.
+$(ml_helper_glslc_hint)"
+}
+
+# Whether the ML helper $1 says it was built with candle's Vulkan (its --version names what it was built with).
+ml_helper_has_vulkan() {
+    "$1" --version 2>/dev/null | grep -Eq 'built with (.*, )?vulkan[,)]'
+}
+
+# A warning when the ML helper $1, which this run did not build (--nobuild), was built without candle's Vulkan though
+# glslc is here: a plain cargo build of it (without --features vulkan), which ./moq build replaces.
+ml_helper_warn_no_vulkan() {
+    local helper=$1
+    ml_helper_vulkan_system && [ -x "$helper" ] && ! dry_run || return 0
+    ml_helper_find_glslc >/dev/null || return 0
+    ml_helper_has_vulkan "$helper" ||
+        warn "$(rel "$helper") was built without candle's Vulkan though glslc is here (a plain cargo build?): it computes on the CPU; drop --nobuild, or ./moq build, to build it with Vulkan"
 }
 
 # The words of ./moq build's cargo arguments ($@) that also go to the helpers' builds, one a line: what says how cargo
@@ -1148,38 +1346,32 @@ ml_helper_cuda_check() {
     printf '%s\n' "$toolkit"
 }
 
-# Whether this machine has a Vulkan loader, which the Vulkan helper loads at run time (its build does not need one):
-# a warning saying what to install when it has none.
-ml_helper_vulkan_check() {
-    local found=''
-    case $(uname -s) in
-        Linux)
-            if ldconfig -p 2>/dev/null | grep -q 'libvulkan\.so\.1'; then
-                found=1
-            else
-                for found in /usr/lib/*/libvulkan.so.1 /usr/lib*/libvulkan.so.1 /usr/local/lib/libvulkan.so.1; do
-                    [ -e "$found" ] && break
-                    found=''
-                done
-            fi
-            [ -n "$found" ] ||
-                warn "no Vulkan loader (libvulkan.so.1) here: moqui-ml-helper-vulkan builds, and runs where there is one with a GPU driver's Vulkan ICD (Debian and Ubuntu: apt install libvulkan1 mesa-vulkan-drivers for AMD and Intel; NVIDIA's driver has its own ICD; Fedora: dnf install vulkan-loader mesa-vulkan-drivers)"
-            ;;
-        Darwin) warn "moqui-ml-helper-vulkan on macOS needs MoltenVK; the CPU helper already has Metal, which candle computes on there" ;;
-    esac
-}
-
-# Build the CPU helper for the package $1 with the profile of its moqui, in the workspace's target directory, so it
-# lands beside moqui at target/<package>/moqui-ml-helper; then $2... are the cargo arguments of ./moq build, of which
-# only those ml_helper_cargo_args keeps go to it. A failure stops the build.
+# Build the default helper for the package $1 with the profile of its moqui, in the workspace's target directory, so
+# it lands beside moqui at target/<package>/moqui-ml-helper: with candle's Vulkan (--features vulkan, GLSLC naming the
+# glslc found) where glslc is found and the system is not macOS, else without it after a warning, the build going on
+# (plans/Candle-Vulkan.md VK2, VK3): a glslc that does not compile a compute shader is none, checked before cargo runs,
+# and one without an optional extension is said (ml_helper_glslc_partial); then $2... are
+# the cargo arguments of ./moq build, of which only those ml_helper_cargo_args keeps go to it. A failure stops the
+# build.
 build_ml_helper() {
-    local package=$1 arg
+    local package=$1 arg glslc=''
     shift
     local -a args
     args=()
     while IFS= read -r arg; do args+=("$arg"); done < <(ml_helper_cargo_args "$@")
-    info "Building the ML helper (crates/moqui-ml-helper) beside $(rel "$(binary_path "$package")")" >&2
-    run_cmd cargo build --profile "$(package_profile "$package")" -p moqui-ml-helper ${args[@]+"${args[@]}"} >&2 ||
+    if ml_helper_vulkan_system; then
+        glslc=$(ml_helper_find_glslc) || ml_helper_glslc_warning
+        [ -z "$glslc" ] || ml_helper_glslc_partial "$glslc"
+    fi
+    local -a vulkan
+    vulkan=()
+    if [ -n "$glslc" ]; then
+        vulkan=(env "GLSLC=$(win_path "$glslc")")
+        args=(--features vulkan ${args[@]+"${args[@]}"})
+    fi
+    info "Building the ML helper (crates/moqui-ml-helper$([ -z "$glslc" ] || printf ', with Vulkan: glslc %s' "$glslc")) beside $(rel "$(binary_path "$package")")" >&2
+    run_cmd ${vulkan[@]+"${vulkan[@]}"} cargo build --profile "$(package_profile "$package")" -p moqui-ml-helper \
+        ${args[@]+"${args[@]}"} >&2 ||
         die "cargo build of the ML helper (crates/moqui-ml-helper) failed (--no-ml-helper skips it)"
     local built
     built=$ROOT/target/$(package_dir "$package")/$(ml_helper_name cpu)
@@ -1187,7 +1379,7 @@ build_ml_helper() {
     info "The ML helper is at $(rel "$built")" >&2
 }
 
-# Build the GPU helper $2 (cuda or vulkan) for the package $1 with its moqui's profile, in a target directory of its own
+# Build the GPU helper $2 (cuda) for the package $1 with its moqui's profile, in a target directory of its own
 # (target/ml-helper-<kind>: its features would otherwise rebuild the CPU helper's crates each time), and link it beside
 # moqui as moqui-ml-helper-<kind>; then $3... are ./moq build's cargo arguments, as for build_ml_helper. A failure
 # stops the build.
@@ -1201,9 +1393,8 @@ build_ml_helper_gpu() {
     target_dir=$ROOT/target/ml-helper-$kind
     case $kind in
         cuda) stamp=$(ml_helper_cuda_check) || exit 1 ;;
-        vulkan) ml_helper_vulkan_check ;;
     esac
-    run_cmd mkdir -p "$target_dir" || die "could not create $(rel "$target_dir")"
+    cargo_target_dir "$target_dir" || die "could not create $(rel "$target_dir")"
     # candle compiles its kernels with nvcc in candle-kernels' build script, which cargo does not run again when only
     # the toolkit changed: its output is cleaned when the toolkit is not the one the last build of this profile used
     used=$target_dir/nvcc-used-$profile
@@ -1248,14 +1439,14 @@ ml_helper_beside() {
 }
 
 # The ML helpers beside the package $1's moqui that this build did not make ($2, the names it made, space separated)
-# and that are older than moqui: a warning for each, since ml@helper auto takes a GPU helper over the CPU one and a
-# helper of an older build than the server says so at its hello (docs/Build-Test.md, The ML helpers). User-built GPU
+# and that are older than moqui: a warning for each, since ml@helper auto takes the CUDA helper over the default one
+# and a helper of an older build than the server says so at its hello (docs/Build-Test.md, The ML helpers). User-built
 # helpers are not removed.
 ml_helper_warn_stale() {
     local package=$1 made=$2 bin kind name helper how
     bin=$(binary_path "$package")
     dry_run || [ ! -f "$bin" ] || {
-        for kind in cpu cuda vulkan; do
+        for kind in cpu cuda; do
             name=$(ml_helper_name "$kind")
             helper=$(dirname "$bin")/$name
             case " $made " in *" $name "*) continue ;; esac
@@ -1269,14 +1460,15 @@ ml_helper_warn_stale() {
     }
 }
 
-# Add the GPU helpers named in $1 (cuda, vulkan, or both with a comma) to ML_HELPER_GPUS, each once.
+# Add the GPU helpers named in $1 (cuda) to ML_HELPER_GPUS, each once.
 add_ml_helper_gpus() {
     local kind
-    [ -n "$1" ] || die "--ml-helper needs cuda or vulkan"
+    [ -n "$1" ] || die "--ml-helper needs cuda"
     for kind in $(printf '%s\n' "$1" | tr ',' ' '); do
         case $kind in
-            cuda | vulkan) ;;
-            *) die "--ml-helper takes cuda or vulkan (the CPU helper is built by default), not '$kind'" ;;
+            cuda) ;;
+            vulkan) die "--ml-helper vulkan is gone: the default helper has candle's Vulkan where glslc is found (docs/Build-Test.md, The ML helpers)" ;;
+            *) die "--ml-helper takes cuda (the default helper is built anyway), not '$kind'" ;;
         esac
         case " $ML_HELPER_GPUS " in
             *" $kind "*) ;;
@@ -1312,7 +1504,7 @@ task_build() {
             --gpl-helper) gpl_helper=1 ;;
             --no-ml-helper) ml_helper=0 ;;
             --ml-helper)
-                [ $# -ge 2 ] || die "--ml-helper needs cuda or vulkan"
+                [ $# -ge 2 ] || die "--ml-helper needs cuda"
                 add_ml_helper_gpus "$2"
                 shift
                 ;;
@@ -1339,8 +1531,8 @@ task_build() {
         die "--ml-helper: the $(package_name "$package") package has no built-in engine (ml), which the ML helpers are for"
     fi
     build_binary "$package" ${cargo_args[@]+"${cargo_args[@]}"}
-    # the engine's helpers beside moqui, in its profile (plans/ML-Helper.md H-5): the CPU one for a package with ml, and
-    # the GPU ones asked for
+    # the engine's helpers beside moqui, in its profile (plans/archive/ML-Helper.md H-5): the CPU one for a package with
+    # ml, and the GPU ones asked for
     local made=''
     if [ "$ml_helper" != 0 ] && package_has_ml "$package"; then
         build_ml_helper "$package" ${cargo_args[@]+"${cargo_args[@]}"}
@@ -1388,38 +1580,40 @@ runtime/components/dev is linked only into the packages with the dev tools (Maxi
   ./moq build --enterprise -- --timings
 
 A package with the mesh (Maximal, Debug and Enterprise; not Lite) also gets the GPL helper beside its
-moqui binary: mr-gpl-helper (GPL-3.0), the program the server starts as a process of its own for a
-radio running Meshtastic. The build clones https://github.com/moqui/mr-gpl-helper into
+moqui binary: moqui-gpl-helper (GPL-3.0), the program the server starts as a process of its own for a
+radio running Meshtastic and for media processing. The build clones https://github.com/moqui/mr-gpl-helper into
 helpers/mr-gpl-helper when it is not there (a repository of its own, which this one's git ignores
 and ./moq git-pull pulls; a git worktree clones its main checkout's), builds it in target/gpl-helper against this checkout's crates/moqui-mesh
 (debug for Debug, else release), puts its Cargo.lock back as its repository has it, and links the
-binary to target/<package>/mr-gpl-helper. For its media subcommand (a helper with the media
+binary to target/<package>/moqui-gpl-helper. For its media subcommand (a helper with the media
 feature) it first builds FFmpeg with the helper's scripts/build-ffmpeg.sh into
-target/gpl-helper/ffmpeg-<version> (once; again when its pins move; it needs nasm, a C toolchain,
-pkg-config and libclang) and builds the helper with --features media; when FFmpeg does not build,
-the helper is built without media. Nothing of it is linked into moqui, and archive, the container
-images and the desktop app leave it out unless --with-gpl-helper (or MOQ_PACKAGE_GPL_HELPER=1).
+target/gpl-helper/ffmpeg-<version> (once; again when its pins move; it needs nasm, meson, cmake,
+ninja, a C toolchain, pkg-config and libclang) and builds the helper with --features media; when
+FFmpeg does not build, the helper is built without media. Nothing of it is linked into moqui;
+./moq archive and the desktop app build it themselves and carry it, with its source offer, unless
+--no-gpl-helper; the container images leave it out.
 When it cannot be cloned or built, the build warns and goes on. --no-gpl-helper (or MOQ_GPL_HELPER=0) skips it, touching no GPL code;
---gpl-helper (or MOQ_GPL_HELPER=1) builds it for any package, a failure stopping the build.
+--gpl-helper (or MOQ_GPL_HELPER=1) builds it for any package, a failure stopping the build (its
+media subcommand's too, for a package with media).
 
 A package with the built-in engine (ml: Maximal, Debug and Enterprise; not Lite) also gets the ML
 helper beside its moqui binary: moqui-ml-helper (crates/moqui-ml-helper), the program the server
-runs the engine in, on the CPU (with Metal and Accelerate on macOS). It is built with the package's
-profile, cargo build --profile <profile> -p moqui-ml-helper, so it lands at
+runs the engine in, on the CPU, with Metal and Accelerate on macOS and elsewhere candle's Vulkan for
+a GPU when glslc is found (GLSLC, then the PATH): cargo build --profile <profile> -p moqui-ml-helper
+--features vulkan, with GLSLC naming it. Without glslc it warns, naming the package to install for
+each system, and builds the helper without Vulkan; the rest of the build goes on. It lands at
 target/<package>/moqui-ml-helper; of the cargo arguments after -- only those that say how cargo runs
 (--offline, --locked, --frozen, -j, -v, -q, --timings, --keep-going, --color) go to it, never the
 server's features. A failure stops the build; --no-ml-helper (or MOQ_ML_HELPER=0) skips it.
---ml-helper cuda and --ml-helper vulkan (either, both, or cuda,vulkan) build the optional GPU
-helpers too, each in a target directory of its own (target/ml-helper-cuda, target/ml-helper-vulkan)
-and linked beside moqui as moqui-ml-helper-cuda (candle's CUDA) and moqui-ml-helper-vulkan (Burn's
-Vulkan), which ml@helper auto takes when their GPU works (docs/Build-Test.md, The ML helpers). The
-CUDA build needs nvcc, found as candle's build finds it (NVCC, the PATH, CUDA_HOME/bin, then
-/usr/local/cuda/bin), and refuses a toolkit newer than the driver's CUDA (nvidia-smi):
+--ml-helper cuda builds the optional CUDA helper too, in a target directory of its own
+(target/ml-helper-cuda), linked beside moqui as moqui-ml-helper-cuda (candle's CUDA), which
+ml@helper auto takes when its GPU works (docs/Build-Test.md, The ML helpers). It needs nvcc, found as
+candle's build finds it (NVCC, the PATH, CUDA_HOME/bin, then /usr/local/cuda/bin), and refuses a
+toolkit newer than the driver's CUDA (nvidia-smi):
   PATH=/usr/local/cuda-13.1/bin:\$PATH ./moq build --ml-helper cuda
-  ./moq build --ml-helper vulkan
 A helper beside moqui that this build did not make and that is older than moqui is named in a
-warning (a GPU one from an earlier --ml-helper, or the CPU one with --no-ml-helper), with how to
-rebuild it; it is not removed. ./moq run, test and the other tasks that build moqui build the CPU
+warning (the CUDA one from an earlier --ml-helper, or the default one with --no-ml-helper), with how
+to rebuild it; it is not removed. ./moq run, test and the other tasks that build moqui build the CPU
 helper with it (not with --nobuild or MOQ_ML_HELPER=0), and the server warns at the helper's hello
 when it is of another build.
 
@@ -1447,9 +1641,8 @@ $EMBED_OPTIONS_HELP
       --no-gpl-helper  Do not clone or build the GPL helper (MOQ_GPL_HELPER=0)
       --gpl-helper     Build the GPL helper whatever the package, a failure stopping the build
                        (MOQ_GPL_HELPER=1)
-      --no-ml-helper   Do not build the CPU ML helper, moqui-ml-helper (MOQ_ML_HELPER=0)
-      --ml-helper KIND Build a GPU ML helper too: cuda (moqui-ml-helper-cuda) or vulkan
-                       (moqui-ml-helper-vulkan); again, or cuda,vulkan, for both
+      --no-ml-helper   Do not build the default ML helper, moqui-ml-helper (MOQ_ML_HELPER=0)
+      --ml-helper cuda Build the CUDA ML helper too (moqui-ml-helper-cuda)
       --               End of moq options; the rest goes to cargo
 EOF
 }

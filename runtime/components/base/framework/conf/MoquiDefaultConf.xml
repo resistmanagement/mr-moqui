@@ -9,8 +9,10 @@
         ec.factory.getConfValue('instance@purpose')); set it by moqui_conf__instance__purpose or the runtime conf, as a
         component's conf merges after the components are chosen for it. id: this server's id, else a cluster member
         keeps its own in runtime/db/instance_id. node-role: empty for a normal node, else front, front_edge, edge or
-        all-in-one (plans/archive/Edge-Node2.md §4.3). default-locale and default-time-zone: of a session with no user locale or
-        zone, and the server's own times (the entity facade's database-time-zone is the zone times are stored in). -->
+        all-in-one (plans/archive/Edge-Node2.md §4.3). default-locale and default-time-zone: the system's defaults, the only
+        ones (no instance preference holds them): the locale of a person who has chosen none and whose browser names none, the
+        zone of a person who has chosen none, and both of the server's own work with no person, ServiceJob crons included,
+        never the machine's zone (the entity facade's database-time-zone is the zone times are stored in). -->
     <instance purpose="production" id="" node-role="" default-locale="en_US" default-time-zone="UTC"/>
 
     <!-- The sealed start (plans/archive/Sealed-Secrets.md §3.3, docs/Run-Deploy.md "Sealed start"): the server opens its
@@ -93,7 +95,8 @@
         what one user may send in a day. changes-keep-days: how long a user's change log is kept for a client to read.
         edit-window-minutes: how long after sending a message may be edited. link-previews false makes none;
         link-preview-service: a service that fetches a link's page in place of the server. agent-entry-services: the
-        services a message to an agent goes to, comma separated. held-overdue-days: a held message due longer is failed
+        services a message to an agent goes to, comma separated (handle#ChatMessage for an agent of this server,
+        deliver#ChatTurn for a remote member, docs/ai/Assist.md "Remote members"). held-overdue-days: a held message due longer is failed
         (deviceAway); schedule-user-per-run: the most messages of one sender a run of the schedule job sends.
         groupme-node-max: the GroupMe push connections one node holds; groupme-self-service false keeps users from
         connecting their own GroupMe; imessage-self-service false keeps users from connecting their own Mac's iMessage
@@ -121,9 +124,9 @@
         session of a registered address; logged at start); any other value is off, logged as an error.
         admin-session-minutes, how long an unlocked session lasts; confirm-seconds, how long a confirmation waits for its
         number. helper-command (plans/archive/Chat-Mesh.md §4.9, CM11b): the program that drives a radio running Meshtastic,
-        mr-gpl-helper (GPL-3.0, not bundled; started as a process, never linked). The default, or empty, looks for
-        mr-gpl-helper beside the moqui executable first (where ./moq build puts it), then on the PATH; any other value
-        is used as it is, a name on the PATH or a path. -->
+        moqui-gpl-helper (GPL-3.0, beside moqui in the packages; started as a process, never linked). The default, or
+        empty, looks for moqui-gpl-helper beside the moqui executable first (where ./moq build and the packages put it),
+        then on the PATH; any other value is used as it is, a name on the PATH or a path. -->
     <!-- Wiki boards (Excalidraw): max-image-bytes, one image; max-images, the images of one board; max-total-image-bytes,
         the bytes of all of one board's files together; max-update-bytes and max-document-bytes, one co-editing update
         and the whole co-edited board. -->
@@ -133,14 +136,15 @@
             device-auto-expire-days="30" spam-purge-days="0" attachment-root="dbresource://chat"
             attachment-max-bytes="26214400" attachment-daily-bytes="1073741824" changes-keep-days="30"
             edit-window-minutes="1440" link-previews="true" link-preview-service=""
-            agent-entry-services="org.moqui.agent.AgentServices.handle#ChatMessage" held-overdue-days="7"
+            agent-entry-services="org.moqui.agent.AgentServices.handle#ChatMessage,org.moqui.agent.RemoteAgentServices.deliver#ChatTurn"
+            held-overdue-days="7"
             schedule-user-per-run="20" groupme-node-max="50" groupme-self-service="true" imessage-self-service="true" sim-sync="true" sim-send-wait-hours="72"
             jmp-self-service="true" jmp-client-node-max="50" view-once-days="14"
             expiry-round-limit="2000" contact-service="" otp-keywords="" calendar-uid-domain="chat.moqui">
         <stickers root="dbresource://chat-stickers" max-bytes="524288" max-side="512" pack-max="200" server-packs-max="50"
                 user-packs-max="10" user-pack-max="100" uploads-per-hour="60"/>
         <mesh tcp-public-hosts="false" admin-commands="off" admin-session-minutes="10" confirm-seconds="60"
-                helper-command="mr-gpl-helper"/>
+                helper-command="moqui-gpl-helper"/>
     </chat>
 
     <!-- Texts (C4-SMS; plans/archive/Comms-Framework.md §5.6, docs/interfaces/SMS.md): a number's SMS and MMS go through its
@@ -216,9 +220,11 @@
         share (60); max-active-shares the most shares one person has on at once (20); max-audience the most people (a
         group's members counted each), XMPP contacts and links one share has (50); link-max-views-per-minute the most reads
         a minute of a guest link's page (30); link-max-failed-tries the wrong secrets after which a guest link is refused
-        (10). -->
+        (10); allow-ongoing whether a share may run until its owner stops it, its end moved forward within
+        max-share-hours (false); ongoing-reminder-days how often the owner of an ongoing share is reminded of it (30). -->
     <location max-share-hours="24" trail-max-days="30" min-interval-seconds="5" approximate-interval-seconds="60"
-            max-active-shares="20" max-audience="50" link-max-views-per-minute="30" link-max-failed-tries="10"/>
+            max-active-shares="20" max-audience="50" link-max-views-per-minute="30" link-max-failed-tries="10"
+            allow-ongoing="false" ongoing-reminder-days="30"/>
 
     <!-- This server as a cluster member (plans/archive/Cluster.md). tls-cert and tls-key: the cluster TLS pair, base64 DER
         on one line each, generated together into runtime/.env (moqui_conf__cluster_member__tls_cert and _tls_key) and
@@ -402,7 +408,8 @@
         one on the speak and transcribe-live bindings (options as a query, local:?hear=barge), or an external worker's
         ws:// URL (empty: no agent joins a call); calls/agent@token, its bearer token (a secret), or
         calls/agent@token-file, a file with it; calls/agent@local-legs, the most local: agent legs one node runs at once
-        (a further one is refused busy: each holds its speech models' compute for the call);
+        (a further one is refused busy: each holds its speech models' compute for the call; auto: two per 16 GB of the
+        engine helper's GPU, within its memory at the speech families' GPU variants, 1 on a CPU);
         calls/agent@services, a comma list of the services an agent user's moqui.call.agentService preference may name
         (empty: no agent is asked to join a call). -->
     <calls ring-seconds="45" guest-joins-per-minute="20" transfer-ring-seconds="30" hold-music-location=""
@@ -412,10 +419,12 @@
         <!-- The Assist presenter (plans/archive/Assist-Presenter.md): enabled lets hosts start one; worker-urls, a comma list of
             browser workers' ws:// URLs this node dials with token (a secret) or token-file; empty starts a child worker
             on this machine (development: it runs as this node's user). server-url is the origin the worker's browser
-            opens the server at (empty: https://localhost and the HTTPS port). max-sessions is the child's limit. -->
+            opens the server at (empty: https://localhost and the HTTPS port). max-sessions is the child's limit.
+            mcp-hold-minutes: an MCP client's hold on a presenter (the present tool) is let go after this long with no
+            call of it, so the call's queue goes on. -->
         <presenter enabled="false" worker-urls="" token="" token-file="" server-url="" max-sessions="2"
                 act-preview-ms="600" no-host-minutes="5" idle-minutes="30" max-minutes="240" failure-limit="3"
-                external-allow="" external-block=""/>
+                external-allow="" external-block="" mcp-hold-minutes="5"/>
         <captions enabled="false" chunk-seconds="5" queue="6" workers="2" timeout-seconds="20"
                 language="" store="false" retention-days="30" prompt-audio="" prompt-text=""/>
         <queue tick-seconds="5" prompt-location=""/>
@@ -642,7 +651,8 @@
              listener's own port. Both are read on each request, so they switch while the server runs (System > Conf >
              Services and ports); off, the paths answer as the server answers a path it does not know. -->
         <receiver enabled="true" grpc-enabled="false" body-limit="4194304" requests-per-minute="600"
-                concurrent-requests="8"/>
+                concurrent-requests="8" shed-mode="off" shed-cpu-trip="0.85" shed-cpu-release="0.65"
+                shed-queue-trip="0.80" shed-queue-release="0.50" shed-step-seconds="7" shed-retry-after="5"/>
     </telemetry>
     <!-- Artifact telemetry defaults: screen/service/LLM spans+metrics; content metrics; entity frames off. SQL client
          spans are written inside a trace, so a scheduler poll or a data load writes none; so are transaction spans
@@ -884,6 +894,9 @@
                         max-uploads-per-client="16"
                         request-timeout="300"/>
                 <overload queue-timeout="10" retry-after="5"/>
+                <load-shedding mode="off" cpu-trip="0.85" cpu-release="0.65" cpu-alpha="0.35"
+                        queue-wait-trip-ms="2000" queue-wait-release-ms="500"
+                        step-seconds="7" retry-after="5" max-tracked="100000"/>
 
                 <rate-limit name="all" requests="50" seconds="1" burst="500"/>
                 <!-- the password and code checks (a re-authentication's password, SEC-WEB-81; a second factor's code at /rest/verifyOtp, and its sending, too:
@@ -1200,9 +1213,17 @@
         <bind feature="summarize" reasoning="none"/>
         <bind feature="classify" reasoning="none"/>
         <bind feature="ai-field" reasoning="low"/>
-        <limits max-concurrent-runs="8" run-queue="64" max-steps="40" max-run-seconds="900" user-daily-tokens="2000000"
-                user-daily-cost="20" approval-ttl-minutes="30" lease-seconds="60" heartbeat-seconds="15" event-text-flush-ms="300"
-                user-open-runs="4"/><!-- user-open-runs: the most agent runs of one user waiting or working at once; 0 none -->
+        <limits max-concurrent-runs="8" run-queue="64" max-steps="100" user-max-steps="400" max-run-seconds="1800"
+                user-daily-tokens="10000000" user-daily-cost="20" approval-ttl-minutes="30" plan-ttl-minutes="240"
+                lease-seconds="60" heartbeat-seconds="15" event-text-flush-ms="300" user-open-runs="4"
+                long-wait-seconds="1800"/><!-- user-open-runs: the most agent runs of one user waiting or working at once; 0 none. long-wait-seconds: the longest a run waits for a terminal command to end with no worker held; 0 not at all -->
+        <!-- Auto-approve (docs/ai/Assist.md, Auto-approve): the mode in which a classifier approves, asks or denies each
+            write of an agent whose modes have auto. A convenience, not a security boundary, and off: turn it on only with a
+            model that passed its evaluation. max-denials-in-row and max-denials put a conversation back in Manual (0
+            never); timeout-seconds is what the classifier has before the user is asked; environment is what it is told of
+            this server, in your words (what it is for, which accounts and remotes are yours). The model is the one bound to the
+            feature auto-approve, none by default: then the one of the conversation's agent judges, at low reasoning. -->
+        <auto-approve enabled="false" max-denials-in-row="3" max-denials="10" timeout-seconds="20" environment=""/>
         <content-log enabled="false" redact="true" retention-days="14"/>
         <!-- clean#AgentData (daily): a conversation goes this many days after its last message, a run with no
             conversation this many days after it ended; 0 keeps them -->
@@ -1231,11 +1252,22 @@
         <!-- The MCP server (docs/ai/MCP.md): agent names the AgentDefinition whose tool policy and role group bound its
             tools; request-state-key (standard base64, 32 bytes or more) signs the requestState of a write waiting for
             its approval, else a key derived from the session cookie key (webapp session-config cookie-key) does; approval-wait is the seconds a retry waits
-            for the owner's decision. -->
+            for the owner's decision. oauth-enabled serves OAuth 2.1 for it (docs/ai/MCP.md "OAuth"): the metadata
+            documents, client registration, the consent page and the token endpoint; an access token lasts
+            oauth-access-minutes, a grant's refresh tokens oauth-refresh-days from its consent, a code oauth-code-seconds;
+            oauth-registration is open (registration and metadata document clients), cimd-only (metadata documents only)
+            or off (no new clients); oauth-redirect-hosts, comma separated, are the hosts a client's https redirect URI may
+            name (claude.ai; empty for none), beside loopback (127.0.0.1, [::1], localhost), which is always taken. OAuth
+            needs public-url in production (its issuer and resource), and is off when public-url has a path.
+            turn-minutes and turn-replies bound a remote chat member's turn (docs/ai/Assist.md "Remote members"): how long
+            after the message that woke it the member may reply and ask for approvals in its room, and how many replies
+            (chat_reply) it may post in it. -->
         <mcp server-enabled="false" protocol-version="2026-07-28" tools-ttl-ms="300000" call-timeout="60"
                 client-enabled="true" max-result-bytes="1000000" agent="mcp" public-url=""
                 trust-forwarded-headers="false" request-state-key="" approval-wait="20"
-                max-direct-tools="40"/>
+                max-direct-tools="40" oauth-enabled="false" oauth-access-minutes="60" oauth-refresh-days="30"
+                oauth-code-seconds="60" oauth-registration="open" oauth-redirect-hosts="claude.ai" turn-minutes="30"
+                turn-replies="3"/>
         <!-- the OpenAI-compatible gateway at /llm/v1 (docs/ai/Gateway.md): each alias names a model or a feature; callers
             use a login key or app password that an LlmApiClient with the gateway scope names
         <gateway enabled="true" require-client="true" timeout="300">
@@ -1342,7 +1374,7 @@
 
     <!-- The built-in engine (plans/archive/Machine-Learning.md §2.1.4, §2.3; docs/ai/Built-In-Models.md), the models of
         the local endpoint: each a catalog model of a component's ml/catalog.json, run in a helper process the server
-        starts at the first use and supervises (moqui-ml-helper, plans/ML-Helper.md §2.1). Read once at
+        starts at the first use and supervises (moqui-ml-helper, plans/archive/ML-Helper.md §2.1). Read once at
         boot. enabled false answers notBuiltIn for every local model. models-location is the store (relative to the
         runtime), model-roots a comma list of other directories a model may be added from by hand, which should hold
         model files and nothing else (an admin of the Built-in page sees the files there, and a model's script reads its
@@ -1352,31 +1384,33 @@
         free, else half the logical cores; a number set here works best at candle's count or a divisor of it; candle's
         element-wise operations run on threads of its own, sized by CANDLE_NUM_THREADS else RAYON_NUM_THREADS else the
         physical cores, so to leave cores free set both in the server's environment), max-concurrent the
-        session threads, max-memory-mb what loaded models may hold in all (0: no cap beyond the free memory),
-        idle-unload-minutes how long a model with no caller stays loaded (0: unloaded at once). engine is the tensor
-        engine, candle or burn (plans/ML-Burn-Engine.md; burn needs a build with the burn feature, and burn-cuda or
-        burn-vulkan for its GPUs). device is cpu, metal, cuda, vulkan or auto: auto by default, the best the build has
-        (CUDA in a cuda build, else Metal, which every macOS build has, else the CPU, as in the Linux packages; on Burn
-        CUDA, then Vulkan's discrete GPU, then Flex); cpu keeps the models off a GPU. metal is candle's, vulkan Burn's,
-        and on Burn cpu is its Flex backend. isolation is
-        in-process (within the helper's process; worker, a child process of the helper, is later). helper is the helper
-        program: auto takes moqui-ml-helper-cuda, then moqui-ml-helper-vulkan, when one is installed (beside the
-        server's binary, else on the PATH) and reports a working GPU of its kind, else moqui-ml-helper (the CPU, Metal on
-        a Mac); any other value is a program's name on the PATH or a path. helper-idle-exit-minutes is how long the
-        helper runs with no session open and no call before it is stopped, giving its memory back (0: never); it starts
-        again at the next use. -->
+        session threads (auto: on a GPU helper two for each live leg it serves, two per 16 GB, and two more, at least
+        4), max-memory-mb what loaded models may hold in all (0: no cap beyond the free memory),
+        idle-unload-minutes how long a model with no caller stays loaded (0: unloaded at once). device is cpu, metal,
+        cuda, vulkan or auto: auto by default, the best GPU the helper has (CUDA, then Metal, then a discrete Vulkan
+        GPU, then an integrated one that beat the CPU in a short probe, its result kept in the models location's
+        .kernels), else the CPU; cpu keeps the models off a GPU; cuda:1 names nvidia-smi's second GPU, vulkan:1 the
+        second Vulkan GPU (discrete ones first). isolation is in-process (within the helper's process; worker, a child
+        process of the helper, is later). helper is the helper program: auto takes moqui-ml-helper-cuda when it is
+        installed (beside the server's binary, else on the PATH) and reports a working CUDA GPU, else moqui-ml-helper
+        (the CPU, Metal on a Mac, candle's Vulkan where it was built with glslc); any other value is a program's name on
+        the PATH or a path. helper-idle-exit-minutes is how long the helper runs with no session open and no call before
+        it is stopped, giving its memory back (0: never); it starts again at the next use. map-weights maps a GGUF's
+        tensors held on the CPU, or on a Mac's GPU, from their file rather than copying them (Unix;
+        docs/ai/Built-In-Models.md): false where
+        the model files are on a network filesystem, where a map may fault when the server goes away. -->
     <ml enabled="true" models-location="models" model-roots="" download="ask" threads="0" max-concurrent="4"
-            max-memory-mb="0" idle-unload-minutes="30" engine="candle" device="auto" isolation="in-process"
-            helper="auto" helper-idle-exit-minutes="30"/>
+            max-memory-mb="0" idle-unload-minutes="30" device="auto" isolation="in-process"
+            helper="auto" helper-idle-exit-minutes="30" map-weights="true"/>
 
-    <!-- Media processing (plans/Media.md §2.2, §2.3; docs/interfaces/Media-Helper.md): video and audio probed,
-        thumbnailed and transcoded by the media helper, `mr-gpl-helper media`, a separate GPL-3.0 program that links FFmpeg
+    <!-- Media processing (plans/archive/Media.md §2.2, §2.3; docs/interfaces/Media-Helper.md): video and audio probed,
+        thumbnailed and transcoded by the media helper, `moqui-gpl-helper media`, a separate GPL-3.0 program that links FFmpeg
         (never linked into moqui), through org.moqui.media.MediaServices. Read on each job: a change applies to the next
         one, the helpers started again when what they run with changed. The media build feature (Maximal and Enterprise,
         not Lite); without it, without a helper, or with enabled false, the services answer notAvailable and everything
         else works as it does without media.
         enabled: whether the helpers start; with it on and no helper found, a readiness check under Needs attention says so.
-        helper-command: the helper's program, by default mr-gpl-helper beside the server's own executable (where
+        helper-command: the helper's program, by default moqui-gpl-helper beside the server's own executable (where
         ./moq build puts it), else on the PATH; any other value is used as it is, a name on the PATH or a path (a program
         alone: no arguments are read from it).
         workers: the helpers, each a long-running process that runs one job at a time.
@@ -1406,7 +1440,7 @@
         was built with. For example:
         <preset name="small-webm" container="webm" video-codec="libvpx-vp9" audio-codec="libopus"
                 options="crf=40 b:v=0 deadline=good" filter="scale=-2:480"/> -->
-    <media enabled="true" helper-command="mr-gpl-helper" workers="2" threads="0" queue="32" job-timeout-seconds="1800"
+    <media enabled="true" helper-command="moqui-gpl-helper" workers="2" threads="0" queue="32" job-timeout-seconds="1800"
             memory-limit-mb="4096" max-input-mb="4096" hwaccel="none" web-format="webm"
             variant-location="runtime://tmp/media-variant" variant-days="30" variants-at-upload="false"
             stream-sessions="4"/>
@@ -2136,6 +2170,7 @@
 
         <dictionary-type type="number-integer" java-type="Long" default-sql-type="NUMERIC(20,0)"/>
         <dictionary-type type="number-decimal" java-type="BigDecimal" default-sql-type="NUMERIC(26,6)"/>
+        <dictionary-type type="number-rate" java-type="BigDecimal" default-sql-type="NUMERIC(28,12)"/>
         <dictionary-type type="number-float" java-type="Double" default-sql-type="DOUBLE"/>
 
         <dictionary-type type="currency-amount" java-type="BigDecimal" default-sql-type="NUMERIC(24,4)"/>
@@ -2179,6 +2214,7 @@
                 default-startup-add-missing="true" default-runtime-add-missing="false">
             <database-type type="number-integer" sql-type="DECIMAL(20,0)"/>
             <database-type type="number-decimal" sql-type="DECIMAL(26,6)"/>
+            <database-type type="number-rate" sql-type="DECIMAL(28,12)"/>
             <database-type type="number-float" sql-type="DECIMAL(30,12)"/>
             <database-type type="currency-amount" sql-type="DECIMAL(24,4)"/>
             <database-type type="currency-precise" sql-type="DECIMAL(25,5)"/>
@@ -2192,6 +2228,7 @@
                 default-startup-add-missing="true" default-runtime-add-missing="false">
             <database-type type="number-integer" sql-type="DECIMAL(20,0)"/>
             <database-type type="number-decimal" sql-type="DECIMAL(26,6)"/>
+            <database-type type="number-rate" sql-type="DECIMAL(28,12)"/>
             <database-type type="number-float" sql-type="DECIMAL(30,12)"/>
             <database-type type="currency-amount" sql-type="DECIMAL(24,4)"/>
             <database-type type="currency-precise" sql-type="DECIMAL(25,5)"/>
@@ -2221,6 +2258,7 @@
 
             <database-type type="number-integer" sql-type="DECIMAL(20,0)"/>
             <database-type type="number-decimal" sql-type="DECIMAL(26,6)"/>
+            <database-type type="number-rate" sql-type="DECIMAL(28,12)"/>
             <database-type type="number-float" sql-type="DECIMAL(32,12)"/>
 
             <database-type type="currency-amount" sql-type="DECIMAL(24,4)"/>
@@ -2268,6 +2306,7 @@
 
             <database-type type="number-integer" sql-type="DECIMAL(20,0)"/>
             <database-type type="number-decimal" sql-type="DECIMAL(26,6)"/>
+            <database-type type="number-rate" sql-type="DECIMAL(28,12)"/>
             <database-type type="number-float" sql-type="DECIMAL(32,12)"/>
 
             <database-type type="currency-amount" sql-type="DECIMAL(24,4)"/>
@@ -2306,6 +2345,7 @@
 
             <database-type type="number-integer" sql-type="DECIMAL(20,0)"/>
             <database-type type="number-decimal" sql-type="DECIMAL(26,6)"/>
+            <database-type type="number-rate" sql-type="DECIMAL(28,12)"/>
             <database-type type="number-float" sql-type="DECIMAL(32,12)"/>
 
             <database-type type="currency-amount" sql-type="DECIMAL(24,4)"/>
@@ -2342,6 +2382,7 @@
 
             <database-type type="number-integer" sql-type="NUMBER(20,0)"/>
             <database-type type="number-decimal" sql-type="NUMBER(26,6)"/>
+            <database-type type="number-rate" sql-type="NUMBER(28,12)"/>
             <database-type type="number-float" sql-type="NUMBER(32,12)"/>
 
             <database-type type="currency-amount" sql-type="NUMBER(24,4)"/>
@@ -2410,6 +2451,7 @@
 
             <database-type type="number-integer" sql-type="INTEGER"/>
             <database-type type="number-decimal" sql-type="NUMERIC"/>
+            <database-type type="number-rate" sql-type="NUMERIC"/>
             <database-type type="number-float" sql-type="REAL"/>
 
             <database-type type="currency-amount" sql-type="NUMERIC"/>

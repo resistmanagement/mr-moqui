@@ -57,6 +57,122 @@ fn audit_stack_without_an_entered_context_is_empty_not_null() {
     }
 }
 
+/// An audit row as (field, operation, old, new, changeId, changedDate).
+type AuditRow = (String, String, Option<String>, Option<String>, String, String);
+
+/// The audit rows of `user_id`'s account.
+fn account_audits(facade: &EntityFacade, user_id: &str) -> Vec<AuditRow> {
+    let text = |row: &crate::entity::EntityValue, name: &str| {
+        row.get(name)
+            .filter(|v| !v.is_null())
+            .map(moqui_lib::object::to_plain_string)
+    };
+    facade
+        .find("moqui.entity.EntityAuditLog")
+        .unwrap()
+        .eq("changedEntityName", Value::string("moqui.security.UserAccount"))
+        .eq("pkPrimaryValue", Value::string(user_id))
+        .order_by("auditHistorySeqId", false)
+        .list()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                text(row, "changedFieldName").unwrap_or_default(),
+                text(row, "changeOperation").unwrap_or_default(),
+                text(row, "oldValueText"),
+                text(row, "newValueText"),
+                text(row, "changeId").unwrap_or_default(),
+                text(row, "changedDate").unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+fn make_account(facade: &EntityFacade, user_id: &str, username: &str) {
+    let mut user = facade.make_value("moqui.security.UserAccount").unwrap();
+    user.set("userId", Value::string(user_id));
+    user.set("username", Value::string(username));
+    user.set("ipAllowed", Value::string("10.0.0.0/8"));
+    user.create(facade).unwrap();
+}
+
+/// A delete logs each audited field's stored value as the old one, the rows of one write share a change id and a
+/// date, and each row says its operation (plans/Data-Model-Review.md F6, fault S8).
+#[test]
+fn a_delete_is_audited_and_the_rows_of_one_write_share_a_change() {
+    let facade = audit_facade();
+    make_account(&facade, "AUDIT_DEL", "dora");
+    let mut user = facade.make_value("moqui.security.UserAccount").unwrap();
+    user.set("userId", Value::string("AUDIT_DEL"));
+    user.set("username", Value::string("dora2"));
+    user.set("ipAllowed", Value::string("10.1.0.0/16"));
+    user.update(&facade).unwrap();
+    // deleted by its key alone: the stored values are read for the log
+    let mut key = facade.make_value("moqui.security.UserAccount").unwrap();
+    key.set("userId", Value::string("AUDIT_DEL"));
+    key.delete(&facade).unwrap();
+    let audits = account_audits(&facade, "AUDIT_DEL");
+    let of = |operation: &str| audits.iter().filter(|row| row.1 == operation).collect::<Vec<_>>();
+    let (created, updated, deleted) = (of("create"), of("update"), of("delete"));
+    assert_eq!(created.len(), 2, "{audits:?}");
+    assert_eq!(updated.len(), 2, "{audits:?}");
+    for rows in [&created, &updated, &deleted] {
+        assert!(!rows[0].4.is_empty(), "{audits:?}");
+        assert!(
+            rows.iter().all(|row| row.4 == rows[0].4 && row.5 == rows[0].5),
+            "{audits:?}"
+        );
+    }
+    assert_ne!(created[0].4, updated[0].4);
+    // the first row of a change, whose id is the change's, holds its value as any other (not sealed as an encrypted
+    // field's copy is)
+    assert!(
+        created
+            .iter()
+            .any(|row| row.0 == "username" && row.3.as_deref() == Some("dora")),
+        "{audits:?}"
+    );
+    let username = deleted
+        .iter()
+        .find(|row| row.0 == "username")
+        .expect("the username's delete row");
+    assert_eq!(username.2.as_deref(), Some("dora2"));
+    assert_eq!(username.3, None);
+    assert!(deleted
+        .iter()
+        .any(|row| row.0 == "ipAllowed" && row.2.as_deref() == Some("10.1.0.0/16")));
+    // a field with no value is not logged
+    assert!(!deleted.iter().any(|row| row.0 == "terminateDate"), "{audits:?}");
+}
+
+/// A bulk delete logs each row it deletes, as a delete of each would.
+#[test]
+fn a_bulk_delete_is_audited_row_by_row() {
+    let facade = audit_facade();
+    make_account(&facade, "AUDIT_BULK1", "erin");
+    make_account(&facade, "AUDIT_BULK2", "finn");
+    let deleted = facade
+        .find("moqui.security.UserAccount")
+        .unwrap()
+        .condition(Condition::is_in(
+            "userId",
+            vec![Value::string("AUDIT_BULK1"), Value::string("AUDIT_BULK2")],
+        ))
+        .delete_all()
+        .unwrap();
+    assert_eq!(deleted, 2);
+    for (user_id, username) in [("AUDIT_BULK1", "erin"), ("AUDIT_BULK2", "finn")] {
+        let audits = account_audits(&facade, user_id);
+        assert!(
+            audits
+                .iter()
+                .any(|row| row.0 == "username" && row.1 == "delete" && row.2.as_deref() == Some(username)),
+            "{audits:?}"
+        );
+    }
+}
+
 /// A create-or-update that creates the row audits it once it has inserted (the insert does nothing when another
 /// transaction made the row first, and is then not audited as a create), and one that updates it audits the update.
 #[test]
@@ -223,26 +339,35 @@ fn a_nested_raw_read_restores_the_outer_flag() {
 /// update is written and audited, as it is with no audit log (Postgres refused the unconverted number).
 #[test]
 fn an_audited_update_finds_the_row_by_a_numeric_date_time_key() {
-    let facade = audit_facade();
-    let mut grant = facade.make_value("moqui.security.UserGroupPermission").unwrap();
-    grant.set("userGroupId", Value::string("AUDIT_GROUP"));
-    grant.set("userPermissionId", Value::string("AUDIT_PERM"));
-    grant.set("fromDate", Value::I64(0));
-    grant.create(&facade).unwrap();
-
-    let mut ended = facade.make_value("moqui.security.UserGroupPermission").unwrap();
-    ended.set("userGroupId", Value::string("AUDIT_GROUP"));
-    ended.set("userPermissionId", Value::string("AUDIT_PERM"));
-    ended.set("fromDate", Value::I64(0));
+    // The grant entities no longer have date keys. Keep a fixture with that key shape for the regression.
+    use moqui_lib::node::MNode;
+    let file = std::env::temp_dir().join(format!("moqui-audited-period-{}.xml", std::process::id()));
+    std::fs::write(
+        &file,
+        r#"<entities><entity entity-name="AuditPeriod" package="moqui.test">
+            <field name="groupId" type="id" is-pk="true"/>
+            <field name="fromDate" type="date-time" is-pk="true"/>
+            <field name="thruDate" type="date-time" enable-audit-log="true"/>
+        </entity></entities>"#,
+    )
+    .unwrap();
+    let conf = MNode::parse_file(crate::testing::framework_dir().join("conf/MoquiDefaultConf.xml")).unwrap();
+    let extra = MNode::parse_text("load", &format!(r#"<load-entity location="{}"/>"#, file.display())).unwrap();
+    conf.first_named("entity-facade").unwrap().append_node(extra);
+    let facade = crate::testing::open_with_conf(&conf);
+    let _ = std::fs::remove_file(file);
+    facade.set_disable_audit_log(false);
+    let period = || {
+        let mut row = facade.make_value("moqui.test.AuditPeriod").unwrap();
+        row.set("groupId", Value::string("GROUP"));
+        row.set("fromDate", Value::I64(0));
+        row
+    };
+    period().create(&facade).unwrap();
+    let mut ended = period();
     ended.set("thruDate", Value::I64(1_000));
     ended.update(&facade).unwrap();
-
-    let rows = facade
-        .find("moqui.security.UserGroupPermission")
-        .unwrap()
-        .eq("userGroupId", Value::string("AUDIT_GROUP"))
-        .list()
-        .unwrap();
+    let rows = facade.find("moqui.test.AuditPeriod").unwrap().list().unwrap();
     assert_eq!(rows.len(), 1);
     assert!(rows
         .iter()
@@ -250,7 +375,7 @@ fn an_audited_update_finds_the_row_by_a_numeric_date_time_key() {
     let audits = facade
         .find("moqui.entity.EntityAuditLog")
         .unwrap()
-        .eq("changedEntityName", Value::string("moqui.security.UserGroupPermission"))
+        .eq("changedEntityName", Value::string("moqui.test.AuditPeriod"))
         .eq("changedFieldName", Value::string("thruDate"))
         .list()
         .unwrap();
@@ -259,6 +384,66 @@ fn an_audited_update_finds_the_row_by_a_numeric_date_time_key() {
         .iter()
         .all(|row| row.get("oldValueText").is_none_or(Value::is_null)
             && row.get("newValueText").is_some_and(|value| !value.is_null())));
+}
+
+#[test]
+fn grant_period_audits_keep_the_business_identity_after_deletion() {
+    use crate::entity::audit_identity::{business_identity, original_key, BusinessIdentity, OriginalKey};
+    let facade = audit_facade();
+    for (entity, id, subject) in [
+        ("moqui.security.UserGroupMember", "userGroupMemberId", "userId"),
+        (
+            "moqui.security.UserGroupPermission",
+            "userGroupPermissionId",
+            "userPermissionId",
+        ),
+    ] {
+        let period = || {
+            let mut row = facade.make_value(entity).unwrap();
+            row.set(id, Value::string("PERIOD_1"));
+            row
+        };
+        let mut grant = period();
+        grant.set("userGroupId", Value::string("GROUP"));
+        grant.set(subject, Value::string("SUBJECT"));
+        grant.set("fromDate", Value::I64(0));
+        grant.create(&facade).unwrap();
+        let mut end = period();
+        end.set("thruDate", Value::I64(1_000));
+        end.update(&facade).unwrap();
+        period().delete(&facade).unwrap();
+        assert_eq!(facade.find(entity).unwrap().count().unwrap(), 0);
+        let audits = facade
+            .find("moqui.entity.EntityAuditLog")
+            .unwrap()
+            .eq("changedEntityName", Value::string(entity))
+            .list()
+            .unwrap();
+        // One start, one end, then both date fields removed on delete.
+        assert_eq!(audits.len(), 4);
+        for row in audits.iter() {
+            assert_eq!(row.get("pkPrimaryValue").and_then(Value::as_str), Some("PERIOD_1"));
+            assert_eq!(row.get("pkSecondaryValue").and_then(Value::as_str), Some("SUBJECT"));
+            assert_eq!(row.get("pkRestCombinedValue").and_then(Value::as_str), Some("GROUP"));
+            assert_eq!(
+                original_key(row.fields()).unwrap(),
+                OriginalKey::Named {
+                    entity: entity.into(),
+                    fields: std::collections::BTreeMap::from([(id.into(), "PERIOD_1".into())]),
+                }
+            );
+            assert_eq!(
+                business_identity(row.fields()).unwrap(),
+                Some(BusinessIdentity::Named {
+                    fields: std::collections::BTreeMap::from([
+                        ("userGroupId".into(), Some("GROUP".into())),
+                        (subject.into(), Some("SUBJECT".into())),
+                        ("fromDate".into(), Some("0".into())),
+                    ]),
+                })
+            );
+        }
+    }
 }
 
 /// As Java's `toString()`, the audit log keeps a date as text, not as epoch milliseconds.

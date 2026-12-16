@@ -19,8 +19,8 @@ use serde_json::json;
 
 use super::*;
 use crate::types::{
-    Classification, DeviceKind, DownloadPolicy, EmbedKind, ErrorKind, FileLoad, Isolation, Refusal, Segment,
-    SpeechEvent, Transcript, Word,
+    Classification, DeviceKind, DownloadPolicy, EmbedKind, ErrorKind, FileLoad, Isolation, PlanReport, Refusal,
+    Segment, SpeechEvent, Transcript, Word,
 };
 
 /// A directory of its own for a test, removed when it drops.
@@ -68,7 +68,7 @@ fn config() -> EngineConfig {
         max_concurrent: 4,
         max_memory_mb: 16_384,
         idle_unload_minutes: 15,
-        engine: TensorEngine::Burn,
+        engine: EngineName::Candle,
         device: DeviceKind::Vulkan(1),
         isolation: Isolation::InProcess,
         queue_depth: 32,
@@ -79,6 +79,7 @@ fn config() -> EngineConfig {
         load_timeout: Duration::from_secs(600),
         stop_grace: Duration::from_nanos(2_000_000_123),
         heap_floor_mb: 256,
+        map_weights: false,
     }
 }
 
@@ -100,6 +101,7 @@ fn spec() -> ModelSpec {
             FileLoad {
                 only: Some("decoder.".to_string()),
                 quantize: false,
+                ..FileLoad::default()
             },
         )],
         need: need(),
@@ -217,6 +219,18 @@ fn calls() -> Vec<Body> {
             available: Some(1 << 30),
             limit: None,
             held: 0,
+            gpu: None,
+        }),
+        ErrorKind::Admission(Refusal {
+            need: need(),
+            need_now: 300 << 20,
+            available: Some(1 << 30),
+            limit: None,
+            held: 0,
+            gpu: Some(Box::new(crate::types::OnGpu {
+                device: "cuda:0".to_string(),
+                available: Some(100 << 20),
+            })),
         }),
         ErrorKind::Load("no such file".to_string()),
         ErrorKind::Script("TypeError: x is undefined".to_string()),
@@ -243,6 +257,9 @@ fn every_message_round_trips() {
         name: "NVIDIA GeForce RTX 4090".to_string(),
         total_bytes: Some(24_564 << 20),
         free_bytes: Some(23_000 << 20),
+        bf16: Some(true),
+        integrated: None,
+        beats_cpu: None,
     };
     let memory = Memory {
         total_bytes: Some(64 << 30),
@@ -268,6 +285,7 @@ fn every_message_round_trips() {
             script_roots: vec![PathBuf::from("/srv/moqui/runtime/components/base/framework/ml/models")],
             kernel_cache: Some(PathBuf::from("/srv/moqui/runtime/models/.kernels")),
             spill: Some(PathBuf::from("/srv/moqui/runtime/tmp/ml-helper")),
+            files_locations: vec![PathBuf::from("/mnt/models/qwen4")],
         }),
         Body::Open {
             spec: spec(),
@@ -286,6 +304,29 @@ fn every_message_round_trips() {
             need: need(),
         },
         Body::Fit(Fit::TooLarge),
+        Body::AskPlace { spec: Box::new(spec()) },
+        Body::Placed(FitReport {
+            fit: Fit::Tight,
+            device: Some("cuda:0".to_string()),
+            need: need(),
+            free: Some(2 << 30),
+            total: Some(16 << 30),
+            note: None,
+            plan: Some(PlanReport {
+                device: "cuda:0".to_string(),
+                budget: 15 << 30,
+                layers: 40,
+                device_layers: 21,
+                second_device: Some("cuda:1".to_string()),
+                second_layers: 19,
+                contexts: 2,
+                contexts_chosen: true,
+                context: 131072,
+                kv_cache: "f16".to_string(),
+                text: "budget 15.0 GB: …".to_string(),
+                ..PlanReport::default()
+            }),
+        }),
         Body::Unload {
             model: "qwen3-asr-0.6b".to_string(),
         },
@@ -478,7 +519,7 @@ fn large_samples_cross_as_a_file_under_the_spill_directory() {
 /// only a welcome within its own.
 #[test]
 fn the_handshake_refuses_versions_that_do_not_meet() {
-    let hello = Hello::new("0.0.1", TensorEngine::Candle);
+    let hello = Hello::new("0.0.1");
     assert_eq!(agree(&hello), Ok(PROTOCOL.1));
     let newer = Hello {
         protocol: (PROTOCOL.1 + 1, PROTOCOL.1 + 2),
@@ -493,6 +534,37 @@ fn the_handshake_refuses_versions_that_do_not_meet() {
     assert_eq!(agree(&wider), Ok(PROTOCOL.1));
     assert_eq!(check_welcome(PROTOCOL.0), Ok(PROTOCOL.0));
     assert!(check_welcome(PROTOCOL.1 + 1).is_err());
+}
+
+/// A helper of each version this side speaks is agreed with at its own, and what it does is told by the version.
+#[test]
+fn a_helper_of_an_older_version_is_agreed_with_at_its_own() {
+    assert_eq!(PROTOCOL, (1, 4));
+    let current = Hello::new("0.0.1");
+    assert_eq!(current.engine, EngineName::Candle);
+    assert_eq!(agree(&current), Ok(crate::READY_STATUS));
+    assert!(reads_files_locations(&current));
+    // a helper of version 4 says its status once ready (plans/Candle-Vulkan.md V6); one welcomed before it does not
+    assert!(says_ready_status(crate::READY_STATUS) && !says_ready_status(crate::FILES_LOCATIONS));
+    // a helper of version 2 does not read the files locations
+    let two = Hello {
+        protocol: (1, 2),
+        ..current.clone()
+    };
+    assert!(!reads_files_locations(&two));
+    let older = Hello {
+        protocol: (1, 1),
+        ..current.clone()
+    };
+    assert_eq!(agree(&older), Ok(1));
+    // a helper this side refuses reads nothing
+    let newer = Hello {
+        protocol: (PROTOCOL.1 + 1, PROTOCOL.1 + 2),
+        ..current
+    };
+    assert!(!reads_files_locations(&newer));
+    // the helper takes a version 1 server's welcome
+    assert_eq!(check_welcome(1), Ok(1));
 }
 
 /// A hello of another protocol is refused for its versions however the rest of it has changed: a device kind, an
@@ -534,10 +606,9 @@ fn a_hello_is_agreed_on_its_versions_before_the_rest_of_it_reads() {
     let (hello, agreed) = read_hello(&frame_of(current.clone())).expect("reads");
     assert_eq!(agreed, PROTOCOL.1);
     assert_eq!(hello.engine, EngineName::Other("onnx".to_string()));
-    assert_eq!(hello.engine.known(), None);
+    assert!(!hello.engine.known() && EngineName::Candle.known());
     // a helper from before the hello carried its revision: unknown, and written back without one
     assert_eq!(hello.revision, None);
-    assert_eq!(EngineName::from(TensorEngine::Burn).known(), Some(TensorEngine::Burn));
     assert_eq!(hello.devices[0].kind.known(), Some(DeviceKind::Cpu));
     assert_eq!(hello.devices[1].kind, DeviceName::Other("rocm:0".to_string()));
     assert_eq!(hello.devices[1].kind.known(), None);
@@ -743,4 +814,27 @@ fn a_spill_does_not_follow_a_link_at_its_name() {
     let error = spill_into(b"samples", [link].into_iter()).unwrap_err();
     assert!(matches!(error, ProtoError::File { .. }), "{error}");
     assert_eq!(std::fs::read(&target).expect("reads"), b"keep");
+}
+
+/// The configure names the engine, candle, which a helper from before Burn's removal (plans/archive/ML-Burn-Engine.md)
+/// reads; a server's configure and spec from before it (`per_device`, a spec's `engine`) read, the fields passed over.
+#[test]
+fn a_configure_names_candle_and_one_from_before_the_engine_choice_reads() {
+    let sent = serde_json::to_value(config()).expect("JSON");
+    assert_eq!(sent.get("engine"), Some(&json!("candle")));
+    assert!(sent.get("per_device").is_none());
+    let mut old = sent.clone();
+    old.as_object_mut().expect("an object").remove("engine");
+    let read: EngineConfig = serde_json::from_value(old).expect("reads");
+    assert_eq!(read.engine, EngineName::Candle);
+    let mut old = sent;
+    old["per_device"] = json!(true);
+    old["engine"] = json!("burn");
+    let read: EngineConfig = serde_json::from_value(old).expect("reads");
+    assert_eq!(read.engine, EngineName::Other("burn".to_string()));
+    let mut old = serde_json::to_value(spec()).expect("JSON");
+    old["engine"] = json!("burn");
+    let read: ModelSpec = serde_json::from_value(old).expect("reads");
+    assert_eq!(read, spec());
+    assert!(serde_json::to_value(spec()).expect("JSON").get("engine").is_none());
 }

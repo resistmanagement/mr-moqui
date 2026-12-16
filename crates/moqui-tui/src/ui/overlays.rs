@@ -45,7 +45,17 @@ pub fn draw(paint: &mut Painter, session: &Session, breakpoints: &Breakpoints, c
             }
             Overlay::Row(list, row) => {
                 let nodes = session.row_nodes(list, *row);
-                let title = format!("Row {} · Enter or Ctrl+S saves · Esc closes", row + 1);
+                let saves = session
+                    .index()
+                    .rows
+                    .get(&(list.clone(), *row))
+                    .is_some_and(|info| info.form.is_some());
+                let keys = if saves {
+                    "Enter or Ctrl+S saves"
+                } else {
+                    "Enter edits a value"
+                };
+                let title = format!("Row {} · {keys} · Esc closes", row + 1);
                 body_box(paint, session, breakpoints, canvas, class, &title, &nodes);
             }
             Overlay::Menu(menu) => menu_box(paint, menu, canvas),
@@ -113,7 +123,9 @@ pub fn draw(paint: &mut Painter, session: &Session, breakpoints: &Breakpoints, c
                         PromptThen::SaveFind(_) => "Enter=Save  Esc=Cancel",
                         PromptThen::AssistText => "Alt+Enter=Send  Esc=Back to the composer",
                         PromptThen::AssistConfirm | PromptThen::AssistCode(_) => "Enter=Confirm  Esc=Cancel",
-                        PromptThen::AssistName => "Enter=Save (empty: the default)  Esc=Cancel",
+                        PromptThen::AssistName | PromptThen::AssistTurns => {
+                            "Enter=Save (empty: the default)  Esc=Cancel"
+                        }
                         _ => "Enter=Send  Esc=Cancel",
                     }
                     .to_string(),
@@ -138,23 +150,43 @@ pub fn draw(paint: &mut Painter, session: &Session, breakpoints: &Breakpoints, c
             Overlay::Confirm(confirm) => {
                 let (title, mut lines) = match &confirm.kind {
                     ConfirmKind::Leave => ("Confirm", vec!["Leave without saving the changes?".to_string()]),
-                    ConfirmKind::Ask(text) => ("Confirm", vec![text.clone()]),
+                    ConfirmKind::Ask(text) => {
+                        let width = usize::from(canvas.width).saturating_sub(6).min(76);
+                        ("Confirm", crate::layout::wrap(text, width))
+                    }
+                    ConfirmKind::Approval(card) if card.plan.is_some() => ("Review the plan", card.lines.clone()),
                     ConfirmKind::Approval(card) => ("Assist asks to", card.lines.clone()),
                 };
                 // The choices as buttons, the chosen one reversed as a focused button is everywhere else.
                 let choices: Vec<String> = confirm.choices().iter().map(|choice| format!("[ {choice} ]")).collect();
                 lines.push(String::new());
-                lines.push(choices.join("  "));
+                // one under the other where a row of them is wider than the screen
+                let row = choices.join("  ");
+                let stacked = display_width(&row) + 4 > usize::from(canvas.width);
+                if stacked {
+                    lines.extend(choices.iter().cloned());
+                } else {
+                    lines.push(row);
+                }
                 let rect = small_box(paint, canvas, title, &lines);
-                let y = rect.y + u16::try_from(lines.len()).unwrap_or(u16::MAX);
-                if y + 1 < rect.y + rect.height {
+                let last = rect.y + u16::try_from(lines.len()).unwrap_or(u16::MAX);
+                let mut y = if stacked {
+                    last - u16::try_from(choices.len() - 1).unwrap_or(0)
+                } else {
+                    last
+                };
+                if last + 1 < rect.y + rect.height {
                     let mut x = rect.x + 2;
                     let right = rect.x + rect.width.saturating_sub(2);
                     for (at, (choice, button)) in confirm.choices().iter().zip(&choices).enumerate() {
                         let room = usize::from(right.saturating_sub(x));
                         let look = Look::role(Role::Primary).focused(*choice == confirm.choice());
                         paint.target(Target::ConfirmChoice(at), |paint| paint.fixed(x, y, button, look, room));
-                        x = x.saturating_add(u16::try_from(display_width(button) + 2).unwrap_or(u16::MAX));
+                        if stacked {
+                            y += 1;
+                        } else {
+                            x = x.saturating_add(u16::try_from(display_width(button) + 2).unwrap_or(u16::MAX));
+                        }
                     }
                 }
             }
@@ -815,9 +847,10 @@ fn settings_box(paint: &mut Painter, settings: &crate::assist::settings::Setting
         }
         for (at, row) in shown.iter().enumerate() {
             let mark = if at == settings.at { ">" } else { " " };
-            let named = tab.kind.is_empty() && row.id == crate::assist::settings::NAME;
+            let named = tab.kind.is_empty()
+                && (row.id == crate::assist::settings::NAME || row.id == crate::assist::settings::TURNS);
             let state = match (row.locked, row.on) {
-                // the name is text, edited with Enter
+                // the name and the turns are text, edited with Enter
                 _ if named => "[.]",
                 (true, true) => "[=]",
                 (true, false) => "[-]",
@@ -843,7 +876,9 @@ fn settings_box(paint: &mut Painter, settings: &crate::assist::settings::Setting
         "Applies to Assist in the browser and the terminal from the next message.",
         room,
     ));
-    lines.push(if tab.kind.is_empty() {
+    lines.push(if tab.kind.is_empty() && settings.turns_at().is_some() {
+        "Enter=Edit the turns  Tab=Next list  Esc=Close".to_string()
+    } else if tab.kind.is_empty() {
         "Space=On/off  Enter=Edit the name  Tab=Next list  Esc=Close".to_string()
     } else {
         "Space=On/off  Tab=Next list  type to filter  Esc=Close".to_string()

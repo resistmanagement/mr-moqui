@@ -49,6 +49,7 @@ retired. On GitHub the renamed repositories redirect from their old names. The f
   `test/client/suite.js` server.
 - **Test dependencies**: a spec that needed `mantle-usl` and `SimpleScreens` selected together now needs `mr-mantle` and
   `mr-marble`. One component, `mr-mantle`, now covers what took two selections before.
+- **Vendor screens**: Marble no longer has the Simple Screens `Vendor` screens; keep internal organizations in Party.
 
 ### What stays the same
 
@@ -103,11 +104,74 @@ DROP TABLE IF EXISTS artifact_hit_bin;
 The old `clean_ArtifactData_daily` and `clean_ElasticSearch*Messages_daily` job registrations are paused at start;
 their past runs stay.
 
+**Use a fresh target for changed keys.** The startup table check cannot replace a primary key. Freeze a Java
+snapshot, seed an isolated MR database and use the [offline import sets](../tools/Database.md#the-java-import-sets)
+for the tables they cover, in the order given there. Keep the original database and the private key map. A full
+deployment conversion still needs the remaining mappings (prices, the general audit history of converted entities,
+shipments, gateway responses and ledger postings outside settlements) and reconciliation. Stage other source dialects
+on PostgreSQL. An MR Moqui database made before 0.1.0 is not upgraded in place: it is cleaned and loaded again.
+
+For `UserGroupMember` and `UserGroupPermission`, the new keys are `userGroupMemberId` and
+`userGroupPermissionId`. The `java-grants` set maps each old group, subject and exact start to a period ID.
+Use that ID for corrections and removals. Preserve separate scheduled periods and returns after a gap.
+Look up each imported audit row by its original key through the journal. A historical subject with no
+matching grant retains its own identity without granting access.
+
+Some Java entities changed key or left the model (plans/Data-Model-Review.md, section 11):
+
+- `UserLoginHistory` is keyed by `userLoginHistoryId`, not `[userId, fromDate]`, on which two logins of a user in one
+  millisecond met. Before the first start, rename the table, and after it copy the rows back with ids, as the upgrade
+  steps of [Run-Deploy](../Run-Deploy.md) show.
+- `UserPasswordHistory`, `EntitySyncHistory` and `SystemMessageError` now use `userPasswordHistoryId`,
+  `entitySyncHistoryId` and `systemMessageErrorId`. The owner and date remain searchable, and several events can share
+  them. After loading the referenced syncs, statuses and messages, run `import-snapshot --set java-events` with its
+  own journal. Each Java owner and precise timestamp pair maps to a stable id within that table, including when
+  two timestamps round to the same millisecond. Protect both databases as credential stores. Password verifiers and
+  salts stay out of the journal. MR Moqui's `DeployedComponentHistory` uses `deployedComponentHistoryId` and has no
+  Java source table.
+- `ScreenPathAlias` uses `screenPathAliasId`. The `java-aliases` set keeps each path and its dates, including
+  gaps, returns and scheduled redirects. Edit dates by ID. When redirects overlap, the latest active start wins.
+  Check the target screen paths for any site-specific route changes before use.
+- `PhoneNumberUser`, `AgentPresenterDirector` and `EmailAccountUser` are specific to MR Moqui and have no Java
+  source tables. For earlier MR data, assign a stable `phoneNumberUserId`, `agentPresenterDirectorId` or
+  `emailAccountUserId` to each original number, session or account with its user and start date. Keep the end date,
+  permission and known grantor. Review overlapping grants before loading. Correct dates or permissions by ID
+  and give each regrant a new ID.
+- `GlAccountTypePartyDefault` is retired: Java's posting defaults screen wrote it and no posting read it. Its table is
+  left as it is, unused.
+
 Records also name the services moved to `mantle.ext.*`: `moqui.service.message.SystemMessageType.consumeServiceName`
 (the NACHA return, BAI and OFX message types) and `moqui.service.job.ServiceJob.serviceName` (the NACHA file and
 Positive Pay jobs). Reload the data that defines them, or update the names with SQL as for locations above, for
 example `regexp_replace(consume_service_name, '^mantle\.account\.(Nacha|PositivePay|Bai|Ofx)Services\.',
 'mantle.ext.account.\1Services.')`.
+
+## REST paths of dated links
+
+A dated link has an ID for each of its periods, so a Mantle REST path (`/rest/s1/mantle`) that named one by its old key
+(a contact mechanism, or a category and a start) takes that ID. The old key is not accepted in its place: such a call
+finds nothing and changes nothing. The list above each path answers the IDs and takes the old fields as parameters
+(`?contactMechId=...&contactMechPurposeId=...`, `fromDate` too). The ID must be of the parent in the path.
+
+| Moqui Java's path | MR Moqui's |
+|---|---|
+| `parties/{partyId}/contactMechs/{contactMechId}` (DELETE), and `postalAddress`, `telecomNumber` and `other` below it (PATCH) | `parties/{partyId}/contactMechs/{partyContactMechId}`, with a GET |
+| `parties/{partyId}/contactMechs/other` (PATCH) | `parties/{partyId}/contactMechs/{partyContactMechId}/other` |
+| `facilities/{facilityId}/contactMechs/{contactMechId}` (DELETE), and `postalAddress`, `telecomNumber` and `other` below it (PATCH) | `facilities/{facilityId}/contactMechs/{facilityContactMechId}`, with a GET |
+| `facilities/{facilityId}/contactMechs/other` (PATCH) | `facilities/{facilityId}/contactMechs/{facilityContactMechId}/other` |
+| `products/{productId}/categories/{productCategoryId}/{fromDate}` | `products/{productId}/categories/{productCategoryMemberId}` |
+
+A DELETE ended every current purpose of a party's or facility's contact. It now ends the one period named. A contact
+changed by PATCH is a new contact in a new period: the answer has its `partyContactMechId` or `facilityContactMechId`.
+
+New with them:
+
+- `parties/{partyId}/classifications`: GET, POST (starts one and ends the party's other one of its type), and
+  `{partyClassificationApplId}` with GET, PATCH (its dates) and DELETE (ends it now).
+- `workEfforts/{workEffortId}/parties`: GET and POST beside `replace`, and `{workEffortPartyId}` with PATCH and DELETE.
+- `requests/{requestId}/parties`: GET, and `{requestPartyId}` with PATCH (its end and notifications) and DELETE.
+
+A DELETE of a classification, an assignment or a request role that has not begun cancels it at its start.
 
 ## Schema files
 

@@ -8,12 +8,14 @@
 const SHARE = "moqui.maps.LocationShare"
 const AUDIENCE = "moqui.maps.LocationShareAudience"
 const AUDIENCE_MEMBER = "moqui.maps.LocationShareAudienceMember"
-const OWNER_LOCK = "moqui.maps.LocationShareOwner"
 const LATEST = "moqui.maps.LocationLatest"
 const TRAIL = "moqui.maps.LocationTrailPoint"
 const XMPP_LATEST = "moqui.maps.LocationXmppLatest"
 const ACCOUNT = "moqui.security.UserAccount"
 const GROUP_MEMBER = "moqui.security.UserGroupMember"
+const CHAT_ROOM = "moqui.chat.ChatRoom"
+const CHAT_MEMBER = "moqui.chat.ChatRoomMember"
+const CHAT_BLOCKS = "component://framework/service/org/moqui/chat/ChatBlocks.js"
 const HOUR = 3600000
 const DAY = 86400000
 const LIST_MAX = 200
@@ -49,6 +51,22 @@ function setting(name, fallback) {
     const value = text(ec.factory.getConfValue("location@" + name))
     const number = Number(value)
     return value !== "" && Number.isInteger(number) && number >= 0 ? number : fallback
+}
+
+/** location@allow-ongoing: whether a share may run until its owner stops it, its end moved forward. */
+const ongoingAllowed = () => text(ec.factory.getConfValue("location@allow-ongoing")).toLowerCase() === "true"
+/** The window an ongoing share's end stays within: location@max-share-hours, in milliseconds. */
+const windowMillis = () => setting("max-share-hours", 24) * HOUR
+
+/**
+ * Whether a chat room is of an invite-only type: its ChatRoomType value's optionValue is invite-only, as an app marks a
+ * type whose members come in only by an accepted invite (ChatInviteOnly.eecas.xml). Only such a room is a share's
+ * audience (LsaChatRoom), so a live audience grows only by a person's accepted invite.
+ */
+function inviteOnlyRoom(room) {
+    if (!room || blank(room.roomTypeEnumId)) return false
+    const type = find("moqui.basic.Enumeration").condition("enumId", room.roomTypeEnumId).one()
+    return !!type && type.enumTypeId === "ChatRoomType" && text(type.optionValue) === "invite-only"
 }
 
 function refuse(reasonCode, message, statusCode) {
@@ -116,40 +134,31 @@ const activeAudience = shareId => Array.from(find(AUDIENCE).condition("shareId",
  * The users a group entry reaches: those of its snapshot (LocationShareAudienceMember, the members the owner's adding
  * of the group reached, written only by create#Share and update#Share) while the membership row the snapshot names is
  * current. A membership row written by anyone else (an administrator, an app or household organizer, with whatever
- * dates or stamps) adds nobody, and a member taken out drops out at once, with one exception: a snapshot member's own
- * row, ended and reopened, or deleted and made again with the same fromDate (which System › Access lets an
- * administrator do), lets that same person back. With userId, that user only.
+ * dates or stamps) adds nobody, and a member taken out drops out at once. Reopening the same period can let
+ * the same person back. Deleting the period drops the snapshot, even if the id is subsequently reused.
+ * With userId, that user only. A legacy snapshot with no period id needs the owner to add the group again.
  */
 function groupEntryUserIds(row, userId) {
     let snapshot = find(AUDIENCE_MEMBER).condition("shareId", row.shareId).condition("audienceSeqId", row.audienceSeqId)
     if (userId) snapshot = snapshot.condition("userId", userId)
-    const held = new Set(Array.from(snapshot.selectField("userId,memberFromDate").list()).map(heldKey))
+    const held = new Map()
+    for (const member of snapshot.selectField("userId,userGroupMemberId").list())
+        if (member.userGroupMemberId) held.set(member.userId, member.userGroupMemberId)
     if (!held.size) return []
     const current = find(GROUP_MEMBER)
         .condition("userGroupId", row.userGroupId)
-        .condition(
-            "userId",
-            "in",
-            Array.from(held).map(key => key.split("|")[0])
-        )
+        .condition("userId", "in", Array.from(held.keys()))
         .conditionDate("fromDate", "thruDate", null)
-        .selectField("userId,fromDate")
+        .selectField("userId,userGroupMemberId")
         .list()
-    return Array.from(
-        new Set(
-            Array.from(current)
-                .filter(member => held.has(memberKey(member)))
-                .map(member => member.userId)
-        )
-    )
+    return Array.from(current)
+        .filter(member => held.get(member.userId) === member.userGroupMemberId)
+        .map(member => member.userId)
 }
-// a snapshot row and the membership row it names, by the user and the membership's fromDate (its key in the group)
-const heldKey = row => row.userId + "|" + millis(row.memberFromDate)
-const memberKey = row => row.userId + "|" + millis(row.fromDate)
 
 /**
  * The snapshot of a group entry, written at the owner's act: the group's current members but the owner, each with the
- * membership row that makes them one (its fromDate), less every one the chat directory refuses the owner at this act
+ * membership row that makes them one (its id), less every one the chat directory refuses the owner at this act
  * (ChatServices.get#RefusedUsers with blocks: the chat-target hooks, the external-caller rule and the people who
  * blocked the owner; one blocked later is applied at the next re-add, as for a direct user). It replaces an earlier
  * snapshot of the entry. The caller is the owner. A member reaches the share only while that same membership row is
@@ -157,16 +166,17 @@ const memberKey = row => row.userId + "|" + millis(row.fromDate)
  * directory's check failed, its error left in ec.message.
  */
 function snapshotGroup(share, row) {
-    const since = {}
+    const periods = new Map()
     for (const member of find(GROUP_MEMBER)
         .condition("userGroupId", row.userGroupId)
         .conditionDate("fromDate", "thruDate", null)
-        .selectField("userId,fromDate")
+        .selectField("userId,userGroupMemberId,fromDate")
         .orderBy("fromDate")
+        .forUpdate(true)
         .list())
-        if (member.userId && member.userId !== share.ownerUserId && !(member.userId in since))
-            since[member.userId] = member.fromDate
-    const members = Object.keys(since)
+        if (member.userId && member.userGroupMemberId && member.userId !== share.ownerUserId)
+            periods.set(member.userId, member)
+    const members = Array.from(periods.keys())
     let refused = new Set()
     if (members.length) {
         const out = ec.service
@@ -182,27 +192,55 @@ function snapshotGroup(share, row) {
     // was reached (or while they were out) never reaches them (plans/archive/Location-Sharing.md §3.4)
     const reached = {}
     for (const held of find(AUDIENCE_MEMBER).condition("shareId", share.shareId).condition("audienceSeqId", row.audienceSeqId)
-        .selectField("userId,memberFromDate,reachedDate").list())
-        if (held.reachedDate != null && since[held.userId] != null && millis(held.memberFromDate) === millis(since[held.userId]))
+        .selectField("userId,userGroupMemberId,reachedDate").list())
+        if (held.reachedDate != null && held.userGroupMemberId && held.userGroupMemberId === periods.get(held.userId)?.userGroupMemberId)
             reached[held.userId] = held.reachedDate
     const now = new Date(nowMillis())
     find(AUDIENCE_MEMBER).condition("shareId", share.shareId).condition("audienceSeqId", row.audienceSeqId).deleteAll()
     for (const userId of members.filter(id => !refused.has(id)))
         ec.entity
             .makeValue(AUDIENCE_MEMBER)
-            .setAll({shareId: share.shareId, audienceSeqId: row.audienceSeqId, userId, memberFromDate: since[userId],
+            .setAll({shareId: share.shareId, audienceSeqId: row.audienceSeqId, userId,
+                userGroupMemberId: periods.get(userId).userGroupMemberId, memberFromDate: periods.get(userId).fromDate,
                 reachedDate: reached[userId] || now})
             .create()
     return true
 }
 const groupCheckFailed = () => ({reasonCode: "GROUP_CHECK_FAILED"})
 
-/** The users a share reaches now: its users whose entries are not revoked and its groups' members as above, but its owner. */
+/**
+ * The users a chat room entry reaches now (LsaChatRoom): the room's current members (not left, the room not out of their
+ * sight by a block or the spam filter), read at each read and push, so a person who joins is reached at the next one
+ * with no audience row written, and one who leaves, is taken out or blocks the room is not; never the owner, and nobody
+ * the owner blocked or who blocked the owner. With userId, that user only.
+ */
+function roomEntryUserIds(share, row, userId) {
+    if (blank(row.chatRoomId)) return []
+    let members = find(CHAT_MEMBER).condition("chatRoomId", row.chatRoomId).condition("leftDate", null).condition("filterEnumId", null)
+    if (userId) members = members.condition("userId", userId)
+    const ids = Array.from(
+        new Set(
+            Array.from(members.selectField("userId").list())
+                .map(member => member.userId)
+                .filter(id => id && id !== share.ownerUserId)
+        )
+    )
+    if (!ids.length) return []
+    const blocks = ec.resource.script(CHAT_BLOCKS)
+    const blocked = new Set(Array.from(blocks.execute("blockedBy", {userId: share.ownerUserId}).userIdList || []))
+    const blockers = new Set(
+        Array.from(blocks.execute("blockersOf", {senderUserId: share.ownerUserId, userIdList: ids}).userIdList || [])
+    )
+    return ids.filter(id => !blocked.has(id) && !blockers.has(id))
+}
+
+/** The users a share reaches now: its users whose entries are not revoked, its groups' members and its rooms' members as above, but its owner. */
 function currentUserIds(share) {
     const ids = new Set()
     for (const row of activeAudience(share.shareId)) {
         if (row.audienceTypeEnumId === "LsaUser" && row.userId) ids.add(row.userId)
         if (row.audienceTypeEnumId === "LsaUserGroup" && row.userGroupId) for (const id of groupEntryUserIds(row)) ids.add(id)
+        if (row.audienceTypeEnumId === "LsaChatRoom" && row.chatRoomId) for (const id of roomEntryUserIds(share, row)) ids.add(id)
     }
     ids.delete(share.ownerUserId)
     return Array.from(ids)
@@ -225,6 +263,13 @@ function reachedAt(share, userId) {
         if (row.audienceTypeEnumId === "LsaUserGroup" && row.userGroupId && groupEntryUserIds(row, userId).length) {
             const held = find(AUDIENCE_MEMBER).condition({shareId: share.shareId, audienceSeqId: row.audienceSeqId, userId}).one()
             sooner(held && held.reachedDate != null ? millis(held.reachedDate) : millis(row.fromDate) ?? nowMillis())
+        }
+        // a room's member from when they joined, or from the entry's adding when they were in it before
+        if (row.audienceTypeEnumId === "LsaChatRoom" && row.chatRoomId && roomEntryUserIds(share, row, userId).length) {
+            const member = find(CHAT_MEMBER).condition({chatRoomId: row.chatRoomId, userId}).selectField("joinedDate").one()
+            const from = millis(row.fromDate) ?? nowMillis()
+            const joined = member && member.joinedDate != null ? millis(member.joinedDate) : null
+            sooner(joined != null && joined > from ? joined : from)
         }
     }
     return earliest
@@ -327,7 +372,8 @@ function notifyShared(share, userIds, now, topic) {
         ;(byZone[zone] = byZone[zone] || []).push(id)
     }
     for (const zone of Object.keys(byZone)) {
-        const untilText = untilWords(millis(share.thruDate), now, zone || null)
+        const untilText =
+            share.ongoing === "Y" ? ec.l10n.localize("they stop") : untilWords(millis(share.thruDate), now, zone || null)
         ec.makeNotificationMessage()
             .topic(topic || "LocationShared")
             .userIds(byZone[zone])
@@ -397,12 +443,25 @@ function checkGroups(groupIds) {
     return {}
 }
 
-/** A JID's localpart as a username: XEP-0106's escapes undone (jane\40example.com is jane@example.com), in lower case. */
-function jidUsername(local) {
-    const escapes = {"20": " ", "22": '"', "26": "&", "27": "'", "2f": "/", "3a": ":", "3c": "<", "3e": ">", "40": "@"}
-    escapes["5c"] = "\\"
-    return local.replace(/\\(20|22|26|27|2f|3a|3c|3e|40|5c)/gi, (_, code) => escapes[code.toLowerCase()]).toLowerCase()
+/**
+ * Whether the owner may share with these chat rooms (LsaChatRoom): rooms of an invite-only type (inviteOnlyRoom), not
+ * archived and not encrypted (a position is not end-to-end encrypted), that the owner is a current member of.
+ */
+function checkRooms(roomIds) {
+    const me = ec.user.userId
+    for (const chatRoomId of roomIds) {
+        const room = find(CHAT_ROOM).condition("chatRoomId", chatRoomId).one()
+        const member = room && me ? find(CHAT_MEMBER).condition({chatRoomId, userId: me}).one() : null
+        if (!room || room.archivedDate != null || room.encrypted === "Y" || !inviteOnlyRoom(room) || !member ||
+            member.leftDate != null || !blank(member.filterEnumId))
+            return refuse("ROOM_NOT_ALLOWED", "Share with a room only when it is an invite-only room you are in")
+    }
+    return {}
 }
+
+/** A JID's localpart as a username: XEP-0106's escapes undone (jane\40example.com is jane@example.com), in lower case. */
+const jidUsername = local =>
+    ec.resource.script("component://framework/service/org/moqui/chat/XmppJids.js").execute("usernameOf", {localpart: local}).username
 
 /**
  * Whether these bare JIDs are contacts of the owner's XMPP roster (the other people of the owner's direct rooms): local
@@ -446,16 +505,21 @@ function checkAudience(list, now) {
         else if (type === "LsaUserGroup") key = text(entry.userGroupId)
         else if (type === "LsaXmpp") key = text(entry.jid).toLowerCase()
         else if (type === "LsaLink") key = "link" + links++
-        else return refuse("BAD_AUDIENCE", "Share with a person, a group, an XMPP contact or a link")
+        else if (type === "LsaChatRoom") key = text(entry.chatRoomId)
+        else return refuse("BAD_AUDIENCE", "Share with a person, a group, a room, an XMPP contact or a link")
         if (!key || (type === "LsaUser" && key === me))
-            return refuse("BAD_AUDIENCE", "Share with a person, a group, an XMPP contact or a link")
+            return refuse("BAD_AUDIENCE", "Share with a person, a group, a room, an XMPP contact or a link")
         if (seen.has(type + ":" + key)) continue
         seen.add(type + ":" + key)
         entries.push({type, key})
     }
     if (links > 1) return refuse("ONE_LINK", "A share has one guest link")
     const of = type => entries.filter(entry => entry.type === type).map(entry => entry.key)
-    for (const check of [() => checkUsers(of("LsaUser"), now), () => checkGroups(of("LsaUserGroup"))]) {
+    for (const check of [
+        () => checkUsers(of("LsaUser"), now),
+        () => checkGroups(of("LsaUserGroup")),
+        () => checkRooms(of("LsaChatRoom"))
+    ]) {
         const out = check()
         if (out.reasonCode) return out
     }
@@ -484,6 +548,9 @@ function addAudience(share, entries, now) {
             // a reader of the share on the web, which reads LsaUser and group entries only
             fields.jid = entry.key
             fields.userId = entry.userId
+        } else if (entry.type === "LsaChatRoom") {
+            // read by the room's current members at each read and push: no snapshot
+            fields.chatRoomId = entry.key
         } else if (entry.type === "LsaLink") {
             const selector = ec.user.randomString(LINK_SELECTOR_LENGTH)
             const secret = ec.user.randomString(32)
@@ -512,33 +579,15 @@ function checkReach(share) {
 }
 
 /**
- * The owner's lock row (LocationShareOwner, which no foreign key names, so no audience insert's key check waits on it
- * on any database), made on first use in its own transaction, then locked for the rest of the caller's. It fails closed
- * (plans/archive/Location-Sharing.md §3.2, the LL1 review): the first look is a plain read, a missing row is made in its own
- * transaction, where only another request's making it at the same moment (the row there after the failure: a duplicate
- * key) is passed over and any other failure is logged; false when the row cannot then be locked, which the caller refuses.
+ * Serialize changes by owner. A lock failure must refuse the share.
  */
 function lockOwner(userId) {
-    const lockRow = () => find(OWNER_LOCK).condition("ownerUserId", userId)
-    if (!lockRow().one()) {
-        let failure = null
-        ec.message.pushErrors()
-        try {
-            ec.transaction.runRequireNew(10, "Could not make a location share lock row", () => {
-                if (!lockRow().one())
-                    ec.entity.makeValue(OWNER_LOCK).setAll({ownerUserId: userId, createdDate: ec.user.nowTimestamp}).create()
-            })
-            if (ec.message.hasError()) failure = ec.message.getErrorsString()
-        } catch (err) {
-            failure = String(err && err.message ? err.message : err)
-        } finally {
-            ec.message.clearErrors()
-            ec.message.popErrors()
-        }
-        if (failure != null && !lockRow().one())
-            ec.logger.error(`Could not make the location share lock row of user ${userId}: ${failure}`)
+    try {
+        return ec.service.lockInTransaction("LocationOwner", userId)
+    } catch (err) {
+        ec.logger.error("Could not lock the location share owner: " + err)
+        return false
     }
-    return lockRow().forUpdate(true).one() != null
 }
 
 function checkTrail(p) {
@@ -554,7 +603,11 @@ function checkTrail(p) {
 function create(p) {
     const me = ec.user.userId
     const now = nowMillis()
-    const until = checkUntil(p.thruDate, now)
+    // an ongoing share runs until its owner stops it, only where the installation allows it; its end is a real one,
+    // the window ahead, which the server moves forward (report, clean)
+    const ongoing = yes(p.ongoing)
+    if (ongoing && !ongoingAllowed()) return refuse("ONGOING_OFF", "This server does not take a share with no end")
+    const until = ongoing && blank(p.thruDate) ? {until: now + windowMillis()} : checkUntil(p.thruDate, now)
     if (until.reasonCode) return until
     const precisionEnumId = text(p.precisionEnumId) || "LspExact"
     if (!PRECISIONS.includes(precisionEnumId)) return refuse("BAD_PRECISION", "A share is exact or approximate")
@@ -588,6 +641,7 @@ function create(p) {
             purposeText: text(p.purposeText) || null,
             fromDate: new Date(now),
             thruDate: new Date(until.until),
+            ongoing: ongoing ? "Y" : "N",
             precisionEnumId,
             keepTrail: trail.keepTrail,
             trailKeepDays: trail.trailKeepDays,
@@ -667,6 +721,7 @@ function update(p) {
                     ((entry.type === "LsaUser" && row.userId === entry.key) ||
                         (entry.type === "LsaUserGroup" && row.userGroupId === entry.key) ||
                         (entry.type === "LsaXmpp" && row.jid === entry.key) ||
+                        (entry.type === "LsaChatRoom" && row.chatRoomId === entry.key) ||
                         entry.type === "LsaLink")
             )
         const fresh = audience.entries.filter(entry => !has(entry))
@@ -954,7 +1009,25 @@ function report(p) {
     const taken = takePosition(share, p, now, latest, () => lastCellOf(share, now) || latest)
     if (!taken.position) return taken
     keepPosition(share, taken, now, null)
-    return {statusCode: 200}
+    moveEnd(share, now)
+    return {statusCode: 200, thruDate: millis(share.thruDate)}
+}
+
+/**
+ * An ongoing share's end moved forward, while location@allow-ongoing is true: when less than half of the window
+ * (location@max-share-hours) is left, to now + the window, never more; its owner and audience told (changed), as an
+ * extension tells them. The caller holds the share's lock. Whether it moved.
+ */
+function moveEnd(share, now) {
+    if (!share || share.ongoing !== "Y" || !ongoingAllowed() || !isActive(share, now)) return false
+    const window = windowMillis()
+    if (millis(share.thruDate) - now >= window / 2) return false
+    share.thruDate = new Date(now + window)
+    share.update()
+    const thruDate = millis(share.thruDate)
+    push(share, currentUserIds(share).concat([share.ownerUserId]), {event: "changed", thruDate})
+    pushXmpp(share, xmppUserIds(share), {event: "changed", thruDate})
+    return true
 }
 
 /**
@@ -1324,6 +1397,7 @@ function ownerView(share, now) {
             .selectField("userGroupId,description")
             .list())
             groups[row.userGroupId] = row.description || row.userGroupId
+    const rooms = roomNamesOf(rows.filter(row => row.chatRoomId).map(row => row.chatRoomId))
     const audienceList = rows.map(row => ({
         audienceSeqId: row.audienceSeqId,
         audienceTypeEnumId: row.audienceTypeEnumId,
@@ -1333,6 +1407,8 @@ function ownerView(share, now) {
         userGroupId: row.userGroupId || null,
         groupName: row.userGroupId ? groups[row.userGroupId] || row.userGroupId : null,
         jid: row.jid || null,
+        chatRoomId: row.chatRoomId || null,
+        roomName: row.chatRoomId ? rooms[row.chatRoomId] || row.chatRoomId : null,
         hasLink: row.audienceTypeEnumId === "LsaLink",
         lastViewedDate: millis(row.lastViewedDate),
         revoked: row.revokedDate != null
@@ -1379,6 +1455,15 @@ function lastSourceOf(share, now) {
     }
 }
 
+/** The names of chat rooms, by id. */
+function roomNamesOf(roomIds) {
+    const out = {}
+    if (!roomIds.length) return out
+    for (const row of find(CHAT_ROOM).condition("chatRoomId", "in", Array.from(new Set(roomIds))).selectField("chatRoomId,roomName").list())
+        out[row.chatRoomId] = row.roomName || row.chatRoomId
+    return out
+}
+
 /** A share as its audience reads it. */
 function viewerView(share, now) {
     const thru = millis(share.thruDate)
@@ -1391,7 +1476,8 @@ function viewerView(share, now) {
         thruDate: thru,
         thruText: ec.l10n.format(new Date(thru), "yyyy-MM-dd HH:mm"),
         approximate: share.precisionEnumId === "LspApproximate",
-        keepTrail: share.keepTrail === "Y"
+        keepTrail: share.keepTrail === "Y",
+        ongoing: share.ongoing === "Y"
     }
 }
 
@@ -1442,12 +1528,12 @@ function findShared() {
         find(GROUP_MEMBER)
             .condition("userId", me)
             .conditionDate("fromDate", "thruDate", null)
-            .selectField("userGroupId,fromDate")
+            .selectField("userGroupId,userGroupMemberId")
             .list()
     )
-    const current = new Set(memberships.map(member => member.userGroupId + "|" + millis(member.fromDate)))
+    const current = new Map(memberships.map(member => [member.userGroupMemberId, member.userGroupId]))
     const snapshots = Array.from(
-        find(AUDIENCE_MEMBER).condition("userId", me).selectField("shareId,audienceSeqId,memberFromDate,reachedDate").list()
+        find(AUDIENCE_MEMBER).condition("userId", me).selectField("shareId,audienceSeqId,userGroupMemberId,reachedDate").list()
     )
     if (memberships.length && snapshots.length) {
         const held = {}
@@ -1459,14 +1545,38 @@ function findShared() {
             .selectField("shareId,audienceSeqId,userGroupId,fromDate")
         for (const row of rows.list()) {
             const snapshot = held[row.shareId + "|" + row.audienceSeqId]
-            if (snapshot && current.has(row.userGroupId + "|" + millis(snapshot.memberFromDate))) {
+            if (snapshot?.userGroupMemberId && current.get(snapshot.userGroupMemberId) === row.userGroupId) {
                 ids.add(row.shareId)
                 sooner(row.shareId, snapshot.reachedDate != null ? millis(snapshot.reachedDate) : millis(row.fromDate) ?? now)
             }
         }
     }
+    // a chat room entry whose room the caller is a current member of (in sight), from when they joined; the blocks
+    // between the caller and the owner are applied below, to the shares reached only by a room
+    const viaRoomOnly = new Set()
+    const myRooms = {}
+    for (const member of find(CHAT_MEMBER)
+        .condition("userId", me)
+        .condition("leftDate", null)
+        .condition("filterEnumId", null)
+        .selectField("chatRoomId,joinedDate")
+        .list())
+        myRooms[member.chatRoomId] = millis(member.joinedDate)
+    if (Object.keys(myRooms).length)
+        for (const row of find(AUDIENCE)
+            .condition("audienceTypeEnumId", "LsaChatRoom")
+            .condition("chatRoomId", "in", Object.keys(myRooms))
+            .condition("revokedDate", null)
+            .selectField("shareId,chatRoomId,fromDate")
+            .list()) {
+            if (!ids.has(row.shareId)) viaRoomOnly.add(row.shareId)
+            ids.add(row.shareId)
+            const from = millis(row.fromDate) ?? now
+            const joined = myRooms[row.chatRoomId]
+            sooner(row.shareId, joined != null && joined > from ? joined : from)
+        }
     if (!ids.size) return {shareList: []}
-    const shares = Array.from(
+    let shares = Array.from(
         find(SHARE)
             .condition("shareId", "in", Array.from(ids))
             .condition("ownerUserId", "not-equals", me)
@@ -1477,6 +1587,13 @@ function findShared() {
             .limit(LIST_MAX)
             .list()
     )
+    const roomOwners = Array.from(new Set(shares.filter(share => viaRoomOnly.has(share.shareId)).map(share => share.ownerUserId)))
+    if (roomOwners.length) {
+        const blocks = ec.resource.script(CHAT_BLOCKS)
+        const apart = new Set(Array.from(blocks.execute("blockedBy", {userId: me}).userIdList || []))
+        for (const id of Array.from(blocks.execute("blockersOf", {senderUserId: me, userIdList: roomOwners}).userIdList || [])) apart.add(id)
+        shares = shares.filter(share => !viaRoomOnly.has(share.shareId) || !apart.has(share.ownerUserId))
+    }
     const latest = {}
     for (const row of find(LATEST).condition("shareId", "in", shares.map(share => share.shareId)).list())
         latest[row.shareId] = receivedPositionOf(row, now)
@@ -1610,8 +1727,24 @@ function dropChatLinks(shareId) {
 /** clean#LocationShares, hourly: the shares past their end ended, the trails past their days deleted, old shares removed. */
 function clean() {
     const now = nowMillis()
-    const counts = {endedCount: 0, trailDeletedCount: 0, removedCount: 0, failedCount: 0}
+    const counts = {movedCount: 0, endedCount: 0, trailDeletedCount: 0, removedCount: 0, failedCount: 0}
     const maxDays = setting("trail-max-days", 30)
+    // the ongoing shares whose device did not report: their ends moved forward first, so none ends while the setting is
+    // on; turned off, this stage does nothing and the next ends each at its current end
+    if (ongoingAllowed())
+        eachShare(
+            () =>
+                find(SHARE)
+                    .condition("endedDate", null)
+                    .condition("ongoing", "Y")
+                    .condition("revokedDate", null)
+                    .condition("thruDate", "greater", new Date(now))
+                    .condition("thruDate", "less", new Date(now + windowMillis() / 2)),
+            "thruDate",
+            counts,
+            "movedCount",
+            shareId => (moveEnd(shareOf(shareId, true), nowMillis()) ? 1 : 0)
+        )
     eachShare(
         () => find(SHARE).condition("endedDate", null).condition("thruDate", "less-equals", new Date(now)),
         "thruDate",
@@ -1658,9 +1791,9 @@ function clean() {
             return 1
         }
     )
-    if (counts.endedCount || counts.trailDeletedCount || counts.removedCount || counts.failedCount)
+    if (counts.movedCount || counts.endedCount || counts.trailDeletedCount || counts.removedCount || counts.failedCount)
         ec.logger.info(
-            `Location shares: ${counts.endedCount} ended, ${counts.trailDeletedCount} trail points deleted, ${counts.removedCount} removed, ${counts.failedCount} failed`
+            `Location shares: ${counts.movedCount} moved on, ${counts.endedCount} ended, ${counts.trailDeletedCount} trail points deleted, ${counts.removedCount} removed, ${counts.failedCount} failed`
         )
     return counts
 }
@@ -1723,6 +1856,7 @@ function audienceWords(share) {
     if (groupIds.length)
         for (const row of find("moqui.security.UserGroup").condition("userGroupId", "in", groupIds).selectField("userGroupId,description").list())
             groups[row.userGroupId] = row.description || row.userGroupId
+    const rooms = roomNamesOf(rows.filter(row => row.chatRoomId).map(row => row.chatRoomId))
     const words = rows.map(row => {
         switch (row.audienceTypeEnumId) {
             case "LsaUser": {
@@ -1733,6 +1867,10 @@ function audienceWords(share) {
             case "LsaUserGroup": {
                 const members = find(AUDIENCE_MEMBER).condition({shareId: share.shareId, audienceSeqId: row.audienceSeqId}).count()
                 return `${groups[row.userGroupId] || row.userGroupId} (${members} ${ec.l10n.localize(members === 1 ? "member" : "members")})`
+            }
+            case "LsaChatRoom": {
+                const members = roomEntryUserIds(share, row).length
+                return `${rooms[row.chatRoomId] || row.chatRoomId} (${members} ${ec.l10n.localize(members === 1 ? "member" : "members")})`
             }
             case "LsaXmpp":
                 return row.jid
@@ -1768,6 +1906,7 @@ function appShare(p) {
                 shareId: share.shareId,
                 thruDate: thru,
                 untilText: untilWords(thru, now, ec.user.timeZone),
+                ongoing: share.ongoing === "Y",
                 approximate,
                 intervalSeconds: approximate ? Math.max(minimum, setting("approximate-interval-seconds", 60)) : minimum,
                 // the owner's XMPP app's location goes to the share's XMPP contacts too (plans/archive/Location-Sharing.md §3.6):
@@ -1932,6 +2071,7 @@ function linkRead(p) {
 function shareRecord(p) {
     const share = ownShare(p.shareId, true)
     if (!share) return notFound()
+    if (share.ongoing === "Y") return refuse("ONGOING_SHARE", "An ongoing share is for no record")
     if (blank(p.recordAdapterKey) || blank(p.recordKey)) return refuse("BAD_RECORD", "A guest share names its record")
     const recordThru = millis(p.recordThruDate)
     if (recordThru == null) return refuse("BAD_RECORD", "A guest share names its record's end")
@@ -1981,8 +2121,138 @@ function recordShares(p) {
     return {stoppedCount}
 }
 
+/**
+ * remind#OngoingShares, daily: each owner with an ongoing share not reminded for location@ongoing-reminder-days (from its
+ * start, or its last reminder) gets one notice listing each of their ongoing shares and its audience, and each listed
+ * share is stamped, so a second run the same day sends nothing. Each owner in a transaction of its own: one that fails is
+ * logged and the rest go on.
+ */
+function remind() {
+    const days = setting("ongoing-reminder-days", 30)
+    const counts = {remindedCount: 0, failedCount: 0}
+    if (!days) return counts
+    const now = nowMillis()
+    const due = new Date(now - days * DAY)
+    const active = () =>
+        find(SHARE)
+            .condition("ongoing", "Y")
+            .condition("endedDate", null)
+            .condition("revokedDate", null)
+            .condition("thruDate", "greater", new Date(now))
+    const owners = new Set()
+    for (const share of active().selectField("ownerUserId,fromDate,remindedDate").limit(10000).list())
+        if (millis(share.remindedDate ?? share.fromDate) <= millis(due)) owners.add(share.ownerUserId)
+    for (const ownerUserId of owners) {
+        try {
+            const sent = ec.transaction.runRequireNew(60, "Could not remind of ongoing location shares", () => {
+                const shares = Array.from(active().condition("ownerUserId", ownerUserId).orderBy("fromDate").forUpdate(true).list())
+                // looked at again under the rows' locks: another run took them meanwhile
+                if (!shares.some(share => millis(share.remindedDate ?? share.fromDate) <= millis(due))) return 0
+                const shareList = shares.map(share => ({
+                    shareId: share.shareId,
+                    label: share.label || null,
+                    audienceText: audienceWords(share)
+                }))
+                for (const share of shares) {
+                    share.remindedDate = new Date(now)
+                    share.update()
+                }
+                ec.makeNotificationMessage()
+                    .topic("LocationOngoingReminder")
+                    .userIds([ownerUserId])
+                    .directOnly()
+                    .message({
+                        shareList,
+                        shareCount: shareList.length,
+                        shareText: shareList.map(share => share.audienceText).join("; ")
+                    })
+                    .send()
+                return 1
+            })
+            counts.remindedCount += Number(sent) || 0
+        } catch (err) {
+            counts.failedCount++
+            ec.logger.error(`The ongoing location shares of user ${ownerUserId} were not reminded: ${err && err.message ? err.message : err}`)
+        }
+    }
+    return counts
+}
+
+/**
+ * end#RoomShares (internal): userId is no longer a current member of chatRoomId. Their own active shares' entries for
+ * the room are revoked, and a share of theirs left with no audience is ended. Each share in a transaction of its own.
+ */
+function roomLeft(p) {
+    const chatRoomId = text(p.chatRoomId)
+    const userId = text(p.userId)
+    let endedCount = 0
+    if (!chatRoomId || !userId) return {endedCount}
+    const listed = Array.from(
+        find(AUDIENCE).condition("audienceTypeEnumId", "LsaChatRoom").condition("chatRoomId", chatRoomId).condition("revokedDate", null)
+            .selectField("shareId").list()
+    ).map(row => row.shareId)
+    for (const shareId of Array.from(new Set(listed))) {
+        try {
+            const ended = ec.transaction.runRequireNew(30, "Could not end location share " + shareId, () => {
+                const now = nowMillis()
+                const share = shareOf(shareId, true, userId)
+                if (!share || share.endedDate != null) return 0
+                const rows = activeAudience(shareId).filter(row => row.audienceTypeEnumId === "LsaChatRoom" && row.chatRoomId === chatRoomId)
+                if (!rows.length) return 0
+                revokeRows(share, rows, now)
+                if (activeAudience(shareId).length) return 0
+                if (share.revokedDate == null && millis(share.thruDate) > now) share.revokedDate = new Date(now)
+                endShare(share, now)
+                return 1
+            })
+            endedCount += Number(ended) || 0
+        } catch (err) {
+            ec.logger.error(`Location share ${shareId} was not ended for a member who left its room: ${err && err.message ? err.message : err}`)
+        }
+    }
+    return {endedCount}
+}
+
+/**
+ * notify#RoomJoined (internal): userId joined chatRoomId. Each owner of an active share with the room (but the person,
+ * and an owner whom the room's readers would not hold the person for, a block either way) gets one notice naming the
+ * person and the room. No audience row is written and the audience version stays: the share is not paused.
+ */
+function roomJoined(p) {
+    const chatRoomId = text(p.chatRoomId)
+    const userId = text(p.userId)
+    let notifiedCount = 0
+    if (!chatRoomId || !userId) return {notifiedCount}
+    const now = nowMillis()
+    const room = find(CHAT_ROOM).condition("chatRoomId", chatRoomId).one()
+    const roomName = (room && room.roomName) || chatRoomId
+    const userName = (namesOf([userId])[userId] || {}).name || userId
+    const rows = Array.from(
+        find(AUDIENCE).condition("audienceTypeEnumId", "LsaChatRoom").condition("chatRoomId", chatRoomId).condition("revokedDate", null).list()
+    )
+    const told = new Set()
+    for (const row of rows) {
+        const share = shareOf(row.shareId)
+        if (!isActive(share, now) || share.ownerUserId === userId || told.has(share.ownerUserId)) continue
+        if (!roomEntryUserIds(share, row, userId).length) continue
+        told.add(share.ownerUserId)
+        try {
+            ec.makeNotificationMessage()
+                .topic("LocationAudienceJoined")
+                .userIds([share.ownerUserId])
+                .directOnly()
+                .message({shareId: share.shareId, chatRoomId, roomName, userId, userName})
+                .send()
+            notifiedCount++
+        } catch (err) {
+            ec.logger.error(`The owner of location share ${share.shareId} was not told of a join: ${err && err.message ? err.message : err}`)
+        }
+    }
+    return {notifiedCount}
+}
+
 const operations = {create, update, stop, revoke, report, xmppReport, xmppLast, meshReport, findMine, findShared, get, deleteTrail, clean, indicator, appShare, deviceShares, status,
-    chatAudience: revokeChatAudience, linkCheck, linkRead, shareRecord, recordShares}
+    chatAudience: revokeChatAudience, linkCheck, linkRead, shareRecord, recordShares, remind, roomLeft, roomJoined}
 
 function execute(op, parameters) {
     if (!operations[op]) throw new Error("Unknown location share operation " + op)

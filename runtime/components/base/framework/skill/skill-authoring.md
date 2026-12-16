@@ -17,13 +17,15 @@ one from what worked: the screens, fields, buttons and services of a run that su
 name: create-user-account          # kebab-case: a-z, 0-9 and -
 title: Creating a user account
 description: Use when the user asks to add a login for a person.   # starts "Use when", at most 160 characters
-kind: procedure                    # procedure, reference or guide
+kind: procedure                    # procedure, reference, guide or plan
 aliases: [login, new user]         # words users say for it
 screens: [/apps/system/Security/UserAccount/UserAccountList]
 risk: confirm                      # reversible, confirm or irreversible
 ---
 ```
 `requires: [screen-use]` loads another skill with it; `sections:` gives each `##` section a purpose for the contents.
+A procedure is also an MCP prompt (a slash command in Claude Code): `arguments:` names what it asks for, one per
+line as `username: The login to make`, a name ending in `?` optional, and the body's `{{username}}` is filled with it.
 
 ## Body
 - Start with one or two sentences: what it is for and where it is done.

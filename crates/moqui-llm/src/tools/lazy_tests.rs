@@ -692,6 +692,7 @@ fn a_destructive_call_asks_and_an_approval_of_an_older_exposure_runs_nothing() {
         &bed.facade,
         "moqui.agent.AgentToolPolicy",
         &[
+            ("agentToolPolicyId", "ASSIST_1"),
             ("agentId", "assist"),
             ("sequenceNum", "1"),
             ("toolPattern", "enum_delete"),
@@ -826,6 +827,50 @@ fn the_admin_service_refuses_a_stale_exposure_edit() {
     ]);
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(out.get("everyAgentUser"), Some(&Value::Bool(true)));
+    // an MCP App panel: one this server serves, and no other
+    let (out, errors) = store(&[
+        ("toolName", Value::string("enum_find_all")),
+        ("uiResourceUri", Value::string("ui://moqui/report-chart")),
+        ("lockVersion", Value::I64(1)),
+    ]);
+    assert!(
+        errors.is_empty() && out.get("lockVersion") == Some(&Value::I64(2)),
+        "{errors:?}"
+    );
+    let (_, errors) = store(&[
+        ("toolName", Value::string("enum_find_all")),
+        ("uiResourceUri", Value::string("ui://elsewhere/x")),
+        ("lockVersion", Value::I64(2)),
+    ]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("is not a panel of this server")),
+        "{errors:?}"
+    );
+    // a panel goes only on a read: on a write service, and by a later change of its class, refused
+    let (_, errors) = store(&[
+        ("toolName", Value::string("enum_update")),
+        ("uiResourceUri", Value::string("ui://moqui/report-chart")),
+        ("lockVersion", Value::I64(2)),
+    ]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("goes only on a tool that reads")),
+        "{errors:?}"
+    );
+    let (_, errors) = store(&[
+        ("toolName", Value::string("enum_find_all")),
+        ("classificationEnumId", Value::string("AgclWrite")),
+        ("lockVersion", Value::I64(2)),
+    ]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("goes only on a tool that reads")),
+        "{errors:?}"
+    );
     let (_, errors) = store(&[
         ("toolName", Value::string("a2a__other")),
         ("serviceName", Value::string("x")),
@@ -881,7 +926,12 @@ fn a_user_facts_provider_adds_its_facts_to_the_prefix() {
 }
 
 fn policy(bed: &Bed, sequence: &str, fields: &[(&str, &str)]) {
-    let mut all = vec![("agentId", "assist"), ("sequenceNum", sequence)];
+    let id = format!("ASSIST_{sequence}");
+    let mut all = vec![
+        ("agentToolPolicyId", id.as_str()),
+        ("agentId", "assist"),
+        ("sequenceNum", sequence),
+    ];
     all.extend_from_slice(fields);
     row(&bed.facade, "moqui.agent.AgentToolPolicy", &all);
 }
@@ -1225,6 +1275,7 @@ fn find_ranks_only_what_the_user_may_run() {
                 preview: approval::PreviewMode::OnDemand,
                 lock_version: 1,
                 disabled: false,
+                ui_resource_uri: None,
             }),
             allowed: true,
             refusal: None,

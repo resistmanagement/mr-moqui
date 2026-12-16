@@ -15,10 +15,8 @@
 //! The machine learning engine's native core (plans/archive/Machine-Learning.md §2.1, §2.1.1, phase M5): a tensor
 //! engine and the small set of native operations around it that model scripts, written against `ec.ml`, call.
 //!
-//! - [`tensor`]: the one tensor type every module uses, an engine enum over candle and Burn (plans/ML-Burn-Engine.md
-//!   §2), with candle's names and semantics.
-//! - [`device`]: the engine (`ml@engine`, candle or Burn) and its devices as this binary was built (the CPU, Metal, CUDA,
-//!   Vulkan), and `auto`.
+//! - [`tensor`]: the one tensor type every module uses, over candle's, with candle's names and semantics.
+//! - [`device`]: the devices as this binary was built (the CPU, Metal, CUDA, Vulkan), and `auto`.
 //! - [`weights`]: safetensors (single or sharded) and GGUF into a [`weights::StateDict`], through a process-wide cache
 //!   so every session shares one copy; quantized GGUF weights stay quantized for matrix multiplies.
 //! - [`tokenizer`]: Hugging Face tokenizers from `tokenizer.json`, from `vocab.json` and `merges.txt`, or from a GGUF.
@@ -32,15 +30,16 @@
 //!   [`store`]: the models kept under `ml@models-location`, verified, fetched through the host's HTTP client, removed,
 //!   or added by hand with a confirmed script (§2.3).
 //! - [`hardware`]: the CPU, its SIMD features, memory and GPUs, and what this binary was built with (§2.4).
-//! - The catalog, the store and hardware detection are `moqui-ml-meta`'s, which has no candle (plans/ML-Helper.md
-//!   §2.1), re-exported here at their old paths; what needs a device opened (where weights are held on it, the Metal
-//!   GPU) is added here.
+//! - The catalog, the store and hardware detection are `moqui-ml-meta`'s, which has no candle
+//!   (plans/archive/ML-Helper.md §2.1), re-exported here at their old paths; what needs a device opened (where weights
+//!   are held on it, the Metal GPU) is added here.
 //! - [`wire`]: the engine's types to and from the helper protocol's (`moqui-ml-proto`).
 //! - [`js`]: the `ec.ml` bindings on quickjs-oxide (§2.1.2): PyTorch's names for model scripts, `js::install`.
 //!
 //! Every function takes and gives [`tensor::Tensor`]s with PyTorch's layouts and meaning (§2.1.2), and fails with an
 //! [`Error`] that names the operation, its operands' shapes and dtypes, and why. No framework dependency: the
-//! server's engine helper (moqui-ml-helper, plans/ML-Helper.md H1), the desktop app and the Android app link it; the
+//! server's engine helper (moqui-ml-helper, plans/archive/ML-Helper.md H1), the desktop app and the Android app link
+//! it; the
 //! `ec.ml` bindings ([`js`]) sit on top.
 
 pub mod audio;
@@ -61,7 +60,7 @@ pub mod wire;
 #[cfg(test)]
 mod testdata;
 
-/// candle itself, for the timings of candle's own paths (tests/candle_bench.rs, decoder_bench.rs) and the Burn spike;
+/// candle itself, for the timings of candle's own paths (tests/candle_bench.rs, decoder_bench.rs);
 /// the crate's API is [`tensor`]'s.
 pub use candle_core;
 pub use error::{Error, Result};

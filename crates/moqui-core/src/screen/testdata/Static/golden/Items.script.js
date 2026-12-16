@@ -214,6 +214,7 @@ return function render(_ctx, _cache) {
       href: (_ctx.$scope['mqDisable_1ab7368ac2a0790f']!==false)?undefined:(_ctx.$mq.url('/Items/viewItem',{'itemId':(_ctx.item.itemId)},_ctx.$mq.merge({'pageIndex':_ctx.$scope['pageIndex']},null))),
       disable: _ctx.$scope['mqDisable_1ab7368ac2a0790f']!==false,
       class: "m-link-text",
+      "data-browser-navigation": "",
       "aria-disabled": _ctx.$scope['mqDisable_1ab7368ac2a0790f']!==false,
       tabindex: (_ctx.$scope['mqDisable_1ab7368ac2a0790f']!==false)?-1:undefined,
       onClick: $event => ((_ctx.$scope['mqDisable_1ab7368ac2a0790f']!==false) && $event.preventDefault())
@@ -229,11 +230,12 @@ return function render(_ctx, _cache) {
       disable: _ctx.$scope['mqDisable_433fe014be392965']!==false,
       "disable-key": "mqDisable_433fe014be392965",
       "list-name": "itemList",
-      "row-initial": (_ctx) => ({'itemId':_ctx.$mq.dflt(_ctx.$scope['mqPlain_9dd8cc5b0a94e118'],_ctx.$mq.str(_ctx.$scope['itemId'])),'itemId_display':_ctx.$mq.str(_ctx.$scope['itemId']),'name':_ctx.$mq.str(_ctx.$scope['name']),'price':_ctx.$mq.dflt(_ctx.$scope['mqPlain_744e44b6e3fd4ea6'],_ctx.$mq.str(_ctx.$scope['price'])),'price_display':_ctx.$mq.fmt(_ctx.$scope['price'],'#,##0.00')}),
+      "row-initial": (_ctx) => ({'itemId':_ctx.$mq.dflt(_ctx.$scope['mqPlain_9dd8cc5b0a94e118'],_ctx.$mq.str(_ctx.$scope['itemId'])),'itemId_display':_ctx.$mq.str(_ctx.$scope['itemId']),'name':_ctx.$mq.str(_ctx.$scope['name']),'price':_ctx.$mq.dflt(_ctx.$scope['mqPlain_d95a21a3401a0302'],_ctx.$mq.str(_ctx.$scope['price'])),'price_display':_ctx.$mq.fmt(_ctx.$scope['price'],'#,##0.00')}),
       "default-columns": [['itemId'],['name'],['price'],['go']],
       "column-fields": [{id:'itemId',label:_ctx.ec.l10n.localize('Item ID')},{id:'name',label:_ctx.ec.l10n.localize('Name')},{id:'price',label:_ctx.ec.l10n.localize('Price')},{id:'go',label:_ctx.ec.l10n.localize('Save')}],
       "columns-action": "/Items/formSelectColumns",
-      "form-location": "ItemList"
+      "form-location": "ItemList",
+      "column-priorities": {'name':4,'price':2}
     }, {
       nav: _withCtx((nv) => [
         (_ctx.$scope['hideNav']!=='true')
@@ -434,7 +436,8 @@ return function render(_ctx, _cache) {
       "disable-key": "mqDisable_3a76ce2e76385fe0",
       "list-name": "itemList",
       multi: "",
-      "row-initial": (_ctx) => ({'itemId':_ctx.$mq.dflt(_ctx.$scope['mqPlain_bdc48d3f1ad50e7b'],_ctx.$mq.str(_ctx.$scope['itemId'])),'itemId_display':_ctx.$mq.str(_ctx.$scope['itemId']),'name':_ctx.$mq.str(_ctx.$scope['name'])})
+      "row-initial": (_ctx) => ({'itemId':_ctx.$mq.dflt(_ctx.$scope['mqPlain_bdc48d3f1ad50e7b'],_ctx.$mq.str(_ctx.$scope['itemId'])),'itemId_display':_ctx.$mq.str(_ctx.$scope['itemId']),'name':_ctx.$mq.str(_ctx.$scope['name'])}),
+      "column-names": [['itemId'],['name'],['go']]
     }, {
       header: _withCtx((hs) => [
         _createElementVNode("div", {

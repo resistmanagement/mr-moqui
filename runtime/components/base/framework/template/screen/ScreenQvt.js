@@ -1050,7 +1050,9 @@
             const attrs = {
                 name, id: id + "_display", label: formKind === "form-single" ? label(n) : null, "label-wrapper": formKind === "form-single" || null,
                 "compact-text": (formKind === "form-single" && st.textBox) || null, tooltip: tip(n),
-                class: cls(align === "center" ? "text-center" : align === "right" ? "text-right" : null, xn(at(n, "style")) || null)
+                // a status word (m-status), which a list cell keeps on its line
+                class: cls(/(^|\.)StatusItem$/.test(at(n, "entity-name")) ? "m-status" : null, align === "center" ? "text-center" : align === "right" ? "text-right" : null,
+                    xn(at(n, "style")) || null)
             };
             if (st.inForm) {
                 Object.assign(attrs, { "v-model": fieldRef(name), ":display": fieldRef(fnmWith(n, "_display")) });
@@ -1184,7 +1186,8 @@
             const textLink = st.textLinks || linkType === "anchor" || (st.inList && linkType !== "anchor-button");
             if (parts.disabled) {
                 const reason = unavailableReason(parts.reason, accessibleLabel || (l.text ? x(l.text) : ""));
-                if (parts.anchor && textLink) return "<span" + A(Object.assign({ class: "text-grey-5" }, reason.attrs)) + ">" +
+                // muted, not disabled grey: the value still has to be read (#bdbdbd measured 1.73:1 on a light surface)
+                if (parts.anchor && textLink) return "<span" + A(Object.assign({ class: "m-muted" }, reason.attrs)) + ">" +
                     linkBody(n, parts.text, parts.img) + reason.tip + "</span>";
                 return "<span" + A(reason.attrs) + "><q-btn" + A({
                     dense: true, "no-caps": true, disabled: true, flat: true, class: cls("m-link", style), id: formId || null,
@@ -1199,9 +1202,12 @@
                 const tag = screen ? "m-link" : "a";
                 const key = keyOf(n);
                 const inner = linkBody(n, parts.text, parts.img) + keyHint(key);
+                // a transition that answers no screen (a download) is the browser's to follow: the shell takes the other
+                // plain links to its screens (onScreenAnchorClick)
                 return "<" + tag + A(Object.assign({
                     href, id: formId || null, target: xn(l.target) || null, "load-id": xn(l.load) || null,
-                    "data-confirm": confirmation || null, "aria-label": accessibleLabel, class: textLink ? cls("m-link-text", style) : null
+                    "data-confirm": confirmation || null, "aria-label": accessibleLabel, class: textLink ? cls("m-link-text", style) : null,
+                    "data-browser-navigation": !screen && parts.url.isTransition()
                 }, keyAttrs(key))) + ">" + (textLink ? inner : "<q-btn" + A(Object.assign({ dense: true, unelevated: true, "no-caps": true,
                     "aria-label": accessibleLabel }, btnKind(btnType, "m-link", style))) + ">" + inner + "</q-btn>") + "</" + tag + ">";
             }
@@ -2133,14 +2139,21 @@
                 };
                 // a grid (role="grid", rows and cells by their roles): a focused row is aria-selected, the one the row keys act on
                 if (cfg.flow) w("<m-flow-scroll" + A({ "form-id": formId }) + "><template v-slot:corner>" + flowColumns(n, shown, cfg) + "</template>");
+                // v-m-columns: the columns that fit the list's width (moqui.listColumns): the field names of each column, by which a find
+                // parameter keeps it, and the priority each column's fields declare (the smallest; 0 for none) when any does
+                const priorities = visible.map((col) => col.reduce((least, f) => (f.priority && (!least || f.priority < least) ? f.priority : least), 0));
+                const columnsInfo = "{fields:[" + visible.map((col) => "[" + col.map((f) => sq(f.name)).join(",") + "]").join(",") + "]" +
+                    (priorities.some((p) => p > 0) ? ",priorities:[" + priorities.join(",") + "]" : "") + "}";
+                // with selection the grid is aria-multiselectable: its checked rows are aria-selected (listKeys.mark leaves them)
                 w(' <div role="grid" class="' + cls("table q-table", xn(at(n, "style")) || null) + '" id="' + e(formId) + '_table"' +
-                    A({ "data-count": pageOf("Count"), "data-page-index": pageOf("PageIndex"), "data-page-size": pageOf("PageSize") }) + ">");
+                    A({ "aria-multiselectable": rowSel ? "true" : null, "data-count": pageOf("Count"), "data-page-index": pageOf("PageIndex"), "data-page-size": pageOf("PageSize"),
+                        "v-m-columns": cfg.flow ? null : columnsInfo }) + ">");
                 if (!skipHeader) {
                     w('<div role="rowgroup" class="thead"><div role="row" class="tr">');
                     if (rowSel && cfg.flow) {
                         w('<div role="columnheader" class="th m-flow-check"><q-checkbox dense size="sm" v-model="formProps.checkboxAllState" @update:model-value="formProps.setCheckboxAllState" aria-label="' + e(L("Select All")) + '"></q-checkbox></div>');
                     } else if (rowSel) {
-                        w('<div role="columnheader" class="th"><span class="q-my-auto"><q-checkbox dense size="sm" v-model="formProps.checkboxAllState" @update:model-value="formProps.setCheckboxAllState"><q-tooltip>{{formProps.checkboxAllState ? ' + sq(L("Unselect All")) + " : " + sq(L("Select All")) +
+                        w('<div role="columnheader" class="th m-sel"><span class="q-my-auto"><q-checkbox dense size="sm" v-model="formProps.checkboxAllState" @update:model-value="formProps.setCheckboxAllState"><q-tooltip>{{formProps.checkboxAllState ? ' + sq(L("Unselect All")) + " : " + sq(L("Select All")) +
                             '}}</q-tooltip></q-checkbox><q-btn flat round dense size="sm" icon="more_vert" :color="formProps.checkboxStates && formProps.checkboxStates.includes(true) ? \'primary\' : \'grey-7\'" aria-label="' + e(L("Row Actions")) + '"><q-tooltip>' + t(L("Row Actions")) + '</q-tooltip><q-menu anchor="top left" self="bottom left">');
                         selectedRowCard(cfg);
                         w("</q-menu></q-btn></span></div>");
@@ -2223,8 +2236,11 @@
                     st.entry = String(ri);
                     const total = ctx("_moquiRowType") === "total";
                     // in a list with a peek-url the row's index, by which the peek pane finds its key
+                    // the row the keys act on is aria-selected; with selection the checked rows are, and that row is aria-current
+                    const aria = total ? "" : rowSel ? ' :aria-selected="formProps.checkboxStates[' + ri + '] ? \'true\' : \'false\'"' + (roving ? "" : ' aria-current="true"')
+                        : ' aria-selected="' + (roving ? "false" : "true") + '"';
                     w('<div role="row" class="tr' + (total ? " text-weight-bold m-total-row" : "") + '"' + (views && at(n, "peek-url") && !rowBase ? ' data-row="' + i + '"' : "") +
-                        (total ? "" : ' tabindex="' + (roving ? "-1" : "0") + '" aria-selected="' + (roving ? "false" : "true") + '"') +
+                        (total ? "" : ' tabindex="' + (roving ? "-1" : "0") + '"' + aria) +
                         // a flowing list tints a picked row
                         (cfg.flow && rowSel && ids[i] ? ' :class="{\'m-flow-picked\': formProps.checkboxStates[' + ri + ']}"' : "") + ">");
                     if (!total) roving = true;
@@ -3102,6 +3118,7 @@
                 "headerStyle": ${noL10n(headerField ? attr(headerField, "container-style") : "")},
                 "orderBy": ${lit(orderBy)},
                 "sub": ${attr(field, "aggregate") === "sub-list"},
+                ${Number(attr(field, "priority")) > 0 ? `"priority": ${Number(attr(field, "priority"))},` : ""}
                 "input": ${S.takesInput(field)},
                 "inputRows": ${JSON.stringify(["first", "second", "last"].filter((kind) => S.takesInput(field, kind + "-row-field")))},
                 "submit": ${!!(header && child(header, "submit"))},

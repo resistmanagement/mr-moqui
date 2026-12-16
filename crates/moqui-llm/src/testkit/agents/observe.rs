@@ -129,6 +129,9 @@ pub struct TurnSeen {
     /// the `LlmCall` rows.
     #[serde(skip)]
     pub spent: Usage,
+    /// What those calls cost at the model's prices (`LlmCall.cost`), in the model's currency.
+    #[serde(skip)]
+    pub cost: f64,
     /// The system text of the conversation's frozen prefix, in characters (on the last turn).
     #[serde(skip)]
     pub prefix_chars: u64,
@@ -144,6 +147,8 @@ impl TurnSeen {
         });
         json!({
             "say": self.say,
+            "runId": self.run_id,
+            "compactions": self.compactions,
             "state": self.state,
             "answer": self.answer,
             "invented": self.invented,
@@ -217,6 +222,9 @@ fn observe_quietly(facade: &EntityFacade, conversation_id: &str, run_id: &str, s
             cached: count("cachedInputTokens"),
             output: count("outputTokens"),
         });
+        turn.cost += crate::decimal_of(row, "cost")
+            .and_then(|cost| cost.to_string().parse::<f64>().ok())
+            .unwrap_or(0.0);
     }
 
     // the steps, for the finish and usage of each reply
@@ -392,6 +400,10 @@ fn observe_quietly(facade: &EntityFacade, conversation_id: &str, run_id: &str, s
         .collect();
     for row in approvals.values() {
         let view = crate::approval::ApprovalView::of(row);
+        // a plan to approve is no write, and neither is a plan's file, which Plan writes with no card
+        if view.target_kind == crate::approval::TargetKind::Plan || view.decision_channel.as_deref() == Some("mode") {
+            continue;
+        }
         turn.held.push(HeldWrite {
             tool: tools_of.get(&view.tool_call_id).cloned().unwrap_or_default(),
             transition: view

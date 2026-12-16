@@ -18,9 +18,11 @@
 use std::path::{Path, PathBuf};
 
 use moqui_ml_proto::message::Configure;
-use moqui_ml_proto::types::{EngineConfig, TensorEngine};
+use moqui_ml_proto::types::EngineConfig;
 
-use super::reach;
+use moqui_ml_meta::device::BuiltWith;
+
+use super::{reach, reach_built};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("moqui-ml-sandbox-{name}-{}", std::process::id()));
@@ -33,10 +35,9 @@ fn scratch(name: &str) -> PathBuf {
     dir.canonicalize().unwrap()
 }
 
-fn configure(dir: &Path, engine: TensorEngine) -> Configure {
+fn configure(dir: &Path) -> Configure {
     let mut configure = Configure::of(EngineConfig {
         models_location: dir.join("models"),
-        engine,
         ..EngineConfig::default()
     });
     configure.lib_roots = vec![dir.join("lib")];
@@ -50,7 +51,7 @@ fn configure(dir: &Path, engine: TensorEngine) -> Configure {
 fn the_helper_reads_its_own_executable_never_the_directory_it_is_in() {
     let dir = scratch("exe");
     let exe = dir.join("bin/moqui-ml-helper");
-    let reach = reach(&configure(&dir, TensorEngine::Candle), Some(&exe));
+    let reach = reach(&configure(&dir), Some(&exe));
     assert!(reach.data.contains(&exe), "{:?}", reach.data);
     let every: Vec<&PathBuf> = [&reach.data, &reach.system, &reach.write, &reach.devices]
         .into_iter()
@@ -72,15 +73,56 @@ fn the_helper_reads_its_own_executable_never_the_directory_it_is_in() {
         [dir.join("models"), dir.join("lib"), dir.join("scripts"), exe],
         "the configure's directories and the executable, in order"
     );
-    // a candle helper writes only its spill directory
-    assert_eq!(reach.write, [dir.join("tmp/ml-helper")]);
+    // a candle helper writes only its spill directory, and its kernel cache with candle's Vulkan (its pipelines)
+    if moqui_ml::device::built_with().vulkan {
+        assert_eq!(reach.write, [dir.join("models/.kernels"), dir.join("tmp/ml-helper")]);
+    } else {
+        assert_eq!(reach.write, [dir.join("tmp/ml-helper")]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A catalog model's own files location (`LlmLocalModel.filesLocation`) is read beside the store and
+/// `ml@model-roots`, after them, read only; one that is not there (a disk not mounted), or no longer resolves to
+/// itself, is left out.
+#[test]
+fn a_models_own_files_location_is_read_beside_the_store() {
+    let dir = scratch("own");
+    std::fs::create_dir_all(dir.join("disk/qwen4")).unwrap();
+    std::fs::create_dir_all(dir.join("roots")).unwrap();
+    let mut configure = configure(&dir);
+    configure.engine.model_roots = vec![dir.join("roots")];
+    configure.files_locations = vec![dir.join("disk/qwen4"), dir.join("disk/not-mounted")];
+    let reach = reach(&configure, None);
+    assert_eq!(
+        reach.data,
+        [
+            dir.join("models"),
+            dir.join("roots"),
+            dir.join("disk/qwen4"),
+            dir.join("lib"),
+            dir.join("scripts")
+        ],
+        "the store, ml@model-roots, the files locations there are, then the scripts"
+    );
+    assert!(
+        reach.write.iter().all(|path| !path.starts_with(dir.join("disk"))),
+        "read only"
+    );
+    // one that does not resolve to itself (a link put in its place) is left out
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("disk/qwen4"), dir.join("disk/linked")).unwrap();
+        configure.files_locations = vec![dir.join("disk/linked")];
+        assert!(!super::reach(&configure, None).data.contains(&dir.join("disk/linked")));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_burn_helper_also_writes_its_kernel_cache_and_the_system_reach_is_narrow() {
-    let dir = scratch("burn");
-    let reach = reach(&configure(&dir, TensorEngine::Burn), None);
+fn a_vulkan_helper_also_writes_its_kernel_cache_and_the_system_reach_is_narrow() {
+    let dir = scratch("vulkan");
+    let reach = reach_built(&configure(&dir), None, &BuiltWith::from_names(&["cpu", "vulkan"]));
     assert_eq!(reach.write, [dir.join("models/.kernels"), dir.join("tmp/ml-helper")]);
     assert!(dir.join("models/.kernels").is_dir(), "made first");
     for path in &reach.system {
@@ -99,5 +141,18 @@ fn a_burn_helper_also_writes_its_kernel_cache_and_the_system_reach_is_narrow() {
         assert!(path.starts_with("/dev/"), "{}", path.display());
         assert_ne!(path, Path::new("/dev/shm"));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The kernel cache holds candle's Vulkan pipeline cache: a helper with Vulkan writes it, one without does not.
+#[test]
+fn only_a_vulkan_helper_writes_its_kernel_cache() {
+    let dir = scratch("kernels");
+    let configure = configure(&dir);
+    let cuda = BuiltWith::from_names(&["cpu", "cuda"]);
+    assert_eq!(reach_built(&configure, None, &cuda).write, [dir.join("tmp/ml-helper")]);
+    let vulkan = BuiltWith::from_names(&["cpu", "vulkan"]);
+    let kept = [dir.join("models/.kernels"), dir.join("tmp/ml-helper")];
+    assert_eq!(reach_built(&configure, None, &vulkan).write, kept);
     let _ = std::fs::remove_dir_all(&dir);
 }

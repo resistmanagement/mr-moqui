@@ -540,7 +540,7 @@ fn a_jmp_numbers_jingle_calls_ring_and_are_heard_each_way() {
 
     gateway.stop();
     drop(gate);
-    assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    moqui_lib::test_budget::assert_within(started);
 }
 
 #[test]
@@ -615,9 +615,12 @@ fn a_jmp_number_at_a_jid_elsewhere_takes_and_places_its_calls_on_the_bridges_ses
         let facade = factory.entity().unwrap();
         let _authz =
             moqui_core::context::ExecutionContext::with_current(moqui_core::context::ExecutionContext::disable_authz);
-        let mut lock = facade.make_value("moqui.edge.EdgeSenderLock").unwrap();
-        lock.set("lockName", Value::string("jmp-client:JINGLE_JMPC"));
-        lock.set("instanceId", Value::string(format!("{node}#test")));
+        let mut lock = facade.make_value(moqui_core::cluster::lock::ENTITY).unwrap();
+        lock.set("lockScope", Value::string("EdgeSender"));
+        lock.set("lockKey", Value::string("jmp-client:JINGLE_JMPC"));
+        lock.set("leaseToken", Value::string("fixture-claim"));
+        lock.set("claimedDate", Value::Timestamp(jiff::Timestamp::now()));
+        lock.set("leaseOwner", Value::string(format!("{node}#test")));
         lock.set(
             "leaseExpireDate",
             Value::Timestamp(jiff::Timestamp::now() + jiff::SignedDuration::from_secs(600)),
@@ -720,5 +723,5 @@ fn a_jmp_number_at_a_jid_elsewhere_takes_and_places_its_calls_on_the_bridges_ses
 
     moqui_core::comms::remove_bridge_link("JINGLE_JMPC", &link);
     drop(gate);
-    assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    moqui_lib::test_budget::assert_within(started);
 }

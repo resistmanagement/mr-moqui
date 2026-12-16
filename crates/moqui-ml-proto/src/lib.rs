@@ -13,8 +13,8 @@
  */
 
 //! The protocol between the server and a helper process that hosts the built-in machine learning engine
-//! (plans/ML-Helper.md §2.1, H-3): one `moqui_ml::session::Engine` per helper, many sessions over one connection (the
-//! helper's standard input and output).
+//! (plans/archive/ML-Helper.md §2.1, H-3): one `moqui_ml::session::Engine` per helper, many sessions over one
+//! connection (the helper's standard input and output).
 //!
 //! - [`frame`]: length-prefixed frames, each a JSON header and a raw binary payload, read and written over
 //!   `std::io::Read` and `Write` or fed as bytes arrive ([`frame::FrameDecoder`]). Not JSON lines: an 80 ms frame of
@@ -41,8 +41,21 @@ pub use message::{read_message, write_message, Body, Envelope, Hello};
 /// The exit code of a helper whose protocol versions do not meet the server's (every helper protocol's).
 pub use moqui_helper::proto::EXIT_VERSION;
 
-/// The protocol versions this side speaks, `(lowest, highest)`.
-pub const PROTOCOL: (u32, u32) = (1, 1);
+/// The protocol versions this side speaks, `(lowest, highest)`. Version 2 (plans/archive/ML-Helper.md H7) ran each
+/// session on its device's engine when the configure said `per_device`, which no server says since there is one
+/// engine (plans/archive/ML-Burn-Engine.md). Version 3 reads the configure's
+/// `files_locations` ([`FILES_LOCATIONS`]); a helper before it cannot read a model kept in one. Version 4 says its
+/// status once its engine is ready after the configure ([`READY_STATUS`]), with an integrated GPU's probe.
+pub const PROTOCOL: (u32, u32) = (1, 4);
+
+/// The first protocol version whose helper reads the configure's `files_locations`, the catalog models' own files
+/// locations ([`message::reads_files_locations`]).
+pub const FILES_LOCATIONS: u32 = 3;
+
+/// The first protocol version whose helper says its status, unasked, once its engine is ready after the configure
+/// (plans/Candle-Vulkan.md V6): its devices as `ml@device` `auto` weighs them, an integrated GPU's probe against the CPU
+/// with them ([`message::DeviceInfo::beats_cpu`]), which the server waits for before it takes the helper as ready.
+pub const READY_STATUS: u32 = 4;
 
 /// Why a frame or a message could not be read or written. After any but [`ProtoError::Message`] and
 /// [`ProtoError::File`] the stream is no longer in step and the link is ended.

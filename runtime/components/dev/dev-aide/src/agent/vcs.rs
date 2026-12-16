@@ -25,7 +25,7 @@ use moqui_llm::approval::{self, ApprovalRequest, ChangeRow, Requested, Resumed, 
 use moqui_llm::run::context::TurnContext;
 use moqui_llm::tools::format::ToolError;
 use moqui_llm::tools::schema::{object, Property};
-use moqui_llm::tools::{caps, AgentTool, Classification, ToolInput, ToolOutcome, ToolSpec};
+use moqui_llm::tools::{caps, title, AgentTool, Classification, ToolInput, ToolOutcome, ToolSpec};
 use serde_json::{json, Value as Json};
 
 use super::{arg, list_arg, session_context, session_root};
@@ -70,7 +70,26 @@ impl AgentTool for VcsTool {
         &self.0
     }
 
+    fn title(&self, args: &Json) -> Option<String> {
+        let action = arg(args, "action")?;
+        let root = arg(args, "root")?;
+        Some(match (action, arg(args, "path")) {
+            ("commit", _) => {
+                let files = title::counted(list_arg(args, "files").len(), "file");
+                let summary = arg(args, "summary").unwrap_or_default();
+                format!("commit {files} in {root}: {summary}")
+            }
+            (_, Some(path)) => format!("{action} {}", title::path(&format!("{root}:{path}"))),
+            _ => format!("{action} {root}"),
+        })
+    }
+
     fn call(&self, ctx: &mut TurnContext<'_>, args: Json) -> ToolOutcome {
+        if matches!(arg(&args, "action"), Some("commit" | "push")) {
+            if let Some(refused) = approval::mode::refuse(ctx) {
+                return refused;
+            }
+        }
         match run(ctx, &args) {
             Ok(outcome) => outcome,
             Err(error) => error.outcome(),
@@ -213,7 +232,7 @@ fn ask(ctx: &mut TurnContext<'_>, request: &ApprovalRequest) -> ToolOutcome {
     match approval::request(ctx, request) {
         Requested::Pause(pause) => ToolOutcome::Pause(pause),
         Requested::Approved(grant) => approved(ctx, &grant.approval_id, &request.args),
-        Requested::Refused(why) => ToolOutcome::Failed(why),
+        Requested::Refused(why) | Requested::Denied(why) => ToolOutcome::Failed(why),
     }
 }
 

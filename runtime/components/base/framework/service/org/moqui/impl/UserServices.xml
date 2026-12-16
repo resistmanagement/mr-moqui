@@ -399,7 +399,8 @@ along with this software (see the LICENSE.md file). If not, see
             <set field="historyLimit" from="ec.user.loginRules.historyLimit"/>
             <entity-find entity-name="moqui.security.UserPasswordHistory" list="duplicateUserPasswordHistoryList">
                 <econdition field-name="userId" from="userId"/>
-                <!-- can't query by this field since it is encrypted: <econdition field-name="password" from="newPassword"/> -->
+                <order-by field-name="fromDate"/>
+                <order-by field-name="userPasswordHistoryId"/>
             </entity-find>
             <iterate list="duplicateUserPasswordHistoryList" entry="duplicateUserPasswordHistory">
                 <if condition="ec.user.passwordsMatch(newPassword, duplicateUserPasswordHistory.get('password'), duplicateUserPasswordHistory.get('passwordHashType'),
@@ -412,18 +413,16 @@ along with this software (see the LICENSE.md file). If not, see
             <if condition="passwordIssues"><return error="true" message="Found issues with password so not updating"/></if>
             <!-- from here on the newPassword is considered okay -->
 
-            <!-- save history, then while more in history than password.@history-limit default 5 then remove oldest -->
-            <service-call name="create#moqui.security.UserPasswordHistory"
-                    in-map="{userId: userId, password: userAccount.get('currentPassword'), passwordSalt: userAccount.get('passwordSalt'),
-                        passwordHashType: userAccount.get('passwordHashType'), fromDate: ec.user.nowTimestamp}"/>
-            <entity-find entity-name="moqui.security.UserPasswordHistory" list="existingUserPasswordHistoryList">
-                <econdition field-name="userId" from="userId"/>
-                <order-by field-name="fromDate"/>
-            </entity-find>
+            <!-- Make room before inserting so a tied timestamp cannot evict the password just replaced. -->
             <script>
-                for (let i = 0; i &lt; existingUserPasswordHistoryList.length - historyLimit; i++)
-                    existingUserPasswordHistoryList.get(i).delete()
+                for (let i = 0; i &lt; duplicateUserPasswordHistoryList.length - Math.max(0, historyLimit - 1); i++)
+                    duplicateUserPasswordHistoryList.get(i).delete()
             </script>
+            <if condition="historyLimit &gt; 0">
+                <service-call name="create#moqui.security.UserPasswordHistory"
+                        in-map="{userId: userId, password: userAccount.get('currentPassword'), passwordSalt: userAccount.get('passwordSalt'),
+                            passwordHashType: userAccount.get('passwordHashType'), fromDate: ec.user.nowTimestamp}"/>
+            </if>
 
             <if condition="!disabled">
                 <set field="disabled" from="userAccount.get('disabled') == 'Y' &amp;&amp; !userAccount.get('disabledDateTime') ? 'Y' : 'N'"/></if>
@@ -648,10 +647,10 @@ along with this software (see the LICENSE.md file). If not, see
             <if condition="!adminNeeded.needed">
                 <return error="true" message="Can only create initial admin account if there are no UserAccount records"/></if>
             <service-call name="org.moqui.impl.UserServices.create#UserAccount" in-map="context" out-map="context"/>
-            <service-call name="create#moqui.security.UserGroupMember" in-map="{userId: userId, userGroupId: 'ADMIN'}"
+            <service-call name="create#moqui.security.UserGroupMember" in-map="{userId: userId, userGroupId: 'ADMIN', fromDate: ec.user.nowTimestamp}"
                     disable-authz="true"/>
             <if condition="joinAdvanced">
-                <service-call name="create#moqui.security.UserGroupMember" in-map="{userId: userId, userGroupId: 'ADMIN_ADV'}"
+                <service-call name="create#moqui.security.UserGroupMember" in-map="{userId: userId, userGroupId: 'ADMIN_ADV', fromDate: ec.user.nowTimestamp}"
                         disable-authz="true"/></if>
         </actions>
     </service>
@@ -1456,13 +1455,16 @@ along with this software (see the LICENSE.md file). If not, see
         <description>The current user's devices signed in by key: the desktop and mobile clients, each a UserLoginKey made
             by the REST login with createLoginKey and deviceName (plans/archive/Mobile-Desktop.md, MD3). Unexpired ones, most
             recently used first: loginKey (the stored hash, which names the device for revoke), deviceName, fromDate,
-            lastUsedDate, thruDate, and current (the device of this request's login_key header).</description>
+            lastUsedDate, thruDate, and current (the device of this request's login_key header); an MCP OAuth client's
+            connection also with its grantId, listed while its grant lives.</description>
         <out-parameters><parameter name="deviceList" type="List"/></out-parameters>
     </service>
     <service verb="revoke" noun="UserDeviceKey" type="rust" location="moqui_core::service::user_keys::revoke_device_key">
         <description>Sign one of the current user's devices out, by its loginKey (the stored hash): its next request is
-            refused, and its notification socket closes within a minute.</description>
-        <in-parameters><parameter name="loginKey" required="true"/></in-parameters>
+            refused, and its notification socket closes within a minute. An MCP OAuth client's key revokes its grant (the
+            one its key names, or grantId from the device row), so the client cannot refresh it.</description>
+        <in-parameters><parameter name="loginKey" required="true"/>
+            <parameter name="grantId"><description>The MCP OAuth grant of the device row, when it has one</description></parameter></in-parameters>
     </service>
     <service verb="renew" noun="UserDeviceKey" type="rust" location="moqui_core::service::user_keys::renew_device_key">
         <description>A new key for the device of this request's login_key header, with the same deviceName and a full

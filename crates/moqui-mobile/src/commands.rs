@@ -914,6 +914,39 @@ pub(crate) fn open_external(url: String) -> Result<(), String> {
     crate::try_open_externally(&url)
 }
 
+/// Share plain text and/or a URL through Android's native share sheet (excluding this app).
+#[tauri::command(async)]
+pub(crate) fn share_text(title: Option<String>, text: Option<String>, url: Option<String>) -> Result<(), String> {
+    let title = title.unwrap_or_default();
+    let text = text.unwrap_or_default();
+    let url = url.unwrap_or_default();
+    if title.trim().is_empty() && text.trim().is_empty() && url.trim().is_empty() {
+        return Err("Nothing to share".to_string());
+    }
+    #[cfg(target_os = "android")]
+    {
+        crate::android::share_text(&title, &text, &url)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (title, text, url);
+        Ok(())
+    }
+}
+
+/// Open the system "Open by default" link settings for this app on Android.
+#[tauri::command(async)]
+pub(crate) fn open_link_settings() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::open_link_settings()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(())
+    }
+}
+
 /// The schemes never opened outside the app, though a phone app may say it handles them: the phone's files and data,
 /// scripts, intents and pages of the WebView.
 const SCHEMES_KEPT: [&str; 14] = [
@@ -1565,6 +1598,77 @@ pub(crate) async fn sim_call_log(
     args: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     sim_command(app, webview, nonce, args, crate::sim::call_log).await
+}
+
+/// The hosts of Overture's public data: its catalog, the releases' Parquet files and the tile archives.
+const OVERTURE_HOSTS: [&str; 3] = [
+    "stac.overturemaps.org",
+    "overturemaps-us-west-2.s3.us-west-2.amazonaws.com",
+    "overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com",
+];
+/// The tile archives a region is read from.
+const OVERTURE_TILES: [&str; 4] = [
+    "addresses.pmtiles",
+    "base.pmtiles",
+    "places.pmtiles",
+    "transportation.pmtiles",
+];
+/// The most bytes one read asks of a Parquet file or a tile archive.
+const OVERTURE_RANGE_MAX: u64 = 2_097_152;
+
+/// The request headers of a read of Overture's public data, when `url` is one the shell may read: a catalog's JSON
+/// whole, a release's Parquet file or a tile archive only as a range of bytes `start..end`. The User-Agent is the same
+/// for every phone and user; the catalog answers 403 to a request without one.
+pub(crate) fn overture_headers(
+    url: &str,
+    start: Option<u64>,
+    end: Option<u64>,
+) -> Result<Vec<(String, String)>, String> {
+    let parsed = crate::web::allowed_url(url, &OVERTURE_HOSTS.map(str::to_string))?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Expected a public Overture asset".into());
+    }
+    let host = parsed.host_str().unwrap_or_default();
+    let path = parsed.path();
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let mut headers = vec![("user-agent".to_string(), "MRMoqui/1.0 (offline maps)".to_string())];
+    match (start, end) {
+        (None, None) if host == OVERTURE_HOSTS[0] && path.ends_with(".json") => {}
+        (Some(start), Some(end))
+            if end > start
+                && end - start <= OVERTURE_RANGE_MAX
+                && ((host == OVERTURE_HOSTS[1] && path.starts_with("/release/") && path.ends_with(".parquet"))
+                    || (host == OVERTURE_HOSTS[2]
+                        && path.starts_with("/tiles/")
+                        && OVERTURE_TILES.contains(&name))) =>
+        {
+            headers.push(("range".to_string(), format!("bytes={start}-{}", end - 1)));
+        }
+        _ => return Err("Invalid Overture asset or byte range".into()),
+    }
+    Ok(headers)
+}
+
+/// Download public Overture catalog JSON or bounded ranges of geographic data ([`overture_headers`]).
+/// Only the signed app shell can request this. Never forward account headers or cookies.
+#[tauri::command]
+pub(crate) async fn overture_read(
+    app: AppHandle,
+    webview: tauri::Webview,
+    nonce: Option<String>,
+    url: String,
+    start: Option<u64>,
+    end: Option<u64>,
+) -> Result<crate::web::WebAnswer, String> {
+    let host = host(&app)?;
+    if !moqui_client_tauri::ShellHost::is_shell_page(host.as_ref(), &webview, nonce.as_deref()) {
+        return Err("Only the application shell can download a region".into());
+    }
+    let headers = overture_headers(&url, start, end)?;
+    let hosts = OVERTURE_HOSTS.map(str::to_string);
+    tauri::async_runtime::spawn_blocking(move || crate::web::request("GET", &url, &headers, None, &hosts))
+        .await
+        .map_err(|err| format!("Region download stopped: {err}"))?
 }
 
 #[cfg(test)]

@@ -388,7 +388,7 @@ fn merge_config_nodes(base: &MNode, over: &MNode) {
     merge_entity_facade(base, over);
     merge_database_list(base, over);
     merge_edge(base, over);
-    // media processing (plans/Media.md §2.3), with an admin's presets by name
+    // media processing (plans/archive/Media.md §2.3), with an admin's presets by name
     base.merge_child_with_child_key(over, "media", "preset", keys(&["media", "preset"]), None);
     // the mail client, with this deployment's OAuth client at each provider by its id
     base.merge_child_with_child_key(
@@ -624,9 +624,9 @@ fn merge_webapp_children(base: &MNode, over: &MNode) {
     merge_web_protection(base, over);
 }
 
-/// `web-protection`: its attributes and its single children (`connections`, `requests`, `overload`) merge
-/// attributes, `rate-limit` and `ban` merge by `name`, and a rule merges by `name` when it has one and appends when
-/// it has none.
+/// `web-protection`: its attributes and its single children (`connections`, `requests`, `overload`, `load-shedding`)
+/// merge attributes, `rate-limit` and `ban` merge by `name`, and a rule merges by `name` when it has one and appends
+/// when it has none.
 fn merge_web_protection(base: &MNode, over: &MNode) {
     let Some(over_node) = over.first_named("web-protection") else {
         return;
@@ -636,7 +636,7 @@ fn merge_web_protection(base: &MNode, over: &MNode) {
         return;
     };
     base_node.copy_attributes_from(&over_node);
-    for single in ["connections", "requests", "overload"] {
+    for single in ["connections", "requests", "overload", "load-shedding"] {
         base_node.merge_single_child(&over_node, single);
     }
     base_node.merge_children_by_keys(
@@ -907,6 +907,7 @@ fn merge_llm_facade(base: &MNode, over: &MNode) {
     base_node.merge_children_by_keys(&over_node, "ai-task", keys(&[LLM, "ai-task"]), None);
     for name in [
         "limits",
+        "auto-approve",
         "content-log",
         "retention",
         "constitution",

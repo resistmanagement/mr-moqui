@@ -16,8 +16,8 @@
 //! artifact index. `trace` is the HEMP trace (plans/Dev-HEMP.md §3.5): from code to the designs and activities it was
 //! built for, or from a requirement or design to its code, its name looked up exactly. An
 //! answer gives each artifact's id, kind, name, location and line, its component and whether that component is the
-//! site's or upstream (D17), and the site components by name (`siteComponents`), so the model knows where an extension
-//! goes.
+//! site's, developed here (in a root Settings marks so: changed in place) or upstream (D17), and the site components
+//! by name (`siteComponents`), so the model knows where an extension goes.
 //!
 //! With `project`, the same answers are about another Moqui project on the server's machine (a Java Moqui checkout,
 //! an MR Moqui clone or runtime, [`moqui_devkit::project`]): read into memory on first use and kept fresh with its
@@ -33,7 +33,7 @@ use moqui_devkit::project::cache::{self as projects, ProjectIndex};
 use moqui_llm::run::context::TurnContext;
 use moqui_llm::tools::format::ToolError;
 use moqui_llm::tools::schema::{object, Property};
-use moqui_llm::tools::{caps, AgentTool, Classification, ToolOutcome, ToolSpec};
+use moqui_llm::tools::{caps, title, AgentTool, Classification, ToolOutcome, ToolSpec};
 use serde_json::{json, Value as Json};
 
 use super::{arg, list_arg, session_context};
@@ -126,12 +126,12 @@ impl Default for ArtifactTool {
 
 /// An artifact for the model: its location in place of the file's path, and which side of the line it is on.
 pub(crate) fn shown(context: &Context, artifact: &ArtifactRow) -> Json {
-    let site = roots::locate(&context.roots, Path::new(&artifact.path))
-        .is_some_and(|(root, relative)| root.is_site_path(&relative));
+    let side = roots::locate(&context.roots, Path::new(&artifact.path))
+        .map_or("upstream", |(root, relative)| root.side_of(&relative));
     let location = super::location_of(context, Path::new(&artifact.path)).unwrap_or_else(|| artifact.path.clone());
     let mut out = json!({
         "id": artifact.id, "kind": artifact.kind, "name": artifact.name, "component": artifact.component,
-        "file": location, "line": artifact.line, "side": if site { "site" } else { "upstream" },
+        "file": location, "line": artifact.line, "side": side,
     });
     if !artifact.summary.is_empty() {
         out["summary"] = json!(artifact.summary);
@@ -144,9 +144,25 @@ impl AgentTool for ArtifactTool {
         &self.0
     }
 
+    fn title(&self, args: &Json) -> Option<String> {
+        let action = arg(args, "action")?;
+        let line = args.get("line").and_then(Json::as_u64);
+        let mut title = match (arg(args, "text"), arg(args, "id"), arg(args, "file"), line) {
+            (Some(text), ..) => format!("{action} \"{text}\""),
+            (_, Some(id), ..) => format!("{action} {}", title::artifact(id)),
+            (_, _, Some(file), Some(line)) => format!("{action} {}:{line}", title::path(file)),
+            (_, _, Some(file), None) => format!("{action} {}", title::path(file)),
+            _ => action.to_string(),
+        };
+        if let Some(project) = arg(args, "project") {
+            title.push_str(&format!(" in {}", title::file_name(project)));
+        }
+        Some(title)
+    }
+
     fn call(&self, ctx: &mut TurnContext<'_>, args: Json) -> ToolOutcome {
         match run(ctx, &args) {
-            Ok(answer) => super::json(&answer),
+            Ok(answer) => super::json(&answer).with_brief(brief_of(&answer)),
             Err(error) => error.outcome(),
         }
     }
@@ -310,6 +326,15 @@ pub(crate) fn project_file(project: &ProjectIndex, named: &str) -> Result<PathBu
             ),
         )
     })
+}
+
+/// How many artifacts a find found, or uses a refs has.
+fn brief_of(answer: &Json) -> Option<String> {
+    if let Some(count) = answer["count"].as_u64() {
+        return Some(title::counted(usize::try_from(count).ok()?, "reference"));
+    }
+    let found = answer["artifacts"].as_array()?;
+    Some(format!("{} found", found.len()))
 }
 
 fn run(ctx: &TurnContext<'_>, args: &Json) -> Result<Json, ToolError> {

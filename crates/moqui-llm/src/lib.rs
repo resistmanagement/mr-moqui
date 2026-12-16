@@ -40,6 +40,7 @@ pub mod conversation;
 pub mod embed;
 pub mod facts;
 pub mod gateway;
+pub mod images;
 pub mod json_mode;
 pub mod local;
 pub mod mcp;
@@ -50,6 +51,7 @@ pub mod prompt;
 pub mod provider;
 pub mod registry;
 pub mod remote;
+pub mod remote_member;
 pub mod feedback;
 pub mod retention;
 pub mod run;
@@ -62,6 +64,7 @@ pub mod speech;
 pub mod testkit;
 pub mod tokens;
 pub mod tools;
+pub mod turns;
 pub mod trigger;
 pub mod ui;
 pub mod usage;
@@ -95,6 +98,7 @@ fn register_services(
 ) -> Result<(), String> {
     services::register(map)?;
     call_assist::register(map)?;
+    mcp::oauth::register_services(map)?;
     assist::register(map)
 }
 
@@ -523,6 +527,7 @@ pub fn start(factory: &Arc<ExecutionContextFactory>) {
     approval::handoff::install(factory);
     a2a::push::start(factory);
     call_assist::listen(factory);
+    mcp::oauth::check_conf(factory);
     if let Some(facade) = factory.entity() {
         skills::sync::ensure_synced(factory, &facade);
     }

@@ -85,6 +85,7 @@ name and icon, installs beside the main app. Set these when you build:
 | `MOQUI_ANDROID_APP_ID` | the Android `applicationId` (default `org.moqui.mobile`) |
 | `MOQUI_ANDROID_APP_LABEL` | the name under the icon and in the task list (default the `app_name` string) |
 | `MOQUI_ANDROID_RES` | an Android `res` directory that overrides the main one, for the launcher icon (`mipmap-*/ic_launcher*`) |
+| `MOQUI_ANDROID_EXTENSION` | a directory of native code and assets built into the app, absolute path (none by default; [A native extension](#a-native-extension)) |
 | `MOQUI_ANDROID_LINK_HOSTS` | web hosts whose links the app opens, apart by commas (none by default; [Links to the app](#links-to-the-app)) |
 
 ```sh
@@ -101,19 +102,42 @@ Do not change the Tauri `identifier`: the Kotlin package and the Rust glue use `
 - Native push needs the new package id in `google-services.json`. Push registration still names `org.moqui.mobile`.
 - `./moq android dev` starts `org.moqui.mobile`, so use `build` and `adb install` for the other app.
 
+### A native extension
+
+A build with `MOQUI_ANDROID_EXTENSION` adds features of its own to the app, beside an entry page of its own
+(`MOQUI_ANDROID_SHELL`, a directory with an `index.html`). The directory holds:
+
+| Path | What |
+|---|---|
+| `java/` | Kotlin or Java sources, with `org.moqui.mobile.ShellExtension(activity: MainActivity)` and its `attach(view: WebView)`, called once as the app's WebView is made |
+| `assets/` | files for the APK's assets (`.onnx` ones are stored uncompressed) |
+| `rules.pro` | R8 rules for the release build (an empty file when there are none) |
+| `*.aar` | libraries it uses |
+
+Without it the build takes `src/noExtension/java`, whose `ShellExtension` does nothing. The extension runs as the app:
+it has the app's permissions and data, and the WebView that shows the shell and every server's pages. A bridge it adds
+to that WebView can be called from all of them unless it checks the page. Build in only code you trust.
+
 ### Links to the app
 
-A build with `MOQUI_ANDROID_LINK_HOSTS` (for example `example.com,www.example.com`) takes web links to those hosts:
+A build with `MOQUI_ANDROID_LINK_HOSTS` (for example `example.com,www.example.com`), `MOQUI_ANDROID_LINK_SCHEMES`
+(for example `myapp`), or both, takes links to those hosts and with those schemes:
 
-- Android offers the app for an http or https link to one of them ("Open with").
-- A shared text's first link to one of the hosts opens as that link; any other shared text goes to the shell's Share to
+- Android offers the app for an http or https link to one of the hosts, and for a link with one of the schemes ("Open
+  with").
+- A shared text's first such link opens as that link; any other shared text goes to the shell's Share to
   ([Share and autofill](#share-and-autofill)).
 - The link goes to the server page, not to the browser. The page takes it with `moquiDesktop.links.on(fn)`: `fn`
   gets each link's URL, also the links that came before the page loaded (at most 4 are kept).
-- The page opens the link itself. The app checks only the scheme (http or https), the host (exactly one of the list),
-  the port and that the link has no user or password.
+- The page opens the link itself. For a web link the app checks only the scheme (http or https), the host (exactly
+  one of the list), the port and that the link has no user or password; for a custom scheme, that it is one of the
+  list. Any app can claim a custom scheme, so the page treats the link as untrusted input.
+- `moquiDesktop.openExternal(url)` never opens a link back in the app: when the app takes the URL, the user's
+  default handler opens it if that is another app, or else a chooser without the app.
+- Either variable checks its names at build time: a scheme is 2 to 32 letters, digits, `+`, `.` or `-`, starts with a
+  letter, and is not http, https, file, content, javascript, data, intent, about, blob or `org.moqui.mobile`.
 
-Without the variable, the app has no such filter and takes no web link.
+Without these variables, the app has no such filter and takes no web or custom-scheme link.
 
 ### Share and autofill
 

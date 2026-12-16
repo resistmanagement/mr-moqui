@@ -16,7 +16,7 @@
 //! Groovy on ImageIO and TwelveMonkeys did, here on the `image` crate.
 //!
 //! Formats read and written: jpg (jpeg), png, gif, tiff (tif), webp (written lossless), and bmp. Read only, with the
-//! `heic` feature: heic and heif, the first image of a sequence too ([`heic`], plans/Media.md §2.1); a HEIC is never
+//! `heic` feature: heic and heif, the first image of a sequence too ([`heic`], plans/archive/Media.md §2.1); a HEIC is never
 //! the format written, which is then jpg, or png for an image with alpha. Java also had wbmp, and SVG input through
 //! batik; those are not here. An image is read upright: as its EXIF orientation says, and for a HEIC as its `irot` and
 //! `imir` say.
@@ -192,7 +192,7 @@ pub(crate) fn decode_limited(bytes: &[u8]) -> Option<DynamicImage> {
 
 /// Decode an image, upright (its EXIF orientation applied; a HEIC's `irot` and `imir` too), and the name of its format
 /// as a file suffix. A HEIC or HEIF goes to [`heic`].
-fn decode(bytes: &[u8]) -> Result<(DynamicImage, String), LibError> {
+pub(super) fn decode(bytes: &[u8]) -> Result<(DynamicImage, String), LibError> {
     if is_heif(bytes) {
         let (image, suffix) = heic::decode(bytes, MAX_INPUT_SIDE, MAX_INPUT_PIXELS)?;
         return Ok((image, suffix.to_string()));
@@ -363,7 +363,7 @@ fn encode(image: &DynamicImage, format_name: &str) -> Result<Vec<u8>, LibError> 
 }
 
 /// The image drawn on a white background, as Java's `drawImage(image, 0, 0, Color.WHITE, null)`.
-fn on_white(image: &DynamicImage) -> DynamicImage {
+pub(super) fn on_white(image: &DynamicImage) -> DynamicImage {
     let rgba = image.to_rgba8();
     let mut rgb = ::image::RgbImage::new(rgba.width(), rgba.height());
     for (target, source) in rgb.pixels_mut().zip(rgba.pixels()) {
@@ -802,7 +802,7 @@ pub(crate) struct Rendition {
     pub(crate) height: u32,
 }
 
-/// A JPEG of the image in `bytes` for a browser that cannot show its format (a HEIC in chat, plans/Media.md §2.1):
+/// A JPEG of the image in `bytes` for a browser that cannot show its format (a HEIC in chat, plans/archive/Media.md §2.1):
 /// decoded within the input limits in the concurrency slot, upright, in sRGB, on white where it has alpha, its longest
 /// side at most `max_side`, and with no EXIF or other metadata, as rich-text uploads carry none (SEC-CLI-96). It waits
 /// at most [`RENDITION_SLOT_WAIT`] for a slot, and is refused when none comes free.
@@ -838,13 +838,13 @@ pub(crate) fn jpeg_rendition(bytes: &[u8], max_side: u32) -> Result<Rendition, L
 
 /// Image conversions and rich-text uploads that may run at once (`resource-facade` `image-max-concurrent`, 2): a decoded
 /// image may take hundreds of MB.
-struct Slots {
+pub(super) struct Slots {
     used: std::sync::Mutex<usize>,
     freed: std::sync::Condvar,
 }
 
 /// A conversion's slot, given back when dropped.
-struct Slot(&'static Slots);
+pub(super) struct Slot(&'static Slots);
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -879,7 +879,7 @@ fn image_slot() -> Slot {
 
 /// A slot within `timeout`, or None when none came free in that time: for work that is skipped rather than waited
 /// for in a caller's transaction (a chat rendition).
-fn image_slot_within(timeout: std::time::Duration) -> Option<Slot> {
+pub(super) fn image_slot_within(timeout: std::time::Duration) -> Option<Slot> {
     let most = most_slots();
     let deadline = std::time::Instant::now() + timeout;
     let mut used = moqui_lib::sync::lock(&SLOTS.used);

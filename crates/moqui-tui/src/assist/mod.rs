@@ -24,6 +24,7 @@ use crate::link::LinkError;
 
 #[cfg(feature = "ui")]
 pub(crate) mod draw;
+pub mod plan;
 pub mod settings;
 pub mod state;
 
@@ -57,6 +58,9 @@ pub enum Act {
     Tasks,
     Agent,
     Follow,
+    /// The modes to choose from, and one chosen.
+    Modes,
+    Mode(String),
     /// Assist settings: what the user turns off for agents ([`settings`]).
     Settings,
     /// Open a conversation of the user's.
@@ -84,6 +88,8 @@ pub struct Bootstrap {
     pub agent_id: String,
     /// Each agent the user may use: its id and name.
     pub agents: Vec<(String, String)>,
+    /// The modes of the agents that have them, by agent id.
+    pub modes: BTreeMap<String, Vec<String>>,
     pub screen_follow: bool,
     pub max_chars: usize,
 }
@@ -107,6 +113,13 @@ impl Bootstrap {
             .map(|agent| (text(agent, "agentId"), text(agent, "name")))
             .filter(|(id, _)| !id.is_empty())
             .collect();
+        let modes = state::list(value, "agents")
+            .map(|agent| {
+                let modes = state::list(agent, "modes").filter_map(serde_json::Value::as_str);
+                (text(agent, "agentId"), modes.map(str::to_string).collect::<Vec<_>>())
+            })
+            .filter(|(_, modes)| !modes.is_empty())
+            .collect();
         let agent_id = Some(text(value, "defaultAgentId"))
             .filter(|id| !id.is_empty())
             .or_else(|| agents.first().map(|(id, _)| id.clone()))
@@ -116,7 +129,7 @@ impl Bootstrap {
             .and_then(|limits| limits.get("maxMessageChars"))
             .and_then(serde_json::Value::as_u64)
             .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(16000);
+            .unwrap_or(64000);
         let enabled = flag("enabled").unwrap_or(true) && !agents.is_empty();
         Self {
             enabled,
@@ -127,10 +140,20 @@ impl Bootstrap {
             },
             agent_id,
             agents,
+            modes,
             screen_follow: flag("screenFollow").unwrap_or(true),
             max_chars,
         }
     }
+}
+
+/// When a call was made: in which conversation ([`Assist::serial`]), after which choice ([`Assist::mode_clock`]), and for
+/// a turn that carries a mode what the server had been told before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    pub serial: u64,
+    pub clock: u64,
+    pub told: Option<String>,
 }
 
 /// The pane's state in the session.
@@ -145,6 +168,16 @@ pub struct Assist {
     /// The card the Cards area is on, and the option of a question card.
     pub card_at: usize,
     pub option_at: usize,
+    /// Counts the conversations the pane has shown, so an answer for one before is known.
+    pub serial: u64,
+    /// Counts the choices of a mode and the server's answers to them: a read asked for before the last one is older.
+    pub mode_clock: u64,
+    /// What each call that says a mode was made with, by its lane.
+    pub asked: BTreeMap<String, Asked>,
+    /// The user was told what Auto-approve is, in this session.
+    pub auto_explained: bool,
+    /// Another client chose a mode while this one's choice was on its way: the conversation is read after it.
+    pub mode_heard: bool,
     /// Rows the transcript is scrolled up from its end.
     pub scroll: usize,
     pub thread: Thread,
@@ -213,6 +246,30 @@ impl Assist {
             .map(|(_, name)| name.as_str())
             .filter(|name| !name.is_empty())
             .unwrap_or("Assist")
+    }
+
+    /// The modes the user may choose: the conversation's, else the next one's agent's; empty when there is no choice.
+    pub fn modes(&self) -> &[String] {
+        let of_agent = || {
+            let boot = self.bootstrap.as_ref()?;
+            boot.modes.get(&self.agent_id).map(Vec::as_slice)
+        };
+        let modes = self.thread.modes.as_deref().or_else(of_agent).unwrap_or_default();
+        if modes.len() > 1 {
+            modes
+        } else {
+            &[]
+        }
+    }
+
+    /// The conversation is with Assist, whose Plan is in plainer words.
+    pub fn for_assist(&self) -> bool {
+        let agent = if self.thread.agent_id.is_empty() {
+            &self.agent_id
+        } else {
+            &self.thread.agent_id
+        };
+        agent.is_empty() || agent == "assist"
     }
 
     pub fn client_id_now(&self) -> &str {

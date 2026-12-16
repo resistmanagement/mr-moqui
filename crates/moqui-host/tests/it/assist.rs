@@ -32,7 +32,8 @@ use moqui_llm::run::state::RunState;
 use serde_json::{json, Value as Json};
 
 use crate::common::{
-    basic, exchange, http_request, merge_cookies, session_token, sign_in, start_with_conf_files, start_with_data,
+    basic, exchange, exchange_bytes, http_request, merge_cookies, session_token, sign_in, start_with_conf_files,
+    start_with_data,
 };
 
 const ENDPOINT: &str = "assist-fake";
@@ -44,6 +45,7 @@ const DATA: &str = r#"<entity-facade-xml type="seed">
         contextWindow="32768"/>
     <moqui.llm.LlmModel modelId="assist-thorough" endpointId="assist-fake" providerModel="fake-thorough" tier="thorough"
         contextWindow="32768"/>
+    <moqui.llm.LlmModelCapability modelId="assist-fast" capability="vision" verdict="yes" source="admin"/>
     <moqui.llm.LlmFeatureBinding featureId="assist" modelId="assist-fast" reasoningLevel="none"/>
     <moqui.basic.EnumerationType enumTypeId="AST_TYPE" description="Before"/>
     <moqui.agent.AgentToolExposure toolName="update_enum_type" serviceName="update#moqui.basic.EnumerationType"
@@ -326,6 +328,37 @@ fn the_drawer_calls_over_http_on_postgres() {
         rows(&factory, "moqui.agent.AgentRun", "conversationId", &conversation_id).len(),
         1
     );
+    // with no run at work the user's other tabs hear of a mode too, and a turn's answer says the conversation's
+    assert_eq!(again["mode"], "manual");
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = {
+        let heard = heard.clone();
+        move |message: &moqui_core::notify::TopicMessage| {
+            let text = message.body.to_string();
+            if text.contains("mode.chosen") {
+                heard.lock().unwrap().push(text);
+            }
+        }
+    };
+    let subscription =
+        moqui_core::notify::subscribe(moqui_core::notify::NOTIFICATION_MESSAGE, Arc::new(listener)).unwrap();
+    let chosen = john.post("mode", &json!({"conversationId": conversation_id, "mode": "plan"}));
+    assert_eq!(
+        (chosen.0, chosen.1["running"].as_bool()),
+        (200, Some(false)),
+        "{chosen:?}"
+    );
+    {
+        let heard = heard.lock().unwrap();
+        assert!(
+            heard.len() == 1 && heard[0].contains(&conversation_id) && heard[0].contains("plan"),
+            "{heard:?}"
+        );
+    }
+    drop(subscription);
+    let (_, again) = john.post("turn", &turn);
+    assert_eq!(again["mode"], "plan");
+    john.post("mode", &json!({"conversationId": conversation_id, "mode": "manual"}));
 
     // the conversation: its items, runs and follow owner; another user's is not found
     let (status, read) = john.get(
@@ -384,7 +417,11 @@ fn the_drawer_calls_over_http_on_postgres() {
         "renameConversation",
         &json!({"conversationId": conversation_id, "title": "Pricing\nquestions"}),
     );
-    assert_eq!((status, renamed["title"].as_str()), (200, Some("Pricing questions")), "{renamed}");
+    assert_eq!(
+        (status, renamed["title"].as_str()),
+        (200, Some("Pricing questions")),
+        "{renamed}"
+    );
     let (_, list) = john.get("conversations", "search=Pricing");
     assert_eq!(list["conversations"][0]["title"], "Pricing questions", "{list}");
     let (status, _) = ann.post(
@@ -400,7 +437,11 @@ fn the_drawer_calls_over_http_on_postgres() {
         "conversations",
         "filter=record&recordEntityName=moqui.security.UserAccount&recordId=EX_JOHN_DOE",
     );
-    assert_eq!(list["conversations"][0]["conversationId"], conversation_id.as_str(), "{list}");
+    assert_eq!(
+        list["conversations"][0]["conversationId"],
+        conversation_id.as_str(),
+        "{list}"
+    );
     let (status, _) = ann.post("attachConversation", &record);
     assert_eq!(status, 404);
     let (status, _) = john.post(
@@ -980,10 +1021,11 @@ fn the_drawer_calls_over_http_on_postgres() {
     let (status, _) = bob.get("mentions", "kind=records&q=john");
     assert_eq!(status, 403);
     // the calls of 13.14 (the_drawer_extras_over_http_on_postgres): a file and an action are required, and dictation
-    // waits for a model bound to transcribe
+    // waits for a model bound to transcribe, and reading aloud for one bound to speak
     for (call, code) in [
         ("attachments", (400, "invalid")),
         ("transcribe", (501, "not_available")),
+        ("speak", (501, "not_available")),
         ("textAction", (400, "invalid")),
     ] {
         let (status, answer) = john.post(call, &json!({}));
@@ -1559,7 +1601,7 @@ impl Client {
         field: &str,
         name: &str,
         content_type: &str,
-        content: &str,
+        content: impl AsRef<[u8]>,
         extra: &[(&str, &str)],
     ) -> (u16, Json) {
         let boundary = "assist-test-boundary";
@@ -1570,26 +1612,30 @@ impl Client {
             ));
         }
         body.push_str(&format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: {content_type}\r\n\r\n{content}\r\n--{boundary}--\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: {content_type}\r\n\r\n"
         ));
+        let end = format!("\r\n--{boundary}--\r\n");
+        let length = (body.len() + content.as_ref().len() + end.len()).to_string();
         let content_type = format!("multipart/form-data; boundary={boundary}");
         let headers = [
             ("Cookie", self.cookie.as_str()),
             ("Accept", "application/json"),
             ("Content-Type", content_type.as_str()),
             ("X-CSRF-Token", self.token.as_str()),
+            ("Content-Length", length.as_str()),
         ];
-        let (status, _, text) = exchange(
-            self.address,
-            &http_request("POST", &format!("/assist/{call}"), &headers, &body),
-        );
-        (status, parse(&text))
+        // a GET's head, so the length is this one
+        let head = http_request("GET", &format!("/assist/{call}"), &headers, "").replacen("GET", "POST", 1);
+        let request = [head.as_bytes(), body.as_bytes(), content.as_ref(), end.as_bytes()].concat();
+        let (status, _, answer) = exchange_bytes(self.address, &request);
+        (status, parse(&String::from_utf8_lossy(&answer)))
     }
 }
 
 /// The calls of phase 13.14 over HTTP on embedded Postgres with the scripted fake (docs/ai/Assist.md): bootstrap's new
 /// features and limits; a file attached, refused when it is a program or of a type not allowed, sent with a turn, read
-/// by the agent with data, shown as a file part and downloaded by its user only; memory added, gated for one
+/// by the agent with data, shown as a file part and downloaded by its user only; an image attached, shown to a model
+/// that sees and to its user only, and a PDF read by its pages; memory added, gated for one
 /// conversation and forgotten, the user's own; Save as skill drafted from a run that used a screen, saved, listed and
 /// shared for review; an inline text action proposed with its scaffold; a queued message canceled and not edited
 /// after; the events through a screen transition; the response actions of prompts.
@@ -1733,6 +1779,113 @@ fn the_drawer_extras_over_http_on_postgres() {
         (404, Some("not_found")),
         "{refused}"
     );
+
+    // an image: shown to a model that sees, named to one that does not, and in the conversation to its user only
+    let assist = &boot["agents"][0];
+    assert_eq!(
+        (&assist["sees"], &assist["seesByTier"]["thorough"]),
+        (&json!(true), &json!(false)),
+        "{boot}"
+    );
+    let mut png = std::io::Cursor::new(Vec::new());
+    let sign = image::RgbImage::from_pixel(1200, 800, image::Rgb([40, 90, 160]));
+    sign.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let (status, picture) = john.post_file("attachments", "file", "sign.png", "image/png", png.get_ref(), &[]);
+    assert_eq!((status, &picture["image"]["width"]), (200, &json!(1200)), "{picture}");
+    let (picture_id, picture_ref) = (str_of(&picture["attachmentId"]), str_of(&picture["ref"]));
+    fake::script(
+        ENDPOINT,
+        vec![
+            tool_reply("i1", "data", &json!({"artifact": picture_ref})),
+            fake::Reply::text("It says HARBOR 47."),
+        ],
+    );
+    let (status, started) = john.post(
+        "turn",
+        &json!({"text": "What does it say?", "clientMessageId": "x-i1", "clientId": "tab-x",
+            "conversationId": conversation_id, "attachments": [picture_id]}),
+    );
+    assert_eq!(status, 200, "{started}");
+    assert_eq!(wait(&factory, &str_of(&started["runId"])), RunState::Completed);
+    let sent = fake::requests(ENDPOINT);
+    let messages = sent[sent.len() - 1]["messages"].as_array().unwrap().clone();
+    let shown: Vec<&Json> = messages
+        .iter()
+        .filter(|message| message["images"].as_array().is_some_and(|images| images.len() == 1))
+        .map(|message| &message["role"])
+        .collect();
+    assert_eq!(
+        shown,
+        ["user", "tool"],
+        "attached, and shown again by data: {messages:?}"
+    );
+    let (_, read) = john.get("conversation", &format!("conversationId={conversation_id}"));
+    let parts: Vec<Json> = read["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|item| item["parts"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let image =
+        json!({"attachmentId": picture_id, "ref": picture_ref, "name": "sign.png", "width": 1200, "height": 800});
+    assert!(
+        parts
+            .iter()
+            .any(|part| part["kind"] == "file" && part["image"] == image),
+        "{read}"
+    );
+    assert!(
+        parts
+            .iter()
+            .any(|part| part["kind"] == "tool-result" && part["images"] == json!([image])),
+        "{read}"
+    );
+    let view = |client: &Client, conversation: &str| {
+        let path = format!("/assist/attachment?attachmentId={picture_id}&conversationId={conversation}&image=thumb");
+        exchange_bytes(address, &http_request("GET", &path, &[("Cookie", &client.cookie)], ""))
+    };
+    let (status, headers, bytes) = view(&john, &conversation_id);
+    assert!(status == 200 && bytes.starts_with(b"\x89PNG"), "{status} {headers:?}");
+    let thumb = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (320, 213), "scaled for the thread");
+    assert_eq!(
+        crate::common::header(&headers, "Content-Disposition").as_deref(),
+        Some("inline"),
+        "{headers:?}"
+    );
+    assert_eq!(view(&ann, &conversation_id).0, 404, "another user's image is not found");
+
+    // a PDF: its text, and the page that has none as an image (a machine with no Chromium says so instead)
+    if moqui_core::screen::PdfRenderer::available() {
+        let pdf = moqui_core::screen::PdfRenderer::render(
+            "<!DOCTYPE html><html><body><p>The terms are net thirty days.</p>\
+             <div style='break-before: page; width: 200px; height: 200px; background: #c00'></div></body></html>",
+        )
+        .unwrap();
+        let (status, file) = john.post_file("attachments", "file", "terms.pdf", "application/pdf", &pdf, &[]);
+        assert_eq!(status, 200, "{file}");
+        fake::script(
+            ENDPOINT,
+            vec![
+                tool_reply("p1", "data", &json!({"artifact": file["ref"]})),
+                fake::Reply::text("Net thirty."),
+            ],
+        );
+        let (_, started) = john.post(
+            "turn",
+            &json!({"text": "The terms?", "clientMessageId": "x-p1", "clientId": "tab-x",
+                "conversationId": conversation_id, "attachments": [file["attachmentId"]]}),
+        );
+        assert_eq!(wait(&factory, &str_of(&started["runId"])), RunState::Completed);
+        let results = tool_results(&factory, &conversation_id);
+        let result = results.last().unwrap();
+        assert!(
+            result.contains("2 pages. Pages as images: 2;") && result.contains("The terms are net thirty days."),
+            "{result}"
+        );
+        let (_, read) = john.get("conversation", &format!("conversationId={conversation_id}"));
+        assert!(read.to_string().contains("terms.pdf, page 2"), "{read}");
+    }
 
     // memory: added, gated for one conversation, forgotten; the user's own
     let (status, refused) = john.post(
@@ -1952,6 +2105,64 @@ fn the_drawer_extras_over_http_on_postgres() {
     }
     let (_, boot) = john.get("bootstrap", "");
     assert_eq!(boot["features"]["transcribe"], true, "{boot}");
+    assert_eq!(boot["features"]["speak"], false, "{boot}");
+    // reading aloud: the model bound to speak (the built-in engine's fake voice) answers a WAV, sent as the response
+    {
+        let facade = factory.entity().unwrap();
+        let _authz = context.disable_authz();
+        for (entity, fields) in [
+            (
+                "moqui.llm.LlmModel",
+                vec![
+                    ("modelId", "assist-voice".to_string()),
+                    ("endpointId", "local".to_string()),
+                    ("providerModel", "fake:tts".to_string()),
+                    ("tier", "fast".to_string()),
+                ],
+            ),
+            (
+                "moqui.llm.LlmFeatureBinding",
+                vec![
+                    ("featureId", "speak".to_string()),
+                    ("modelId", "assist-voice".to_string()),
+                    ("reasoningLevel", "none".to_string()),
+                ],
+            ),
+        ] {
+            let mut row = facade.make_value(entity).unwrap();
+            for (name, value) in fields {
+                row.set(name, Value::string(value));
+            }
+            row.create(&facade).unwrap();
+        }
+    }
+    let (_, boot) = john.get("bootstrap", "");
+    assert_eq!(boot["features"]["speak"], true, "{boot}");
+    let (status, headers, audio) = john.post_raw("speak", &json!({"text": "Hello there."}), true);
+    let media_type = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.clone());
+    assert_eq!(
+        (status, media_type.as_deref(), audio.starts_with("RIFF")),
+        (200, Some("audio/wav"), true),
+        "{audio:.200}"
+    );
+    assert_eq!(rows(&factory, "moqui.llm.LlmCall", "modelId", "assist-voice").len(), 1);
+    // streamed: raw 16-bit PCM at 24 kHz as the model makes it (stream#Speech), its call kept as well
+    let (status, headers, streamed) = john.post_raw("speak", &json!({"text": "Hello there.", "stream": "true"}), true);
+    let media_type = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.clone());
+    assert_eq!(
+        (status, media_type.as_deref(), streamed.is_empty()),
+        (200, Some("audio/pcm;rate=24000"), false),
+        "{streamed:.200}"
+    );
+    assert_eq!(rows(&factory, "moqui.llm.LlmCall", "modelId", "assist-voice").len(), 2);
+    let (status, empty) = john.post("speak", &json!({"text": " "}));
+    assert_eq!((status, empty["code"].as_str()), (400, Some("invalid")), "{empty}");
     let (status, heard_text) = john.post_file(
         "transcribe",
         "audio",
@@ -2324,10 +2535,71 @@ fn the_drawer_settings_over_http_on_postgres() {
     assert_eq!(cleared["general"]["name"]["value"], Json::Null, "{cleared}");
     assert_eq!(assist_name(&ann), "Assist");
 
+    // her Turns allowed (docs/ai/Assist.md "Settings"): the agent's at first, set (the bootstrap's maxSteps follows),
+    // refused past the ceiling or when not a number, back to the default
+    let max_steps = |client: &Client| {
+        let (status, boot) = client.get("bootstrap", "");
+        assert_eq!(status, 200, "{boot}");
+        boot["limits"]["maxSteps"].clone()
+    };
+    assert_eq!(settings["general"]["turns"]["value"], Json::Null, "{settings}");
+    assert_eq!(settings["general"]["turns"]["default"], 100, "{settings}");
+    assert_eq!(settings["general"]["turns"]["ceiling"], 400, "{settings}");
+    assert_eq!(max_steps(&ann), 100);
+    let (status, turned) = ann.post("settings", &json!({"kind": "turns", "value": "200"}));
+    assert_eq!(status, 200, "{turned}");
+    assert_eq!(turned["general"]["turns"]["value"], 200, "{turned}");
+    assert_eq!(max_steps(&ann), 200);
+    for bad in ["401", "0", "lots"] {
+        let (status, refused) = ann.post_form("settings", &[("kind", "turns"), ("value", bad)]);
+        assert_eq!(
+            (status, refused["code"].as_str()),
+            (400, Some("invalid")),
+            "{bad}: {refused}"
+        );
+    }
+    let (status, cleared) = ann.post("settings", &json!({"kind": "turns", "value": ""}));
+    assert_eq!(status, 200, "{cleared}");
+    assert_eq!(cleared["general"]["turns"]["value"], Json::Null, "{cleared}");
+    assert_eq!(max_steps(&ann), 100);
+
     // summarize answers over its transition
     let (status, summarize) = ann.post("summarize", &json!({"conversationId": "AST_SET_CONV"}));
     assert_eq!(status, 200, "{summarize}");
     assert_eq!(summarize["summarizeNext"], true, "{summarize}");
     let (status, _) = john.post("summarize", &json!({"conversationId": "AST_SET_CONV"}));
+    assert_eq!(status, 404, "another user's conversation is not found");
+
+    // the mode of her conversation (docs/ai/Assist.md "Modes"): the agent's list in bootstrap, Plan chosen, Auto-approve
+    // refused while the server has it off
+    let (_, boot) = ann.get("bootstrap", "");
+    assert_eq!(
+        find(&boot["agents"], "agentId", "assist")["modes"],
+        json!(["manual", "plan"]),
+        "{boot}"
+    );
+    let mode_of = |client: &Client| {
+        let (status, conversation) = client.get("conversation", "conversationId=AST_SET_CONV");
+        assert_eq!(status, 200, "{conversation}");
+        conversation["conversation"]["mode"].clone()
+    };
+    assert_eq!(mode_of(&ann), "manual");
+    let (status, chosen) = ann.post("mode", &json!({"conversationId": "AST_SET_CONV", "mode": "plan"}));
+    assert_eq!((status, &chosen["mode"]), (200, &json!("plan")), "{chosen}");
+    assert_eq!(chosen["running"], false, "{chosen}");
+    for bad in ["auto", "yolo"] {
+        let (status, refused) = ann.post("mode", &json!({"conversationId": "AST_SET_CONV", "mode": bad}));
+        assert_eq!((status, refused["code"].as_str()), (400, Some("invalid")), "{refused}");
+    }
+    assert_eq!(mode_of(&ann), "plan");
+    // a page that shows another mode sends nothing, and nobody allows a call that was not denied
+    let stale = json!({"conversationId": "AST_SET_CONV", "text": "Go on", "clientMessageId": "stale-1", "clientId": "t",
+        "shownMode": "manual"});
+    let (status, refused) = ann.post("turn", &stale);
+    assert_eq!((status, refused["code"].as_str()), (409, Some("mode_changed")), "{refused}");
+    let none = json!({"approvalId": "none", "clientMessageId": "allow-1", "clientId": "t"});
+    let (status, refused) = ann.post("allowOnce", &none);
+    assert_eq!((status, refused["code"].as_str()), (404, Some("not_found")), "{refused}");
+    let (status, _) = john.post("mode", &json!({"conversationId": "AST_SET_CONV", "mode": "manual"}));
     assert_eq!(status, 404, "another user's conversation is not found");
 }

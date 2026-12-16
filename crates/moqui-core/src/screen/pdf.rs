@@ -18,13 +18,17 @@
 //!
 //! The engine's page makes no request, so an `<img>` whose `src` is a resource location (`component://`,
 //! `dbresource://`, and the other schemes of the resource facade) is given its bytes as a `data:` URL first, as Java's
-//! FOP resolved image URIs through the resource facade. An `http` or `https` source is not fetched.
+//! FOP resolved image URIs through the resource facade. An `http` or `https` source is not fetched. A print
+//! `@font-face` whose source is `/libs/fonts-extra/*.woff2` is inlined the same way, and only when its
+//! `unicode-range` contains a character of the document or of a page margin `content`.
 //!
 //! The same engine previews a PDF ([`PdfRenderer::preview`]): the vendored pdf.js (`webroot/libs/pdfjs`) runs in the
-//! engine's page, draws page 1 to a PNG and reads the text of the first pages. An engine that has no page to run it in
+//! engine's page, draws page 1 to a PNG and reads the text of the first pages, or reads a range of pages one by one and
+//! draws those with no text ([`PdfRenderer::pages`]). An engine that has no page to run it in
 //! keeps the default [`PdfEngine::preview`], which reports that previews are not supported.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use base64::engine::general_purpose::STANDARD;
@@ -70,6 +74,9 @@ pub const PREVIEW_UNSUPPORTED: &str = "PDF preview is not supported by the insta
 pub const PDFJS_LOCATION: &str = "component://webroot/screen/webroot/libs/pdfjs/pdf.min.mjs";
 /// The pdf.js worker module, run on the page's main thread.
 pub const PDFJS_WORKER_LOCATION: &str = "component://webroot/screen/webroot/libs/pdfjs/pdf.worker.min.mjs";
+/// pdf.js's decoder of JPEG 2000 pictures, and the one of JBIG2: what many scanners write.
+const OPENJPEG_LOCATION: &str = "component://webroot/screen/webroot/libs/pdfjs/openjpeg.wasm";
+const JBIG2_LOCATION: &str = "component://webroot/screen/webroot/libs/pdfjs/jbig2.wasm";
 
 /// The source text of the pdf.js modules, given to the engine's page.
 #[derive(Debug)]
@@ -78,7 +85,14 @@ pub struct PdfLibrary {
     pub main: String,
     /// `pdf.worker.min.mjs`.
     pub worker: String,
+    /// `openjpeg.wasm` and `jbig2.wasm`; empty when one is not there, so its pictures are not drawn
+    /// ([`PdfPage::undrawn`]).
+    pub openjpeg: Vec<u8>,
+    pub jbig2: Vec<u8>,
 }
+
+/// Whether the work a read of a PDF is for was stopped, asked while it waits and works.
+pub type PdfStop = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// What to preview, and how much.
 pub struct PdfPreviewRequest<'a> {
@@ -94,6 +108,21 @@ pub struct PdfPreviewRequest<'a> {
     pub text_pages: u32,
     /// The most characters of text returned.
     pub max_chars: usize,
+    /// Read these pages one by one into [`PdfPreview::list`], in place of page 1 and the text of the first pages.
+    pub range: Option<PdfPageRange>,
+    /// Stops the read when it says so.
+    pub stop: Option<&'a PdfStop>,
+}
+
+/// The pages of a PDF to read one by one, from 1 and both included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PdfPageRange {
+    pub from: u32,
+    pub to: u32,
+    /// The most pages drawn, the first of those that are to be.
+    pub images: u32,
+    /// Draw every page; else only one with no text of its own (a scan).
+    pub draw_all: bool,
 }
 
 /// A preview: page 1 as a PNG (empty when no image was asked for), its size, the page count, and the text.
@@ -104,6 +133,22 @@ pub struct PdfPreview {
     pub height: u32,
     pub pages: u32,
     pub text: String,
+    /// The pages of the request's `range`, when it has one.
+    pub list: Vec<PdfPage>,
+}
+
+/// One page of a PDF.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PdfPage {
+    pub number: u32,
+    /// Its text layer; empty or a few characters for a scan.
+    pub text: String,
+    /// Whether it has (nearly) no text, so only its picture says what is on it.
+    pub scan: bool,
+    /// Its picture as a PNG, when it was drawn.
+    pub png: Vec<u8>,
+    /// Some of it could not be drawn (a picture in a format with no decoder, or a broken one), so `png` lacks it.
+    pub undrawn: bool,
 }
 
 enum Installed {
@@ -166,7 +211,7 @@ impl PdfRenderer {
             Some(Installed::Unavailable(reason)) => return Err(Error::new(reason.clone())),
             None => return Err(Error::new(PDF_UNAVAILABLE)),
         };
-        engine.render_png(&inline_images(html_document))
+        engine.render_png(&inline_images(&inline_print_fonts(html_document)))
     }
     /// Whether an engine is installed.
     #[must_use]
@@ -174,7 +219,7 @@ impl PdfRenderer {
         matches!(*read(slot()), Some(Installed::Engine(_)))
     }
 
-    /// PDF bytes for an `html-print` document, its resource images inlined.
+    /// PDF bytes for an `html-print` document, its resource images and the print faces it uses inlined.
     ///
     /// # Errors
     ///
@@ -185,7 +230,7 @@ impl PdfRenderer {
             Some(Installed::Unavailable(reason)) => return Err(Error::new(reason.clone())),
             None => return Err(Error::new(PDF_UNAVAILABLE)),
         };
-        engine.render(&inline_images(html_print_document))
+        engine.render(&inline_images(&inline_print_fonts(html_print_document)))
     }
 
     /// A preview of `pdf` from the installed engine: page 1 drawn to fit `max_size` pixels when `image` is set, and up
@@ -202,6 +247,35 @@ impl PdfRenderer {
         text_pages: u32,
         max_chars: usize,
     ) -> Result<PdfPreview, Error> {
+        Self::read(pdf, image, max_size, text_pages, max_chars, None, None)
+    }
+
+    /// The pages of `pdf` in `range`, each with its text and those to be drawn as a PNG that fits `max_size` pixels
+    /// ([`PdfPreview::list`]), up to `max_chars` of text in all; and the page count. `stop` ends it early, and it waits
+    /// only so long for a free page of the engine.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::preview`].
+    pub fn pages(
+        pdf: &[u8],
+        range: PdfPageRange,
+        max_size: u32,
+        max_chars: usize,
+        stop: &PdfStop,
+    ) -> Result<PdfPreview, Error> {
+        Self::read(pdf, false, max_size, 0, max_chars, Some(range), Some(stop))
+    }
+
+    fn read(
+        pdf: &[u8],
+        image: bool,
+        max_size: u32,
+        text_pages: u32,
+        max_chars: usize,
+        range: Option<PdfPageRange>,
+        stop: Option<&PdfStop>,
+    ) -> Result<PdfPreview, Error> {
         let engine = match &*read(slot()) {
             Some(Installed::Engine(engine)) => Arc::clone(engine),
             Some(Installed::Unavailable(reason)) => return Err(Error::new(reason.clone())),
@@ -215,6 +289,8 @@ impl PdfRenderer {
             max_size,
             text_pages,
             max_chars,
+            range,
+            stop,
         })
     }
 }
@@ -243,9 +319,18 @@ fn pdf_library() -> Result<Arc<PdfLibrary>, Error> {
         });
         text.map_err(|err| Error::new(format!("pdf.js is not available at {location}: {}", err.message())))
     };
+    let decoder = |location: &str| {
+        let bytes = ExecutionContext::with_current(|ctx| ctx.factory().resource().location_bytes(location));
+        bytes.and_then(Result::ok).flatten().unwrap_or_else(|| {
+            tracing::error!("{location} is missing (./moq build-js): its pictures in a PDF are not drawn");
+            Vec::new()
+        })
+    };
     let library = Arc::new(PdfLibrary {
         main: read(PDFJS_LOCATION)?,
         worker: read(PDFJS_WORKER_LOCATION)?,
+        openjpeg: decoder(OPENJPEG_LOCATION),
+        jbig2: decoder(JBIG2_LOCATION),
     });
     Ok(Arc::clone(LIBRARY.get_or_init(|| library)))
 }
@@ -425,6 +510,391 @@ fn image_type(bytes: &[u8]) -> Option<&'static str> {
             .contains("<svg")
             .then_some("image/svg+xml")
     }
+}
+
+/// The document with each print `@font-face` of `/libs/fonts-extra/*.woff2` either inlined or removed.
+/// A face whose `unicode-range` misses the document and the page margin `content` is removed, so Chromium
+/// is not asked for a file the page cannot fetch. A face that is used and cannot be read is left as written.
+fn inline_print_fonts(html: &str) -> Cow<'_, str> {
+    if !html.contains("@font-face") || !html.contains("/libs/fonts-extra/") {
+        return Cow::Borrowed(html);
+    }
+    let chars = document_chars(html);
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut changed = false;
+    for (start, end) in font_face_spans(html) {
+        match printed_face(&html[start..end], &chars) {
+            PrintedFace::Keep => {}
+            PrintedFace::Drop => {
+                out.push_str(&html[copied..start]);
+                copied = skip_following_newline(html, end);
+                changed = true;
+            }
+            PrintedFace::Replace(text) => {
+                out.push_str(&html[copied..start]);
+                out.push_str(&text);
+                copied = end;
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return Cow::Borrowed(html);
+    }
+    out.push_str(&html[copied..]);
+    Cow::Owned(out)
+}
+
+enum PrintedFace {
+    Keep,
+    Drop,
+    Replace(String),
+}
+
+fn printed_face(block: &str, chars: &HashSet<char>) -> PrintedFace {
+    let urls = fonts_extra_urls(block);
+    if urls.is_empty() {
+        return PrintedFace::Keep;
+    }
+    if let Some(ranges) = unicode_ranges(block) {
+        if !ranges.is_empty() && !ranges_cover(&ranges, chars) {
+            return PrintedFace::Drop;
+        }
+    }
+    let mut text = block.to_string();
+    let mut replaced = false;
+    for url in urls.into_iter().rev() {
+        let Some(data) = font_data_url(&url.path) else {
+            continue;
+        };
+        text.replace_range(url.span, &format!("url(\"{data}\")"));
+        replaced = true;
+    }
+    if replaced {
+        PrintedFace::Replace(text)
+    } else {
+        PrintedFace::Keep
+    }
+}
+
+struct FontUrl {
+    span: std::ops::Range<usize>,
+    path: String,
+}
+
+fn fonts_extra_urls(block: &str) -> Vec<FontUrl> {
+    let lower = block.to_ascii_lowercase();
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = lower[from..].find("url(") {
+        let start = from + rel;
+        let Some(close) = block[start..].find(')') else {
+            break;
+        };
+        let end = start + close + 1;
+        let inner = block[start + 4..start + close].trim().trim_matches(['"', '\'']);
+        if is_fonts_extra_woff2(inner) {
+            found.push(FontUrl {
+                span: start..end,
+                path: inner.to_string(),
+            });
+        }
+        from = end;
+    }
+    found
+}
+
+/// `/libs/fonts-extra/<pack>/<file>.woff2`, with one pack directory and a file name of letters, digits, `.`, `_` and `-`.
+fn is_fonts_extra_woff2(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/libs/fonts-extra/") else {
+        return false;
+    };
+    let Some((pack, file)) = rest.split_once('/') else {
+        return false;
+    };
+    if file.contains('/') || pack.is_empty() || !file.ends_with(".woff2") || file.len() == ".woff2".len() {
+        return false;
+    }
+    pack.chars()
+        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        && file
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+fn font_data_url(path: &str) -> Option<String> {
+    let location = format!("component://webroot/screen/webroot{path}");
+    let read = ExecutionContext::with_current(|ctx| {
+        ctx.factory()
+            .resource()
+            .get(&location)
+            .and_then(|resource| resource.read_bytes())
+    });
+    let bytes = match read {
+        Some(Ok(bytes)) => bytes,
+        Some(Err(err)) => {
+            tracing::warn!(src = path, "PDF font not inlined: {}", err.message());
+            return None;
+        }
+        None => {
+            tracing::warn!(src = path, "PDF font not inlined: no execution context is entered");
+            return None;
+        }
+    };
+    Some(format!("data:font/woff2;base64,{}", STANDARD.encode(&bytes)))
+}
+
+fn font_face_spans(html: &str) -> Vec<(usize, usize)> {
+    let lower = html.to_ascii_lowercase();
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = lower[from..].find("@font-face") {
+        let start = from + rel;
+        let Some(brace) = html[start..].find('{') else {
+            break;
+        };
+        let open = start + brace;
+        let Some(end) = matching_brace(html, open) else {
+            break;
+        };
+        spans.push((start, end));
+        from = end;
+    }
+    spans
+}
+
+fn matching_brace(html: &str, open: usize) -> Option<usize> {
+    let mut depth = 0_i32;
+    for (offset, ch) in html[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + offset + ch.len_utf8());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn skip_following_newline(html: &str, index: usize) -> usize {
+    if html.as_bytes().get(index) == Some(&b'\r') && html.as_bytes().get(index + 1) == Some(&b'\n') {
+        index + 2
+    } else if html.as_bytes().get(index) == Some(&b'\n') {
+        index + 1
+    } else {
+        index
+    }
+}
+
+/// Characters the print can draw: the text outside `style` and `script`, and the quoted strings of CSS `content`.
+fn document_chars(html: &str) -> HashSet<char> {
+    let mut chars = HashSet::new();
+    collect_content_chars(html, &mut chars);
+    let visible = strip_style_and_script(html);
+    let mut text = String::new();
+    let mut in_tag = false;
+    for ch in visible.chars() {
+        if ch == '<' {
+            in_tag = true;
+            continue;
+        }
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+            }
+            continue;
+        }
+        text.push(ch);
+    }
+    chars.extend(decode_text_entities(&text).chars());
+    chars
+}
+
+fn collect_content_chars(html: &str, chars: &mut HashSet<char>) {
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(rel) = lower[from..].find("content:") {
+        let start = from + rel + "content:".len();
+        let rest = &html[start..];
+        let mut end = rest.len();
+        for (offset, ch) in rest.char_indices() {
+            if ch == ';' || ch == '{' || ch == '}' {
+                end = offset;
+                break;
+            }
+        }
+        let mut iter = rest[..end].chars();
+        while let Some(ch) = iter.next() {
+            if ch != '"' && ch != '\'' {
+                continue;
+            }
+            let mut literal = String::new();
+            while let Some(inner) = iter.next() {
+                if inner == '\\' {
+                    if let Some(escaped) = iter.next() {
+                        literal.push(escaped);
+                    }
+                } else if inner == ch {
+                    break;
+                } else {
+                    literal.push(inner);
+                }
+            }
+            chars.extend(literal.chars());
+        }
+        from = start + end;
+    }
+}
+
+fn strip_style_and_script(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut index = 0;
+    while index < html.len() {
+        if let Some(tag) = style_or_script_open(&lower, index) {
+            let Some(gt) = lower[index..].find('>') else {
+                break;
+            };
+            let close = if tag == "style" { "</style" } else { "</script" };
+            let search_from = index + gt;
+            if let Some(rel) = lower[search_from..].find(close) {
+                let after = search_from + rel;
+                if let Some(end_gt) = lower[after..].find('>') {
+                    index = after + end_gt + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = html[index..].chars().next().unwrap_or('\u{FFFD}');
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    out
+}
+
+fn style_or_script_open(lower: &str, index: usize) -> Option<&'static str> {
+    let rest = lower.as_bytes().get(index..)?;
+    let tag = if rest.starts_with(b"<style") {
+        "style"
+    } else if rest.starts_with(b"<script") {
+        "script"
+    } else {
+        return None;
+    };
+    let next = *rest.get(1 + tag.len())?;
+    (next.is_ascii_whitespace() || next == b'>' || next == b'/').then_some(tag)
+}
+
+fn decode_text_entities(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(end) = after.find(';') {
+            if let Some(ch) = entity_char(&after[..end]) {
+                out.push(ch);
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+fn entity_char(name: &str) -> Option<char> {
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" | "#39" => '\'',
+        _ => return numeric_entity(name),
+    })
+}
+
+fn numeric_entity(name: &str) -> Option<char> {
+    let code = if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+        u32::from_str_radix(hex, 16).ok()?
+    } else {
+        name.strip_prefix('#')?.parse().ok()?
+    };
+    char::from_u32(code)
+}
+
+/// The `unicode-range` of a face, or `None` when the face names none.
+fn unicode_ranges(block: &str) -> Option<Vec<(u32, u32)>> {
+    let lower = block.to_ascii_lowercase();
+    let index = lower.find("unicode-range:")?;
+    let after = &block[index + "unicode-range:".len()..];
+    let end = after.find([';', '}']).unwrap_or(after.len());
+    Some(parse_unicode_ranges(&after[..end]))
+}
+
+fn parse_unicode_ranges(spec: &str) -> Vec<(u32, u32)> {
+    let chars: Vec<char> = spec.chars().collect();
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index + 1 < chars.len() {
+        if !matches!(chars[index], 'U' | 'u') || chars[index + 1] != '+' {
+            index += 1;
+            continue;
+        }
+        index += 2;
+        let start = index;
+        while index < chars.len() && index - start < 6 && (chars[index].is_ascii_hexdigit() || chars[index] == '?') {
+            index += 1;
+        }
+        if index == start {
+            continue;
+        }
+        let token: String = chars[start..index].iter().collect();
+        if token.contains('?') {
+            if let (Ok(low), Ok(high)) = (
+                u32::from_str_radix(&token.replace('?', "0"), 16),
+                u32::from_str_radix(&token.replace('?', "F"), 16),
+            ) {
+                push_range(&mut ranges, low, high);
+            }
+        } else if chars.get(index) == Some(&'-') {
+            index += 1;
+            let end_at = index;
+            while index < chars.len() && index - end_at < 6 && chars[index].is_ascii_hexdigit() {
+                index += 1;
+            }
+            let end_token: String = chars[end_at..index].iter().collect();
+            if let (Ok(low), Ok(high)) = (u32::from_str_radix(&token, 16), u32::from_str_radix(&end_token, 16)) {
+                push_range(&mut ranges, low, high);
+            }
+        } else if let Ok(code) = u32::from_str_radix(&token, 16) {
+            push_range(&mut ranges, code, code);
+        }
+    }
+    ranges
+}
+
+fn push_range(ranges: &mut Vec<(u32, u32)>, low: u32, high: u32) {
+    let low = low.min(0x10_FFFF);
+    let high = high.min(0x10_FFFF);
+    ranges.push((low.min(high), low.max(high)));
+}
+
+fn ranges_cover(ranges: &[(u32, u32)], chars: &HashSet<char>) -> bool {
+    chars.iter().any(|ch| {
+        let code = u32::from(*ch);
+        ranges.iter().any(|(low, high)| code >= *low && code <= *high)
+    })
 }
 
 /// Tests that install an engine hold this, since the slot is process-wide.

@@ -15,7 +15,7 @@
 //! `EmailClientServices.sync#EmailAccount`: an IMAP or POP3 account's mail into `EmailMessage` rows, and its local
 //! changes onto the server.
 //!
-//! One session, under the account's sync lock (`syncLockedUntil`, so no two run at once on any server; renewed as it
+//! One session, under the account's sync lock (`NamedLock` scope `MailSync`, so no two run at once on any server; renewed as it
 //! goes, and a session whose lock lapsed to another stops, [`Lease`]):
 //!
 //! 1. The changes queued by `push#RemoteChanges` are made on the server, in order ([`super::remote`]). One that loses
@@ -66,7 +66,7 @@ use super::inbound::{
     connect_tcp, folder_kind, is_loopback, name_attribute, plain_allowed, plain_refused, run_stored_ecas, stamp_millis,
     use_tls, wrap_tls, Net, Pop3, StoreSettings, StoredMessage,
 };
-use super::store::{self, parse_message, update_fields, Placement, MESSAGE};
+use super::store::{self, parse_message, update_fields, Placement, MESSAGE, MESSAGE_REMOTE, REMOTE};
 use moqui_core::context::ExecutionContext;
 use moqui_core::entity::{Condition, EntityFacade, EntityValue};
 use moqui_core::service::util::{field_text, now_millis, param_text, take_errors_string};
@@ -971,18 +971,9 @@ fn instance_name() -> String {
     format!("{host}:{}", std::process::id())
 }
 
-/// A session's hold on its account's sync lock (`syncLockedUntil`, `syncLockedBy`), under a holder name of its own:
-/// this server's instance and a random part, so a second sync on the same server is another holder.
-///
-/// The session renews it by elapsed time, inside the change, folder and fetch loops ([`Lease::keep`]), so a long change
-/// phase or a long first folder does not outlive it. A renewal refused (the lock lapsed and another session took it, or
-/// it was released) ends the session before it writes again, and the release clears the lock only while this session
-/// holds it, so the session that took it over keeps it (plans/archive/High-Level-Review.md HL-037).
-///
-/// The row is read `FOR UPDATE` in each of these: an update of a row read writes back each field read, so without the
-/// row lock two syncs could both read the lock free and both take it, and a lock taken or released could write back
-/// the status a sync running at the same time had just recorded (a failed sync's EasError read as EasActive again).
-/// With it a second claim waits for the first, then reads the row it wrote: taken, so busy.
+/// A session holds the account's MailSync lease under a fresh token, even for two syncs on
+/// the same member. Renewal during the change, folder and fetch loops stops a lapsed session
+/// before its next write. A late release cannot clear another session's claim.
 pub(super) struct Lease {
     account_id: String,
     holder: String,
@@ -994,34 +985,13 @@ pub(super) struct Lease {
 impl Lease {
     /// Take the account's sync lock for `millis`; None when another sync has it.
     fn claim(facade: &EntityFacade, account_id: &str, millis: i64) -> Result<Option<Self>, LibError> {
-        let mut random = [0_u8; 6];
-        if getrandom::fill(&mut random).is_err() {
-            random = now_millis().to_le_bytes()[..6].try_into().unwrap_or_default();
-        }
-        let holder = format!(
-            "{} {}",
-            instance_name(),
-            random.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
-        );
         let started = std::time::Instant::now();
-        let now = now_millis();
-        let taken = force_new(facade, || {
-            facade
-                .find(ACCOUNT)?
-                .eq("emailAccountId", Value::string(account_id))
-                .for_update(true)
-                .condition(Condition::or(vec![
-                    Condition::is_null("syncLockedUntil"),
-                    Condition::less("syncLockedUntil", stamp_millis(now)),
-                ]))
-                .update_all([
-                    ("syncLockedUntil".to_string(), stamp_millis(now + millis)),
-                    ("syncLockedBy".to_string(), Value::string(&holder)),
-                ])
-        })?;
-        Ok((taken > 0).then(|| Self {
+        let duration = std::time::Duration::from_millis(millis.try_into().unwrap_or_default());
+        let taken =
+            moqui_core::cluster::lock::Name::new("MailSync", account_id).claim(facade, &instance_name(), duration)?;
+        Ok(taken.map(|claim| Self {
             account_id: account_id.to_string(),
-            holder,
+            holder: claim.token,
             millis,
             renewed: std::cell::Cell::new(started),
         }))
@@ -1036,13 +1006,11 @@ impl Lease {
             return Ok(());
         }
         let started = std::time::Instant::now();
-        let now = now_millis();
-        let renewed = force_new(facade, || {
-            self.mine(facade)?
-                .update_all([("syncLockedUntil".to_string(), stamp_millis(now + self.millis))])
-        });
+        let duration = std::time::Duration::from_millis(self.millis.try_into().unwrap_or_default());
+        let renewed =
+            moqui_core::cluster::lock::Name::new("MailSync", &self.account_id).renew(facade, &self.holder, duration);
         match renewed {
-            Ok(count) if count > 0 => {
+            Ok(true) => {
                 self.renewed.set(started);
                 Ok(())
             }
@@ -1064,25 +1032,9 @@ impl Lease {
         }
     }
 
-    /// The account row while this session holds its lock, read `FOR UPDATE`.
-    fn mine(&self, facade: &EntityFacade) -> Result<moqui_core::entity::EntityFind, LibError> {
-        Ok(facade
-            .find(ACCOUNT)?
-            .eq("emailAccountId", Value::string(&self.account_id))
-            .eq("syncLockedBy", Value::string(&self.holder))
-            .for_update(true))
-    }
-
-    /// Clear the lock, if this session still holds it.
+    /// Clear the lock only if this session still holds it.
     fn release(&self, facade: &EntityFacade) {
-        let released = force_new(facade, || {
-            self.mine(facade)?
-                .update_all([
-                    ("syncLockedUntil".to_string(), Value::Null),
-                    ("syncLockedBy".to_string(), Value::Null),
-                ])
-                .map(|_| ())
-        });
+        let released = moqui_core::cluster::lock::Name::new("MailSync", &self.account_id).release(facade, &self.holder);
         if let Err(err) = released {
             tracing::error!(
                 "Could not release the sync lock of email account {}: {err}",
@@ -1504,10 +1456,7 @@ pub(super) fn account_users(account_id: &str) -> Result<Vec<String>, LibError> {
     for row in facade
         .find("moqui.basic.email.EmailAccountUser")?
         .eq("emailAccountId", Value::string(account_id))
-        .condition(Condition::or(vec![
-            Condition::is_null("thruDate"),
-            Condition::greater("thruDate", now.clone()),
-        ]))
+        .condition(EntityFacade::grant_in_effect(now))
         .list()?
         .values()
     {
@@ -2130,7 +2079,7 @@ fn local_rows_into(
     out: &mut HashMap<u32, LocalRow>,
 ) -> Result<(), LibError> {
     let mut find = facade
-        .find(MESSAGE)?
+        .find(MESSAGE_REMOTE)?
         .eq("remoteFolderId", Value::string(folder_id))
         .condition(Condition::is_not_null("remoteUid"));
     if let Some(condition) = condition {
@@ -2204,7 +2153,7 @@ fn local_rows_in(
 /// The lowest UID kept in a folder, where the server's state of the kept messages is read from.
 fn lowest_uid(facade: &EntityFacade, folder_id: &str) -> Result<Option<u32>, LibError> {
     let rows = facade
-        .find(MESSAGE)?
+        .find(MESSAGE_REMOTE)?
         .eq("remoteFolderId", Value::string(folder_id))
         .condition(Condition::is_not_null("remoteUid"))
         .select_field("remoteUid")
@@ -2259,7 +2208,7 @@ fn decide(session: &mut Session<'_>, folder: &FolderInfo, message_id: &str) -> R
     }
     let rows = session
         .facade
-        .find(MESSAGE)?
+        .find(MESSAGE_REMOTE)?
         .eq("emailAccountId", Value::string(&session.account.id))
         .eq("messageId", Value::string(message_id))
         .select_field("emailMessageId")
@@ -2400,7 +2349,7 @@ fn sync_folder(
         force_new(session.facade, || {
             session
                 .facade
-                .find(MESSAGE)?
+                .find(REMOTE)?
                 .eq("remoteFolderId", Value::string(&folder.id))
                 .condition(Condition::is_not_null("remoteUid"))
                 .update_all([("remoteUid".to_string(), Value::Null)])
@@ -3400,7 +3349,7 @@ fn pop_sync(
         .uidl()
         .map_err(|err| SyncFailure::Connect(format!("POP3 UIDL on {}: {}", server.host, err.message())))?;
     let known: HashSet<String> = facade
-        .find(MESSAGE)
+        .find(MESSAGE_REMOTE)
         .and_then(|find| {
             find.eq("emailAccountId", Value::string(&account.id))
                 .condition(Condition::is_not_null("remoteUidl"))

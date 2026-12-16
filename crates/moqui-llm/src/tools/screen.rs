@@ -80,6 +80,31 @@ impl AgentTool for ScreenTool {
         &self.0
     }
 
+    /// What it does, in the order it is done: the press on the page it opens, else the page; the fields it fills, by
+    /// name only.
+    fn title(&self, args: &Json) -> Option<String> {
+        let text = |key| super::title::text(args, key);
+        let mut did: Vec<String> = Vec::new();
+        if let Some(fields) = args
+            .get("set")
+            .and_then(Json::as_object)
+            .filter(|fields| !fields.is_empty())
+        {
+            let names: Vec<String> = fields.keys().cloned().collect();
+            did.push(format!("fill {}", super::title::names(&names, 3)));
+        }
+        did.extend(text("find").map(|words| format!("find \"{words}\"")));
+        did.extend(text("do").map(str::to_string));
+        did.extend(text("key").map(|keys| format!("keys {keys}")));
+        let did = did.join(", ");
+        Some(match (did.is_empty(), text("go")) {
+            (true, Some(path)) => path.to_string(),
+            (false, Some(path)) => format!("{did} on {path}"),
+            (true, None) => "read the screen".to_string(),
+            (false, None) => did,
+        })
+    }
+
     fn call(&self, ctx: &mut TurnContext<'_>, args: Json) -> ToolOutcome {
         let Some(sessions) = screen::sessions() else {
             return ToolOutcome::Failed("screens are not available on this server".to_string());
@@ -212,7 +237,11 @@ impl AgentTool for ScreenTool {
             Some(write) => held_write(ctx, &factory, &answer, &write, said_unchanged),
             None => ToolOutcome::Done(ToolResult {
                 text: answer.text.clone(),
-                data: Some(json!({"ok": answer.ok, "path": answer.path, "parameters": answer.parameters})),
+                data: Some(
+                    json!({"ok": answer.ok, "path": answer.path, "parameters": answer.parameters,
+                    "title": answer.title}),
+                ),
+                ..ToolResult::default()
             }),
         }
     }
@@ -289,7 +318,11 @@ fn session_of(ctx: &TurnContext<'_>, sessions: &dyn ScreenSessions) -> String {
 fn refused(answer: &ScreenAnswer, why: &str) -> ToolOutcome {
     ToolOutcome::Done(ToolResult {
         text: replace_outcome(&answer.text, &format!("--- error {why}")),
-        data: Some(json!({"ok": false, "path": answer.path, "parameters": answer.parameters, "approval": "refused"})),
+        data: Some(
+            json!({"ok": false, "path": answer.path, "parameters": answer.parameters, "title": answer.title,
+            "approval": "refused"}),
+        ),
+        ..ToolResult::default()
     })
 }
 
@@ -363,6 +396,7 @@ fn held_write(
     match approval::request(ctx, &request) {
         Requested::Pause(pause) => ToolOutcome::Pause(pause),
         Requested::Refused(why) => refused(answer, &why),
+        Requested::Denied(why) => ToolOutcome::Failed(why),
         Requested::Approved(grant) => {
             // a background agent's policy approved it: it runs now
             let view = factory
@@ -508,6 +542,10 @@ fn approval_request(answer: &ScreenAnswer, write: &PendingWrite) -> ApprovalRequ
         record_refs: json!({"path": write.path, "parameters": write.parameters}),
         preview: PreviewMode::OnDemand,
         handoff,
+        always_asks: false,
+        plan_allows: None,
+        asks: None,
+        facts: json!({"screen": write.path, "transition": transition, "service": write.held.get("service")}),
     }
 }
 
@@ -593,9 +631,10 @@ fn execute(ctx: &mut TurnContext<'_>, factory: &ExecutionContextFactory, view: &
             ToolOutcome::Done(ToolResult {
                 text: format!("{line}\n{}", answer.text),
                 data: Some(
-                    json!({"ok": answer.ok, "path": answer.path, "parameters": answer.parameters,
+                    json!({"ok": answer.ok, "path": answer.path, "parameters": answer.parameters, "title": answer.title,
                     "approval": if answer.ok { "executed" } else { "failed" }, "approvalId": grant.approval_id}),
                 ),
+                ..ToolResult::default()
             })
         }
         Err(error) => {

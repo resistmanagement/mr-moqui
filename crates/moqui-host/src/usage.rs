@@ -14,7 +14,11 @@
 
 //! Command list and per-command help for the `moqui` binary. Plain text, no color.
 
+use std::fmt::Write as _;
+use std::sync::LazyLock;
+
 use moqui_lib::error::Error;
+use moqui_tools::etl::snapshot::SetOption;
 
 const OVERVIEW: &str = "\
 moqui: the Moqui server
@@ -33,13 +37,14 @@ Server
   browser-worker   --listen ADDR --token-file F [options]   Run the Assist presenter's browsers for the nodes that dial it
 
 Data
+  import-snapshot  --set NAME --source FILE ...             Import a frozen source offline into a seeded dev or test target
   load             [name=value ...]                         Load data files into the configured database
   save-db          <cluster-dir> <dump-file> [--recipient]  pg_dump --format=custom of an embedded cluster
   load-save        <cluster-dir> <dump-file> [--identity]   pg_restore --format=custom into an embedded cluster
   models           list|fetch|verify|remove|hardware        The built-in engine's models, and this machine's hardware
 
 Check
-  lint             [file | --screens | --groovy <dir> ...]  Lint services, screens, or leftover Groovy
+  lint             [file | --screens | --entities | --groovy ...]  Lint services, screens, entities or leftover Groovy
   convert          --groovy [--write] <dir> ...             Mechanical Groovy rewrites
   types            [--out dir]                              TypeScript declarations from the loaded definitions
   check-js-module  <file>                                    Initialize a component library in standalone QuickJS
@@ -111,6 +116,47 @@ Environment
 
 Other conf properties are environment variables with underscore names.
 ";
+
+/// An import set's option as a usage line writes it.
+fn import_option(option: SetOption) -> String {
+    format!("{} {}", option.flag(), option.takes())
+}
+
+/// The sets and their options come from the list the command itself reads ([`crate::import_sets`]).
+static IMPORT_SNAPSHOT: LazyLock<String> = LazyLock::new(|| {
+    let options: String = SetOption::ALL
+        .map(|option| format!("[{}] ", import_option(option)))
+        .concat();
+    let mut sets = String::new();
+    for set in crate::import_sets::sets() {
+        let _ = write!(sets, "  {:<23}{}", set.name, set.covers);
+        for &option in set.options {
+            let needed = if option.required() { "needs" } else { "takes" };
+            let _ = write!(sets, " ({needed} {})", import_option(option));
+        }
+        sets.push('\n');
+    }
+    format!(
+        "\
+moqui import-snapshot --set SET --source FILE --snapshot ID --journal FILE --operator USER
+    {options}[--create] [--page-size N] [--interrupt-after-page N]
+
+The sets, the Java ones in the order to run them:
+{sets}
+Use a dedicated, stopped embedded PostgreSQL target seeded with an ADMIN operator. Set
+moqui_conf__user_facade__login__history_store=false on this disposable dev or test runtime.
+Supply the operator password on stdin through a private pipe. Start no other writer.
+Grant direct create and view access to the mapped entities. See docs/tools/Database.md.
+
+The private source JSON file (mode 0600) names snapshot, db_type, host, port, database, user,
+password, time_zone and server_time_zone (Java's, which must both be UTC) and optional
+ssl_mode and ssl_root_cert. Use the frozen dump's identity as ID.
+Create the journal outside both databases with --create once. Omit --create to resume or
+reuse that map on a new target. Pages hold 1 to 4096 rows (default 512). The interruption
+option stops a restart exercise after a target write, before its checkpoint.
+"
+    )
+});
 
 const SERVE: &str = "\
 moqui serve [options]
@@ -226,8 +272,8 @@ A physical or incremental archive is restored with the cluster stopped. See plan
 ";
 
 const LINT: &str = "\
-moqui lint [file | --screens [report-file] | --groovy [--all] <dir> ...]
-    Lint services, screens, or leftover Groovy.
+moqui lint [file | --screens [report-file] | --entities [options] | --groovy [--all] <dir> ...]
+    Lint services, screens, entities or leftover Groovy.
 
   moqui lint
   moqui lint service/org/moqui/impl/BasicServices.xml
@@ -249,6 +295,15 @@ Forms:
   moqui lint --screens --qvt-static [report-file]
       Compatibility report for server-static qvt. Writes the report to the file or to stdout.
       Does not fail the process.
+
+  moqui lint --entities [--write-baseline FILE | --baseline FILE | --snapshot FILE | --compare FILE]
+      Check merged definitions for the loaded component set without opening a database.
+      With no option every proven violation exits 1. Review suggestions never fail the command.
+      --write-baseline records known violations. Review and commit each set's file, remove resolved
+      entries and use --baseline to fail on new violations, including uses of deprecated names.
+      --snapshot records table definitions for postgres, mysql8 and mysql. Use --compare with the
+      previous release's snapshot to fail on storage incompatibilities. Check live catalogs and
+      older writers separately. Both write modes require a new path.
 
   moqui lint --groovy <dir> ...
       Report Groovy idioms and run-time hazards left under those directories. At least one directory.
@@ -283,6 +338,7 @@ const TERM: &str = "\
 moqui term list
 moqui term capture <sessionId> [--scope visible|scrollback|last] [--lines N] [--ansi]
 moqui term send <sessionId> [--keys Enter,C-c,...] [text...]
+moqui term run <sessionId> [--timeout S] line...
 moqui term wait <sessionId> [--status idle,done,...] [--pattern RE] [--prompt] [--quiet-ms N] [--ended] [--timeout S]
 moqui term events <sessionId> [--after N]
     Read and drive your terminal sessions (command lines and shells) on a running server.
@@ -291,9 +347,12 @@ list prints each session you may drive: id, kind, state, status and title. captu
 (the rows shown; scrollback, what scrolled off then the screen; last, its last --lines lines), or as escape
 sequences with --ansi. send types the text (a line end is Enter; several lines go as one paste to a program
 that asked for it), then the named keys: Enter, Tab, Esc, Backspace, Up, Down, Left, Right, Home, End,
-PageUp, PageDown, Insert, Delete, F1 to F12, S-Tab, C-x for Ctrl, M-x for Alt. wait returns when the
-session's status is one of --status, its screen matches --pattern, its shell marks a prompt, its output is
-quiet for --quiet-ms, or it ends, printing its last lines; it exits 2 when --timeout (300 s at most) passes.
+PageUp, PageDown, Insert, Delete, F1 to F12, S-Tab, C-x for Ctrl, M-x for Alt. run types one line at the
+shell's prompt, prints its output and exits with its status (124 when --timeout passes, 300 s by default),
+in a shell that marks its commands (the shell integration). wait returns when the session's status is one
+of --status, what it wrote since the last send matches --pattern (its whole screen when nothing was sent),
+its shell marks a prompt, its output is quiet for --quiet-ms, or it ends, printing its last lines; it exits
+2 when --timeout (300 s at most) passes.
 events prints the session's events after number --after: number, kind, status, text.
 
 Inside one of your shells on the server it uses that session's MOQUI_TERMINAL_URL and MOQUI_TERMINAL_TOKEN,
@@ -477,7 +536,8 @@ component. Specs in a component run in the order named by test/suite.js, then th
 files by name. Components
 run in the order they load, and a spec runs after the specs its dependsOn names, in any component (a
 dependsOn cycle is an error). --spec adds the specs named in dependsOn, and their components. Each
-spec runs in its own execution context on one database. Any failed feature exits 1. A component's
+spec runs in its own execution context on one database, and no ServiceJob starts on its schedule while
+they run (a server of --serve runs its jobs). Any failed feature exits 1. A component's
 test/MoquiConf.xml merges after its MoquiConf.xml, in test runs only. A dependsOn name that the
 spec's component lacks is found in the other components. A regression spec over 15 seconds is
 named at the end of the run: move it to test/acceptance/ or delete it. A run with no --spec leaves out
@@ -549,6 +609,11 @@ Agent evaluation (docs/Build-Test.md, Agent evaluation):
   --min-pass F                    The pass@1 a live run needs, 0.75 by default; a replay needs
                                   every task to pass.
   --write-baseline                Write test/agent/baseline-<profile>.json from this run.
+  --reasoning level               Every agent at this reasoning level (none, low, medium, high, max)
+                                  over its own; the profile is <model>-<level> in reports.
+  --compare dir                   Compare the summaries of agent evaluation runs (each a
+                                  runtime/log/agent-eval/<run> directory; give it once for each):
+                                  each task's pass@1, tokens and cost by profile, by role. Runs nothing.
 
 Skill retrieval (plans/archive/LLM-A2A-Assist.md 7.5):
   moqui test tools --skills
@@ -1010,6 +1075,7 @@ pub fn overview() -> &'static str {
 pub fn command_help(name: &str) -> Option<&'static str> {
     match name {
         "load" => Some(LOAD),
+        "import-snapshot" => Some(IMPORT_SNAPSHOT.as_str()),
         "serve" => Some(SERVE),
         "tui" => Some(TUI),
         "term" => Some(TERM),
@@ -1086,6 +1152,7 @@ fn is_known_command(name: &str) -> bool {
             | "version"
             | "--version"
             | "load"
+            | "import-snapshot"
             | "save-db"
             | "load-save"
             | "lint"
@@ -1316,9 +1383,10 @@ pub fn unknown_command(name: &str) -> Error {
 pub fn command_usage(command: &str) -> Error {
     let synopsis = match command {
         "load" => "moqui load [name=value ...]",
+        "import-snapshot" => IMPORT_SNAPSHOT.split("\n\n").next().unwrap_or_default(),
         "save-db" => "moqui save-db <cluster-dir> <dump-file>",
         "load-save" => "moqui load-save <cluster-dir> <dump-file>",
-        "lint" => "moqui lint [file | --screens | --groovy <dir> ...]",
+        "lint" => "moqui lint [file | --screens | --entities | --groovy <dir> ...]",
         "convert" => "moqui convert --groovy [--write] <dir> ...",
         "types" => "moqui types [--out dir]",
         "autodoc" => "moqui autodoc [--out DIR] [--kinds k,...] [--components c,...] [--packages p,...] [--include-source] [--templates DIR] [--clean]",

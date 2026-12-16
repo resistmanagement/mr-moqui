@@ -156,6 +156,10 @@ fn events_round_trip() {
             available: None,
             limit: Some(1 << 33),
             held: 7,
+            gpu: Some(Box::new(crate::session::OnGpu {
+                device: "cuda:1".to_string(),
+                available: Some(9),
+            })),
         })))),
         Event::Done(Err(error(ErrorKind::Load("l".to_string())))),
         Event::Done(Err(error(ErrorKind::Script("s".to_string())))),
@@ -185,7 +189,6 @@ fn the_engine_s_types_round_trip() {
         model_roots: vec![PathBuf::from("/data")],
         download: DownloadPolicy::Never,
         threads: 3,
-        engine: Engine::Burn,
         device: DeviceKind::Metal(0),
         isolation: Isolation::Worker,
         stop_grace: Duration::from_millis(1500),
@@ -217,6 +220,7 @@ fn the_engine_s_types_round_trip() {
             FileLoad {
                 only: Some("thinker.".to_string()),
                 quantize: true,
+                ..FileLoad::default()
             },
         )],
         need: need(),

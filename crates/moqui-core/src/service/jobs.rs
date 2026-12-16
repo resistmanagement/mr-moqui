@@ -30,8 +30,8 @@
 //! run of this process holding it), is taken over before `expireLockTime`, and a worker checks that
 //! its run still holds the lock before it runs the service (`plans/archive/High-Level-Review.md` HL-026).
 //!
-//! A cron expression is read in the machine's time zone ([`job_time_zone`]), the zone the operating
-//! system reports. That is not the server zone `instance@default-time-zone` names (UTC in MoquiDefaultConf).
+//! A cron expression is read in the server zone `instance@default-time-zone` names ([`job_time_zone`], UTC in
+//! MoquiDefaultConf), as Java's, whose start makes that zone the JVM default. The machine's zone is not used.
 //! The pass still skips a job only when the previous occurrence is strictly before the last run, so
 //! a last run at that occurrence still runs, as Java's `!lastSchedule.isBefore(lastRunDt)`.
 //!
@@ -122,10 +122,10 @@ pub fn current_job_name() -> Option<String> {
     CURRENT_JOB_RUN.with(|slot| slot.borrow().as_ref().map(|(_, job_name)| job_name.clone()))
 }
 
-/// The time zone a ServiceJob cron expression is read in: the machine's zone, the one the operating
-/// system reports. It is not the server zone `instance@default-time-zone` names.
+/// The time zone a ServiceJob cron expression is read in: the server zone `instance@default-time-zone` names
+/// ([`crate::l10n::server_time_zone`]), as Java's start makes it the JVM default its cron reads. Not the machine's.
 pub fn job_time_zone() -> jiff::tz::TimeZone {
-    jiff::tz::TimeZone::system()
+    crate::l10n::server_time_zone()
 }
 
 /// A job handed to a worker.
@@ -172,7 +172,7 @@ fn gone_owner(
     lock_row: &EntityValue,
     run_id: &str,
 ) -> Option<String> {
-    let owner = field_text(lock_row, "instanceId");
+    let owner = field_text(lock_row, "leaseOwner");
     if owner.is_empty() {
         return None;
     }
@@ -256,11 +256,12 @@ fn pass(shared: &Shared, factory: &Arc<ExecutionContextFactory>) -> Result<PassR
     // schedule names nothing before now, or whose pattern does not parse, costs no query (plans/archive/High-Level-Review.md
     // HL-020).
     let mut candidates = Vec::new();
+    let held = shared.schedules_held.load(std::sync::atomic::Ordering::Relaxed);
     for job in &jobs {
         let job_name = field_text(job, "jobName");
         let queued = job_name.starts_with(QUEUE_PREFIX);
         let cron_text = field_text(job, "cronExpression");
-        if !queued && cron_text.is_empty() {
+        if !queued && (held || cron_text.is_empty()) {
             continue;
         }
         if !within_dates(job, now.as_millisecond()) {
@@ -609,7 +610,7 @@ fn takeover(
         tracing::warn!(job = %job_name, run = %run_id, "lock expired, ignoring it");
         Some(Takeover::Expired)
     } else if lease.is_some_and(|lease| lease < clock.now(facade)) {
-        tracing::warn!(job = %job_name, run = %run_id, instance = %field_text(lock, "instanceId"), "lock lease lapsed, taking the lock over");
+        tracing::warn!(job = %job_name, run = %run_id, instance = %field_text(lock, "leaseOwner"), "lock lease lapsed, taking the lock over");
         Some(Takeover::Reclaim)
     } else if let Some(owner) = gone_owner(factory, facade, lock, run_id) {
         tracing::warn!(job = %job_name, run = %run_id, instance = %owner, "lock holder is gone, taking the lock over");
@@ -2141,7 +2142,7 @@ impl LockPlan {
                 let by_job = Condition::bound("jobName", CompareOp::Equals);
                 let free = Condition::and(vec![by_job.clone(), Condition::is_null("jobRunId")]);
                 let held = Condition::and(vec![by_job.clone(), Condition::bound("jobRunId", CompareOp::Equals)]);
-                let set = ["jobRunId", "lastRunTime", "instanceId", "leaseExpireDate"];
+                let set = ["jobRunId", "lastRunTime", "leaseOwner", "leaseExpireDate"];
                 let seed = Condition::and(vec![by_job.clone(), Condition::is_null("runCount")]);
                 let step = Condition::and(vec![by_job.clone(), Condition::bound("runCount", CompareOp::Equals)]);
                 Ok(Self {
@@ -2149,7 +2150,7 @@ impl LockPlan {
                     insert_sql: insert(
                         entity,
                         dialect,
-                        &["jobName", "jobRunId", "lastRunTime", "instanceId", "leaseExpireDate"],
+                        &["jobName", "jobRunId", "lastRunTime", "leaseOwner", "leaseExpireDate"],
                     )?,
                     claim_free_sql: update(entity, dialect, &set, Some(&free))?.sql,
                     claim_run_sql: update(entity, dialect, &set, Some(&held))?.sql,

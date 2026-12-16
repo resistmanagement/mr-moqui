@@ -47,6 +47,21 @@ Each component is its own git repository. Commit in each repository that a chang
 | `plan/`, `docs/` | In mr-boss: research, design and implementation plans per app, the style guide; reference notes for built apps. |
 | `hemp/` | The component's HEMP set (plans/Dev-HEMP.md §3, the book in `runtime/components/dev/dev-aide/book/`): stories, actors, requirements, screen outlines, data statements and the other designs as XML in `mr-hemp.xsd`, each item with an id and its links. What is built from a design carries a tag naming it, a comment on its own line directly before the element (`<!-- hemp: my-site:outline/Pack#e3m9 -->`, `// hemp: ...` in Rust, `.qvue` and client JavaScript), written with the design's link to it in the same change. `moqui refs <file> --hemp` traces code to its designs and activities, and a design to its code. `runtime/components/dev/example/hemp/` is a complete set, with its prototype screen. |
 
+### Entity lifecycle
+
+- Mark a retired entity or field `deprecated="true"`. Keep existing reads, writes and exports working. For
+  discovery, use `ec.entity.getAllEntityNames(null, true)` and `<auto-fields-entity exclude-deprecated="true">`.
+  Application forms keep all fields by default. The opt-in exclusion keeps primary keys.
+- Use `runtime="true"` for state that only exists while the system runs, such as leases and sessions. It needs
+  no migration. Its keys must still work across versions during a rolling upgrade. Pending deliveries, scheduled
+  work and durable user history need migration.
+- Use `rebuilt="true"` only when the entire table can be reconstructed from another source. This exempts the
+  table from migration and key checks. Use one mark at most out of `runtime` and `rebuilt`. The marks never drop
+  tables or skip backup data. In the framework, rebuild the four DevArtifact tables together from component files
+  with the devkit's full index rebuild. Recreate WikiPageLink from page text with `WikiServices.index#WikiPageLinks`
+  for each page. Reimport OverturePlace and OvertureAddress with the OvertureImport job for each region, theme
+  and source release.
+
 ### Languages and render modes
 
 - **Services are XML Actions first.** A service's implementation is inline XML Actions in its definition; JavaScript is
@@ -126,6 +141,15 @@ Each component is its own git repository. Commit in each repository that a chang
   imports, exports, search, shared mounts and direct requests. Derive capabilities from Moqui permissions
   (`ec.user.hasPermission`, `UserGroupPermission` rows in setup data), not from a map of BOSS group names, and not
   from `ec.user.isInGroup` in a service, the palette or a record link. Grant permissions to groups in data.
+- **Identify each membership or permission period.** Set a stable literal `userGroupMemberId` or `userGroupPermissionId`
+  in XML data. Reuse that id for a seed override and give a later period a new id. Normal creates allocate an id.
+  Supply `fromDate`. A period starts at that instant and stops just before `thruDate`, with an empty end left open.
+  End the selected row by its id. Keep the group and user or permission fixed. For an immediate grant before a
+  scheduled one, set the new period's end to the next start. The framework's `admin/Identity.js` helper
+  `grantWindow(periods, fromDate, thruDate)` takes rows of one group and one user or permission and dates in epoch
+  milliseconds. It returns null when the requested start is already covered. `moqui lint --entities` reports a data
+  row with no id (`grant-period-without-id`). A script that reads a period for update and then writes it calls
+  `ec.entity.lockGrantPeriods(entityName, userGroupId, subjectId)` before the read, so it locks in the writers' order.
 - **Reads come from view permissions.** Do not make an app's read capability "holds any of its permissions": another
   app's group is given an edit permission for its own work (Projects' managers hold `RECEIVABLE_EDIT` to bill), and it
   then opens this app's lists, search and links. Give each kind of record a view permission
@@ -177,8 +201,31 @@ References: [JS-Service-Scripts](JS-Service-Scripts.md) (what a service body see
   its caller may write; it checks permissions. Status rules are `StatusFlowTransition` data that `update#` checks.
 - **A change reason is the audit row's.** Pass `<field>_changeReason` with an entity-auto `create#`, `update#` or
   `store#` (implicit or declared) and the audit row of that field (`enable-audit-log`) records it; no `changeReason`
-  field of the app's own. A message staged until someone commits it is `SmsgStaged` (the framework's, with Consuming
+  field of the app's own. A dated policy is the exception (the next point). A message staged until someone commits it is `SmsgStaged` (the framework's, with Consuming
   and Cancelled), so no consume job takes it.
+- **A dated policy has one form.** A sequenced id; `organizationPartyId` and any narrower scope as fields; `fromDate`,
+  `thruDate`, `changeReason` (`text-long`) and `createdByUserId` (`create-only="true"`, filled by the engine: do not set
+  it). A change ends the row in effect and starts the next. Its reason is kept on the row that starts; to end a row,
+  write `thruDate` with `thruDate_changeReason` and leave `changeReason` alone. Audit every field of a row that may be
+  changed in place (a draft, a correction), since the audit log alone says who changed it. Choose the row with
+  `EntityLib.rowInEffect(rows, date, rank)`. A save keeps a setting it is not given and clears only one given empty
+  (`EntityLib.keepUnsent(p, row, fields)`), since a form need not show every setting. A setting that is a list or names a
+  record is a typed field, not a `PartySetting` or `WorkEffortSetting` value.
+- **The audit log holds deletes too.** A delete of a record writes a row for each audited field it held (the value as
+  `oldValueText`, `changeOperation` `delete`), so a history read from the audit log sees a record end; the rows of one
+  write share a `changeId` and a `changedDate`. Read who changed a record's children (a budget's items) from its rows
+  rather than keeping a field for it.
+- **Audit identity.** On an association with a sequenced period id, mark each public business identifier
+  `audit-identity="true"` to keep its value on the audit rows of a change. Use `enable-audit-log` separately
+  for the fields whose changes trigger those rows. Each audit row carries the original entity name and named
+  key fields in `originalKeyJson` (`format` of `named-v1`, `entity`, `fields`) and, when declared,
+  `businessIdentityJson` (`format` of `business-v1`, `fields`). Values use the same plain text as the
+  positional key columns, with null for an empty business field and epoch milliseconds for a timestamp.
+  A delete takes the business values from the stored row. Keep historical positions for earlier rows and
+  manual writers. Before translating an audit row's key in a migration, call
+  `moqui_core::entity::audit_identity::preserve_original_key` to retain the original name and positions
+  (`positional-v1`, `entity`, `primary`, `secondary`, `rest`) without guessing the names of deleted fields.
+  Use the business rows for effective dates and the shared change id for attribution.
 - **Writing as the system.** A service that has checked its caller and must write what the caller may not (a page
   space with `restrictUpdate`) uses `ec.artifactExecution.runAsSystem(() => ...)`: no user, authorization off, the
   same transaction. Only a service's own code may call it ([The system
@@ -490,6 +537,15 @@ Follow the style guide's archetype for each screen, as the Projects app does. In
   fields by hand to fake one page: Accounting P2 had sixty such lines.
 - **A row action's dialog id carries the row's key** (`EditLine_${acctgTransEntrySeqId}`); a fixed id repeats on
   every row.
+- **Columns by width.** The browser leaves out a list's lowest-priority columns as the window narrows and puts them back as
+  it widens, within the columns the user chose and never a column the list is filtered by ([Qvt-Client, Lists by
+  width](../ui/Qvt-Client.md#lists-by-width)). Order the columns by importance and let the default decide: the first column
+  stays; links (a party, a product), buttons, numbers, statuses and the first column of names next; then short columns (ids,
+  dates, codes); long text goes first. Where that is wrong for a list, give its field a `priority` (1 kept longest).
+- **Text wraps; tokens do not.** A long name in a cell wraps to a second line; an id, a date, an amount and a status word keep
+  their line. Give a field's widget the style `m-clip` only for a free text whose whole value belongs to the record (a long
+  description, a note in a dense list): it keeps to one line, whole on hover or a tap. `m-wrap` lets a field that would keep its
+  line wrap.
 
 ### Inputs
 

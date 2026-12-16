@@ -135,10 +135,11 @@ the user services call.
 | `userId`, `username` | The signed-in user's id and username; null with nobody signed in |
 | `loginKeyKind` | The kind of login key this request's user signed in with (the `api_key` or `login_key` header, or `loginUserKey`), read from its `UserLoginKey`: `device` (a device's key, `deviceName`), `token` (an access token, `description`, or a key made for git alone, which only git over HTTP and the REST resources that declare `key-scope` `git` take: `scope` `git`), `session` (a `getLoginKey` key) or `scoped` (a key for one service, `scope`, which only that service's login and the REST resources that declare its `key-scope` take; such a key, and a token, sign in their request alone, never the web session); null for a password, cookie or any other login. For this request only: the session's next request by cookie has none |
 | `loginKeyId` | The id of that `UserLoginKey`, with `loginKeyKind`: its stored hash, as `get#UserDeviceKeys` names a device (`loginKey`), never the key itself; null for any other login, and for this request only. A location share records the device it is sent from by it ([Maps, Live location](../tools/Maps.md#live-location)) |
+| `agentId` | The agent this execution context works for: the `AgentDefinition` of the run (an MCP or A2A call, a drawer, chat or job run) whose tool called the service or rendered the screen, and the run's async work; null for a person's own request. Chat leaves an agent's reads out of encrypted rooms and rooms with outside members by it (`find#AgentHiddenRooms`) |
 | `userAccount` | The signed-in `UserAccount` as a map, without its credential and lockout columns; null with nobody |
-| `locale`, `setLocale(locale)` | The session's locale (`en_US`); setting saves it on the signed-in user's account. Null or empty clears it |
-| `timeZone`, `setTimeZone(zone)` | The session's time zone (an IANA name), the user's own, else the server's; setting saves it on the account. An unknown zone is an error |
-| `machineTimeZone` | The machine's time zone, the zone a ServiceJob cron is read in |
+| `locale`, `setLocale(locale)` | The locale the user chose (the session's, from the account), else the request's `Accept-Language`, else the system's (`defaultLocale`, also for a job or any work with no browser); setting saves it on the signed-in user's account. Null or empty clears it |
+| `timeZone`, `setTimeZone(zone)` | The session's time zone (an IANA name), the user's own, else the system's (`defaultTimeZone`); setting saves it on the account. An unknown zone is an error |
+| `defaultLocale`, `defaultTimeZone` | The system's defaults, `instance@default-locale` and `instance@default-time-zone` as read at start: the locale of a person who has chosen none and whose browser names none, the zone of a person who has chosen none, and both of work with no person (a job, its cron, a feed). The machine's own zone is never used |
 | `currencyUomId`, `setCurrencyUomId(uomId)` | The currency of the signed-in user's account; the set does nothing with nobody signed in |
 | `nowTimestamp` | The effective time when one is set, else the clock |
 | `getNowCalendar()` | The effective time as a `Date` |
@@ -246,12 +247,13 @@ Localized text, and formatting and parsing in the session's locale and time zone
 | Member | |
 |---|---|
 | `localize(text, locale)` | The text in the locale given, else the session's; the text itself when there is no `LocalizedMessage` |
-| `format(value, pattern, locale, timeZone)` | A number, date, time or timestamp as text; a timestamp in the zone named (an IANA name), else the session's. `ec.entity.databaseTimeZone` as the zone is ignored |
+| `format(value, pattern, locale, timeZone)` | A number, date, time or timestamp as text; a timestamp in the zone named (an IANA name), else the session's. `ec.entity.databaseTimeZone` as the zone is ignored. A `zh` locale prints `1月` and `周一` and counts weeks from Monday |
 | `formatNumber(value, pattern)`, `formatValue(value, pattern)` | `format` |
 | `formatCurrency(amount, uomId, fractionDigits, locale, hideSymbol)` | An amount with the currency's symbol and digits |
 | `formatCurrencyNoSymbol(amount, uomId, fractionDigits)` | The same without the symbol |
 | `roundCurrency(amount, uomId, precise, roundingMode)` | The amount rounded to the currency's digits, a `Decimal`; the mode is a `RoundingMode` name or an old `ROUND_*` number |
 | `parseTimestamp(text, format, locale, timeZone)` | A timestamp, or null. Text that names no offset is read in `timeZone`, else the session's. The locale is not used |
+| `addPeriod(value, amount, uomId, timeZone)` | `value` moved by `amount` of a time unit (`TF_ms`, `TF_s`, `TF_min`, `TF_hr`, `TF_day`, `TF_wk`, `TF_mon`, `TF_yr`, or `millisecond` to `year`). Units below a day are exact lengths; days and weeks are calendar days in `timeZone` (else the session's), keeping the wall time across a DST change; months and years keep the day of the month, the last day of a shorter one (January 31 and a month is February 28). A fraction of a day or week is exact time after its whole days; months and years move by whole ones. A date (`yyyy-MM-dd` text, given back as text, or a `Date`) moves with no zone; null gives null. Use it for a period someone reads on a calendar (a due day, a month's renewal); add milliseconds for a length of time (a token's lifetime, a run's two hours) |
 | `parseDateTime(text, format)` | `parseTimestamp` |
 | `parseDate(text, format)`, `parseTime(text, format)` | A date or a time, or null |
 | `parseNumber(text, format)` | A `Decimal`, or null |
@@ -351,6 +353,11 @@ Change sets, version notes and change logs are described in
 | `textDiff(oldText, newText, fromName, toName)` | The line diff of two texts, as `getVersionDiff` gives it |
 | `readLines(location, offset, maxLines, maxBytes)` | A window of a text file's lines, from line `offset`, at most `maxLines` (1000) and `maxBytes` (16 MB) |
 | `digest(location, algorithm)` | The digest of a file's bytes, read as a stream (`sha256` by default) |
+| `digestBytes(bytes)` | SHA-256 of a Uint8Array in lowercase hex |
+| `protectContent(bytes, use)` | Publish an immutable copy for this relying action. Returns `{contentUseId, contentHash}`. |
+| `readProtectedContent(contentUseId, use)` | Resolve this use and return the verified original bytes. A missing, mismatched or unverified version fails. |
+| `readObservedContent(contentUseId, use)` | Resolve this use and return the bytes observed for it, verified or not: an imported file shown with its evidence status. Never for a decision, copy or send, which read `readProtectedContent`. A use with no bytes fails. |
+| `releaseProtectedContent(contentUseId, use)` | Release only this use after its retention date. Shared blobs remain until no longer referenced. |
 | `digestText(text, algorithm)` | The digest of text's UTF-8 bytes, lower-case hex (`sha256` by default, or `sha1`) |
 | `hmac(key, message, encoding)` | HMAC-SHA256 of the message with a secret key (both as UTF-8), lower-case hex, or unpadded URL-safe base64 with `base64url`: the same for the same key and message (a keyed derivation; `makeGrant` for a token that expires); refused without a key |
 | `gunzip(source, target, maxBytes)` | Unpacks a gzip file to a location, refusing output over `maxBytes` (4 GB) |
@@ -363,6 +370,13 @@ Change sets, version notes and change logs are described in
 | `makeGrant(key, subject, ttlSeconds)` | A signed grant for the subject, valid `ttlSeconds` (3600); with no key of the script's own, `ec.user.serverGrant` |
 | `checkGrant(key, subject, token)` | Whether the token is a valid grant of the same key and subject |
 | `writePrivateFile(text, extension)` | The text in a new file of the server's user alone (mode 0600, a random name under `runtime/tmp/private`, made 0700), and its `runtime://` location: for text a job reads and deletes (`getLocationReference(location).delete()`), which its parameters would keep. The extension is 1 to 8 lower-case letters and digits |
+
+Protected content is for trusted service scripts. Authorize the relying record and action on every call.
+Construct `use` from its stored `recordEntityName`, `recordId`, `purpose` and `audience`. Never take these
+fields from the client. Each call to protect creates a new use. Save its id and hash with the action
+in the same transaction. Set `retainUntilDate` when protecting if release is permitted after that
+timestamp. Omitting it retains the use indefinitely. Retention on reads and releases comes from the stored use.
+
 
 ### Barcodes and rendering
 
@@ -518,6 +532,7 @@ Records by entity name: finds, values, lists, conditions, and the data loader an
 |---|---|
 | `find(entityName)` | A find builder ([EntityFind](#entityfind)) |
 | `makeValue(entityName)` | A new value that is not in the database ([EntityValue](#entityvalue)) |
+| `lockGrantPeriods(entityName, ownerId, subjectId)` | Locks a group and a user or permission, or a number (`moqui.call.PhoneNumberUser`), presenter session (`moqui.agent.AgentPresenterDirector`) or mail account (`moqui.basic.email.EmailAccountUser`) and a user until the transaction ends. Supply the full entity name. Take it before reading a period for update, so the read and the write lock in the writers' order. Needs a transaction |
 | `fastFindOne(entityName, useCache, disableAuthz, ...pkValues)` | The value of the primary key values, in the entity's key order (also as one array); null with fewer values than key fields |
 | `createBulk(values)` | Creates each value, in order |
 | `sequencedIdPrimary(seqName, staggerMax, bankSize)` | The next id of a sequence name, as text. No stagger is 0, no bank size 50 |
@@ -844,11 +859,11 @@ These serve the Tools screens and generic services.
 |---|---|
 | `isEntityDefined(entityName)` | Whether the entity exists |
 | `getEntityDefinition(entityName)` | The definition (below), or null |
-| `getAllEntityNames(filterRegexp)` | The entity names |
+| `getAllEntityNames(filterRegexp, excludeDeprecated)` | All entity names matching the optional filter. Pass true as the second argument to hide deprecated entities. |
 | `getAllEntityNamesWithMaster()` | The entities that have a master definition, sorted |
-| `getAllEntitiesInfo(orderByField, filterRegexp, masterEntitiesOnly, excludeViewEntities)` | A row for each entity: `entityName`, `package`, `isView`, `fullEntityName`, `tableName` and `encryptedFields` (the names of its `encrypt="true"` fields) |
+| `getAllEntitiesInfo(orderByField, filterRegexp, masterEntitiesOnly, excludeViewEntities)` | A row for each entity: `entityName`, `package`, `isView`, `fullEntityName`, `tableName`, `deprecated`, `rebuilt`, `runtime` and `encryptedFields` (the names of its `encrypt="true"` fields) |
 | `getAllEntityInfo(levels, excludeViewEntities)` | A row for each package down a number of name levels (2) |
-| `getAllEntityRelatedFields(entityName, orderByField, dbViewEntityName)` | The fields of an entity and of each related entity, with whether a data view has them |
+| `getAllEntityRelatedFields(entityName, orderByField, dbViewEntityName)` | Fields of an entity and each related entity. Each row has `inDbView` for existing assignments and `deprecated` for retired entities or non-key fields. |
 | `getDatasourceGroupNames()` | The entity group names |
 | `clearEntityDefinitionFromCache(entityName)` | The definitions built from rows (data views) are read again on their next use |
 | `createAllAutoReverseManyRelationships()` | Nothing: the reverse relationships load with the definitions |
@@ -864,14 +879,15 @@ These serve the Tools screens and generic services.
 | `findOneXml(...)` | A generated `<entity-find-one>` in one call; generated code only |
 
 An entity definition is data (`fullEntityName`, `entityName`, `isViewEntity`, `tableName`, `groupName`,
-`pkFieldNames`, `allFieldNames`, `prettyName`, `entityInfo`) with these methods:
+`pkFieldNames`, `allFieldNames`, `prettyName`, `entityInfo`). Its `entityInfo` includes the boolean flags
+`deprecated`, `rebuilt` and `runtime`. Deprecated fields stay in all field lists.
 
 | Member | |
 |---|---|
 | `getFullEntityName()`, `getPkFieldNames()`, `getAllFieldNames()` | The names |
 | `getFieldNames(pks, nonPks)` | The key fields, the others, or both |
 | `isField(name)`, `isPkField(name)` | Whether the name is a field, a key field |
-| `getFieldInfo(name)` | `{name, type, columnName, isPk, fieldNode, ...}` of a field, or null |
+| `getFieldInfo(name)` | `{name, type, columnName, isPk, deprecated, fieldNode, ...}` of a field, or null |
 | `getColumnName(name)` | The column of a field |
 | `getPrettyName(title, baseName)` | The entity's name in words |
 | `getPrimaryKeys(values)` | The key fields of a map or value that have a value |
@@ -882,6 +898,13 @@ An entity definition is data (`fullEntityName`, `entityName`, `isViewEntity`, `t
 | `getDependentsTree()` | The tree of dependent entities; `toString()` is its text |
 
 ## `ec.service`
+
+`ec.service.lockInTransaction(scope, key)` locks a row until the active transaction ends. Only
+`CallLimit` with key `all` and `LocationOwner` with a user ID are accepted. It throws on failure.
+`ec.service.claimShareZip(key)` returns a five-minute lease token or null if busy. Call
+`ec.service.releaseShareZip(key, token)` in a finally block. It returns false for a superseded holder.
+The maintenance job calls `ec.service.cleanupExpiredLocks()` to remove short-lived leases expired for more than a day.
+
 
 Service calls, jobs and the HTTP client.
 
@@ -1027,7 +1050,7 @@ const page = ec.service.rest().uri().protocol("https").host("example.com").port(
 
 | Member | |
 |---|---|
-| `nextCronExecution(cron, after)` | Epoch millis of the next time a Quartz cron expression (seconds first) is due after the moment (now for null); null when never |
+| `nextCronExecution(cron, after, timeZone)` | Epoch millis of the next time a Quartz cron expression (seconds first) is due after the moment (now for null); null when never. The expression is read in `timeZone` (an IANA name: a person's or an event's schedule), else the server's, `instance@default-time-zone`, as a job's cron is; an unknown zone is an error |
 | `getCronDescription(cron)` | The expression in English words |
 | `isLastRunBeforeLastSchedule(cron, lastRun, description, now)` | Whether there is no last run, or it is before the latest time the expression came due |
 | `restApi.resolveService(path, method)` | The service of a Service REST API path (without `/rest/s1`): `{serviceName, path, method, pathParameters}`; not an authorization check |
@@ -1050,6 +1073,7 @@ Screen renders from a script: a report as text or bytes, an email body, a test o
 |---|---|
 | `render(options)` | Renders `{screenPath, renderMode, rootScreen, baseLinkUrl, lastStandalone, parameters, fenced, screensOnly}` in this execution context: `{status, contentType, text, bytes}`. `fenced`: under the read fence with every writing transition held, as an agent's render (nothing it runs writes or reaches outside); `screensOnly`: a path whose target is a transition answers 404 and runs nothing |
 | `pathTarget(rootScreen, path)` | What a path of screen names reaches under the root screen (the webroot's when empty): `"screen"`, `"transition"`, `"file"`, or null when it does not resolve; reads definitions only |
+| `pathLocation(rootScreen, path)` | The location of the screen a path of screen names names under the root screen (the webroot's when empty; its last name's, not a default subscreen under it, through a `no-sub-path` wrapper), or null when it does not resolve (logged) or ends in a transition, a file or an extra path (an apps root's subscreen by name: the app's root); resolves the path as a request would, which may evaluate a `conditional-default`, and runs no actions |
 | `makeRender()` | A builder over `render` (below) |
 | `makeTest()` | Java's `ScreenTest` (below) |
 | `isRenderModeValid(mode)` | Whether the render mode is configured |
@@ -1136,9 +1160,9 @@ empty, and a send needs a request.
 | `getHostName(withPort)` | The host the request was for; with `true`, with its port |
 | `getWebappRootUrl(requireFullUrl, useEncryption)` | Empty when a path-only link will do, else the scheme and host of the conf webapp. The request's `Host` only when a `root-screen` pattern other than `.*` names it (a site of its own, [Run-Deploy](../Run-Deploy.md#several-sites-by-host-name)), with the conf's scheme and port; never another `Host` header |
 | `getWebappRootUrl(webappName, servletContextPath, requireFullUrl, useEncryption)` | The same for a named webapp |
-| `getResourceDistinctValue()` | A value that changes when the server starts, for the `?v=` of asset links |
+| `getResourceDistinctValue()` | A value that changes when the server starts; an asset link's `?v=` is its content's, `sri.assetVersion(path)` (a URL with this `v` has the day's cache, not the year's) |
 | `reservedPaths` | The first path segments the framework reserves on every host, an array of text as written (`Login`): the host's own routes (`git`, `ci`, `dav`, `mcp`, `assist`, `.well-known`...), the framework's screens and its sign-in, token and asset paths, whether or not this binary's features serve them now, and after them the first segment of each servlet the conf's `webroot` webapp declares, enabled or not (the default conf's `search` and `dashboard`, a component's web script such as PASS's `trk` and `trk-o`), since a servlet answers on every host. `ci` and `.well-known` are in it though the host uses only some of their sub-paths (`reservedSubPaths`): an app keeps the names that own everything under them (a repository group, a mount, a handle) off every one of these, since `/ci/runner` would shadow a group `ci`'s `runner`, comparing without case where its names are. There with no request too ([Attack-Surface](../security/Attack-Surface-Routes.md#host-routes-and-servlets)) |
-| `reservedSubPaths` | The sub-paths the host uses of `ci` and `.well-known`, `segment/sub-path` (`ci/runner`, `.well-known/caldav`, `.well-known/carddav`, `.well-known/agent-card.json`, `.well-known/mcp.json`, `.well-known/ai-catalog.json`). A site page's route or redirect stays off these and the wholly reserved segments (`reservedPaths` without `ci` and `.well-known`), and may take the rest: `/.well-known/security.txt`, `/ci` |
+| `reservedSubPaths` | The sub-paths the host uses of `ci` and `.well-known`, `segment/sub-path` (`ci/runner`, `.well-known/caldav`, `.well-known/carddav`, `.well-known/agent-card.json`, `.well-known/mcp.json`, `.well-known/ai-catalog.json`, `.well-known/oauth-protected-resource`, `.well-known/oauth-authorization-server`). A site page's route or redirect stays off these and the wholly reserved segments (`reservedPaths` without `ci` and `.well-known`), and may take the rest: `/.well-known/security.txt`, `/ci` |
 | `servesFrameworkScreens` | Whether this request's host serves the framework's screens (`/qapps`, `/Login`, the apps) beside its root's own: false on a site of its own whose `root-screen` refuses them or leaves `framework-routes` unset ([Run-Deploy](../Run-Deploy.md#several-sites-by-host-name)), where a link to an app goes to the webapp's own host (`getWebappRootUrl(true)`); true with no request |
 | `rotateSession()` | Gives the browser a new session id after authentication, keeping the session's state |
 | `declineSession()` | Sends this response no session: no session or visitor cookie and no session token ([Attack-Surface](../security/Attack-Surface-Web.md#pages-without-a-session)) |
@@ -1388,9 +1412,9 @@ Members Moqui Java does not have.
 |---|---|
 | `ec` | `search`, `llm` |
 | `ec.context` | Property reads and writes, `in`, `delete`, `Object.keys` |
-| `ec.user` | `machineTimeZone`, `passwordRules`, `loginRules`, `endVisit`, `hashPassword`, `passwordsMatch`, `checkOldPassword`, `checkCountedCode`, `takeFactorCode`, `countFailedLogin`, `accountMaySignIn`, `accountOpen`, `canonicalUsername`, `initialAdminLocal`, `initialAdminAllowed`, `singleUseCodeHash`, `randomCode`, `randomString`, `serverGrant`, `checkServerGrant`, `totpSecret`, `totpCodeValid`, `totpCodeStep`, `totpUri`, `timestampMillis` |
-| `ec.l10n` | `getAvailableTimeZones`, `getAvailableLocales`, the time zone argument of `format` |
-| `ec.resource` | `makeChangeSet`, `putContent`, `getLastChange`, `getChildChanges`, `getChangeLog`, `getTreeSize`, `getContentAddress`, `restoreVersion`, `getVersionBytes`, `textDiff`, `readLines`, `digest`, `digestText`, `hmac`, `gunzip`, `extractArchive`, `writeZip`, `writeTarGz`, `extractText`, `readSheetPreview`, `readSqlite`, `makeThumbnail`, `makeStickerThumbnail`, `makePdfPreview`, `imageAvailable`, `makeGrant`, `checkGrant`, `writePrivateFile`, `markdownHtml`, `code128Svg`, `barcodeSvg`, `parseGs1`, `isValidGs1CheckDigit`, `theme`; version notes on a reference's `putText`, `putBytes` and `putStream`, and `getVersionDiff` |
+| `ec.user` | `defaultLocale`, `defaultTimeZone`, `passwordRules`, `loginRules`, `endVisit`, `hashPassword`, `passwordsMatch`, `checkOldPassword`, `checkCountedCode`, `takeFactorCode`, `countFailedLogin`, `accountMaySignIn`, `accountOpen`, `canonicalUsername`, `initialAdminLocal`, `initialAdminAllowed`, `singleUseCodeHash`, `randomCode`, `randomString`, `serverGrant`, `checkServerGrant`, `totpSecret`, `totpCodeValid`, `totpCodeStep`, `totpUri`, `timestampMillis` |
+| `ec.l10n` | `getAvailableTimeZones`, `getAvailableLocales`, the time zone argument of `format`, `addPeriod` |
+| `ec.resource` | `makeChangeSet`, `putContent`, `getLastChange`, `getChildChanges`, `getChangeLog`, `getTreeSize`, `getContentAddress`, `restoreVersion`, `getVersionBytes`, `textDiff`, `readLines`, `digest`, `digestBytes`, `protectContent`, `readProtectedContent`, `readObservedContent`, `releaseProtectedContent`, `digestText`, `hmac`, `gunzip`, `extractArchive`, `writeZip`, `writeTarGz`, `extractText`, `readSheetPreview`, `readSqlite`, `makeThumbnail`, `makeStickerThumbnail`, `makePdfPreview`, `imageAvailable`, `makeGrant`, `checkGrant`, `writePrivateFile`, `markdownHtml`, `code128Svg`, `barcodeSvg`, `parseGs1`, `isValidGs1CheckDigit`, `theme`; version notes on a reference's `putText`, `putBytes` and `putStream`, and `getVersionDiff` |
 | `ec.artifactExecution` | `runAsSystem`, `runAsUser`, `isPermitted`, `isPermittedOwn` |
 | `ec.entity` | `checkTables`, `runSqlStatement`, `testConfConnection`, `runSqlCountConf`, `runSqlUpdateConf`; EntityFind `forNoKeyUpdate`, `purge`; the `forNoKeyUpdate` argument of `findRelated` and `findRelatedOne`; EntityValue `getEntityNamePretty`, and fields and relationships as properties; EntityList as an array with the Array methods |
 | `ec.service` | `throwOnError`, `nextCronExecution`, `restApi.resolveService`, `passAuthority`, `ssoAvailable`; RestClient `addPropertyHeader`, `bodyBytes`, `multipart`, `streamFrom`, `followRedirects`, `denyInternal`, `allowInternal`, `send`; response `bytes` |

@@ -130,6 +130,10 @@ pub struct TestArgs {
     pub min_pass: Option<f64>,
     /// `--write-baseline`: write the component's agent baseline from this run.
     pub write_baseline: bool,
+    /// `--reasoning level`: every agent of the run at this reasoning level, over its own.
+    pub reasoning: Option<String>,
+    /// `--compare dir` (each one given): compare the summaries of these agent evaluation runs, and run nothing.
+    pub compare: Vec<PathBuf>,
     /// `--skills`: run the skill retrieval sets of `test/skill-retrieval.json` instead of the specs.
     pub skills: bool,
     /// `--serve [address]`: after the specs pass, serve the run's database (the scratch one, or the runtime's own with
@@ -161,6 +165,8 @@ pub fn parse_test_args(args: &[String]) -> Result<TestArgs, Error> {
         seed: None,
         min_pass: None,
         write_baseline: false,
+        reasoning: None,
+        compare: Vec::new(),
         skills: false,
         serve: None,
         ready_file: None,
@@ -205,6 +211,14 @@ pub fn parse_test_args(args: &[String]) -> Result<TestArgs, Error> {
             "--skills" => parsed.skills = true,
             "--llm-profile" => parsed.llm_profile = Some(value("--llm-profile")?),
             "--replay" => parsed.replay = Some(PathBuf::from(value("--replay")?)),
+            "--reasoning" => {
+                let level = value("--reasoning")?;
+                if !["none", "low", "medium", "high", "max"].contains(&level.as_str()) {
+                    return Err(Error::new("--reasoning is none, low, medium, high or max"));
+                }
+                parsed.reasoning = Some(level);
+            }
+            "--compare" => parsed.compare.push(PathBuf::from(value("--compare")?)),
             "--runs" => {
                 parsed.runs = value("--runs")?
                     .parse()
@@ -706,7 +720,14 @@ pub fn dispatch_test(args: &[String]) -> Result<(), Error> {
     };
     crate::logging::install_with_console(Some(console));
     let (runtime, framework) = crate::runtime_framework_dirs();
+    if !args.compare.is_empty() {
+        #[cfg(all(feature = "llm", feature = "embedded-postgres"))]
+        return agents::compare(&args.compare, &runtime);
+        #[cfg(not(all(feature = "llm", feature = "embedded-postgres")))]
+        return Err(agents_unavailable());
+    }
     let agent_only = args.llm_profile.is_some()
+        || args.reasoning.is_some()
         || args.replay.is_some()
         || args.seed.is_some()
         || args.min_pass.is_some()
@@ -730,7 +751,7 @@ pub fn dispatch_test(args: &[String]) -> Result<(), Error> {
         return Err(agents_unavailable());
     } else if agent_only {
         return Err(Error::new(
-            "--llm-profile, --replay, --runs, --seed, --min-pass and --write-baseline go with --agents\nRun 'moqui help test' for details.",
+            "--llm-profile, --reasoning, --replay, --runs, --seed, --min-pass and --write-baseline go with --agents\nRun 'moqui help test' for details.",
         ));
     }
     if args.serve.is_some() && !cfg!(feature = "embedded-postgres") {
@@ -923,6 +944,7 @@ fn database_mode(args: &TestArgs, components: &[TestComponent]) -> Result<DbMode
 fn boot_test_factory(runtime: &Path, framework: &Path) -> Result<Arc<ExecutionContextFactory>, Error> {
     let options = moqui_core::context::BootOptions {
         test_confs: true,
+        hold_schedules: true,
         ..moqui_core::context::BootOptions::default()
     };
     ExecutionContextFactory::boot_with_options(runtime, framework, options).map_err(|err| Error::new(err.to_string()))
@@ -971,7 +993,7 @@ fn run_without_database(
     order_by_load(components, &factory);
     let mut results = Vec::new();
     run_component_specs(&factory, components, args, &mut results)?;
-    finish_report(args, log_dir, &results, started, false)
+    finish_report(args, log_dir, &results, &[], started, false)
 }
 
 #[cfg(feature = "embedded-postgres")]
@@ -1018,19 +1040,7 @@ fn run_with_database(
     // regression suite keeps to the fake engine, which needs none
     #[cfg(feature = "ml")]
     if args.acceptance {
-        let configured = fixture.factory.conf_setting("ml", "models-location");
-        let real = std::fs::canonicalize(runtime).unwrap_or_else(|_| runtime.to_path_buf());
-        if let Some(models) = acceptance_models_location(&real, &fixture.runtime_dir, &configured) {
-            let models = models.display().to_string();
-            match fixture
-                .factory
-                .set_conf_value("ml@models-location", Some(&models), false)
-            {
-                Ok(_) => tracing::info!("Acceptance specs use the models at {models}"),
-                Err(error) => tracing::warn!("The models of {models} are not given to the acceptance specs: {error}"),
-            }
-        }
-        moqui_llm::local::engine::install(&fixture.factory);
+        use_real_models(&fixture, runtime, "Acceptance specs");
     }
     let mut results = Vec::new();
     if args.coverage {
@@ -1041,11 +1051,14 @@ fn run_with_database(
         print_coverage(components, args, &moqui_core::service::coverage::finish())?;
     }
     let log_dir = fixture.log_dir.clone();
+    let missing = fixture.failed_files.clone();
     let serving = args.serve.is_some();
     let fixture = serving.then_some(fixture);
-    finish_report(args, log_dir, &results, started, serving)?;
+    finish_report(args, log_dir, &results, &missing, started, serving)?;
     if let (Some(fixture), Some(address), Some(setup)) = (fixture, args.serve, serve_setup) {
-        return serve::serve(fixture, framework, address, args.ready_file.as_deref(), &setup);
+        serve::serve(fixture, framework, address, args.ready_file.as_deref(), &setup)?;
+        // served all the same, for the client specs that do not need the missing rows; the run still did not pass
+        return report::run_failure(0, missing.len()).map_or(Ok(()), Err);
     }
     Ok(())
 }
@@ -1215,10 +1228,13 @@ fn run_component_specs(
     Ok(())
 }
 
+/// Print the run's report and answer whether it passed. `missing` are the data files its database is missing: they fail
+/// the run, but a run that is `serving` serves first.
 fn finish_report(
     args: &TestArgs,
     log_dir: Option<PathBuf>,
     results: &[report::ComponentSpec],
+    missing: &[moqui_core::entity::load_feed::LoadFailure],
     started: Instant,
     serving: bool,
 ) -> Result<(), Error> {
@@ -1239,19 +1255,23 @@ fn finish_report(
     // the fixture run of a served suite
     if !args.acceptance && args.results_json.is_none() && args.serve.is_none() {
         let runtime = crate::runtime_framework_dirs().0;
-        let (text, over) = report::budget_check(results, &|name| {
-            component_dir_named(&runtime, name).and_then(|dir| report::read_budget(&dir, "server"))
-        });
+        let (text, over) = report::budget_check(
+            results,
+            &|name| component_dir_named(&runtime, name).and_then(|dir| report::read_budget(&dir, "server")),
+            moqui_lib::test_budget::speed_factor(),
+        );
         print!("{text}");
         failed += over;
     }
-    if failed > 0 {
-        if serving {
+    print!("{}", report::missing_data(missing));
+    if serving {
+        if failed > 0 {
             println!("Not serving: the specs did not pass");
+        } else {
+            return Ok(());
         }
-        return Err(Error::new(format!("{failed} test failure(s)")));
     }
-    Ok(())
+    report::run_failure(failed, missing.len()).map_or(Ok(()), Err)
 }
 
 /// A spec that `requires` features this build leaves out: one skipped case that names them.
@@ -1332,6 +1352,26 @@ fn print_coverage(
         println!("Service coverage report: {}", path.display());
     }
     Ok(())
+}
+
+/// The built-in engine on the real runtime's models (`ml@models-location` resolved against it, not the scratch runtime
+/// the run boots in), as a server has them: for acceptance specs and a live agent run, whose model may be a built-in
+/// one (`what` names them in the log).
+#[cfg(all(feature = "ml", feature = "embedded-postgres"))]
+pub(super) fn use_real_models(fixture: &fixture::TestFixture, runtime: &Path, what: &str) {
+    let configured = fixture.factory.conf_setting("ml", "models-location");
+    let real = std::fs::canonicalize(runtime).unwrap_or_else(|_| runtime.to_path_buf());
+    if let Some(models) = acceptance_models_location(&real, &fixture.runtime_dir, &configured) {
+        let models = models.display().to_string();
+        match fixture
+            .factory
+            .set_conf_value("ml@models-location", Some(&models), false)
+        {
+            Ok(_) => tracing::info!("{what} use the models at {models}"),
+            Err(error) => tracing::warn!("The models of {models} are not given to {what}: {error}"),
+        }
+    }
+    moqui_llm::local::engine::install(&fixture.factory);
 }
 
 /// The models an acceptance run on a scratch runtime uses: `ml@models-location` (empty is `models`) resolved against the

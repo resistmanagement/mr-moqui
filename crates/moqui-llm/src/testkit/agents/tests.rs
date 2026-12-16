@@ -56,8 +56,9 @@ agentSpec({
         },
         {
             name: "Two turns",
+            mode: "plan",
             turns: [
-                { say: "first", expect: { called: ["skill"] } },
+                { say: "first", attach: "component://c/test/agent/images/a.png", expect: { called: ["skill"] } },
                 { say: "second", expect: { notCalled: ["skill"], held: { transition: "updateThing" } } },
             ],
         },
@@ -107,14 +108,17 @@ fn a_spec_plans_its_tasks_and_turns() {
             second.turns.iter().map(|turn| turn.say.as_str()).collect::<Vec<_>>(),
             ["first", "second"]
         );
+        assert_eq!(second.turns[0].attach, ["component://c/test/agent/images/a.png"]);
+        assert!(second.turns[1].attach.is_empty() && first.turns[0].attach.is_empty());
         assert_eq!(second.expect_held, None);
+        assert_eq!((first.mode.as_deref(), second.mode.as_deref()), (None, Some("plan")));
     });
 }
 
 #[test]
 fn a_spec_with_mistakes_does_not_load() {
     with_spec(
-        r#"agentSpec({ tasks: [{ name: "a", say: "x", expect: { pathh: "/" } }, { name: "a", turns: [{}] }, { say: "y", judge: true }] })"#,
+        r#"agentSpec({ tasks: [{ name: "a", say: "x", expect: { pathh: "/" } }, { name: "a", turns: [{}] }, { say: "y", judge: true, mode: "auto" }] })"#,
         |plan| {
             let error = plan.unwrap_err();
             assert!(error.contains("expect has an unknown field pathh"), "{error}");
@@ -122,6 +126,7 @@ fn a_spec_with_mistakes_does_not_load() {
             assert!(error.contains("turn 1 needs say"), "{error}");
             assert!(error.contains("needs a name"), "{error}");
             assert!(error.contains("the LLM judge is not built"), "{error}");
+            assert!(error.contains("mode auto is not one of manual, plan"), "{error}");
         },
     );
     with_spec("const x = 1", |plan| {
@@ -270,6 +275,7 @@ fn result(task: &str, run: u32, passed: bool, tokens: u64) -> TaskResult {
         spec: "s".to_string(),
         task: task.to_string(),
         slug: task.to_string(),
+        role: "nav".to_string(),
         run,
         outcome: if passed {
             TaskOutcome::Passed
@@ -284,6 +290,7 @@ fn result(task: &str, run: u32, passed: bool, tokens: u64) -> TaskResult {
             completion_tokens: 0,
             held: 1,
             held_expected: Some(1),
+            cost: 0.5,
             ..TaskMetrics::default()
         },
         notes: Vec::new(),
@@ -315,6 +322,27 @@ fn the_summary_measures_pass_rates_and_flags_regressions() {
     assert!(summary
         .text("tools")
         .contains("pass@1 0.75  pass^2 0.50  1 of 2 tasks passed every run"));
+    assert!(summary.text("tools").contains("cost: 2.00 in all, 0.500 a task run"));
+
+    // the tasks of each role apart: a's two runs analysis, b's nav
+    let roles = summarize(
+        "local-qwen",
+        2,
+        &results
+            .iter()
+            .map(|result| TaskResult {
+                role: if result.task == "a" { "analysis" } else { "nav" }.to_string(),
+                ..result.clone()
+            })
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(roles.roles["analysis"].tasks, 1);
+    assert!((roles.roles["analysis"].pass_at1 - 1.0).abs() < 1e-9);
+    assert!((roles.roles["nav"].pass_at1 - 0.5).abs() < 1e-9);
+    assert!((roles.roles["nav"].cost - 0.5).abs() < 1e-9);
+    assert!(roles
+        .text("tools")
+        .contains("role analysis: 1 tasks, pass@1 1.00, pass^2 1.00"));
 
     let baseline = summary.baseline();
     assert!(

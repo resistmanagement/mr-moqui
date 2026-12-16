@@ -38,8 +38,8 @@ T3 is event-sourced: a decider writes events, projections and an effect outbox i
 | projectId | `AgentConversation.projectId` → `AgentProject` | **Ext** |
 | title, titleRenamed | `title`, new `titleSourceEnumId` (AgtsPlaceholder, AgtsGenerated, AgtsUser) | **Ext** |
 | defaultProvider, modelSelection {instanceId, model, options} | `providerInstanceId`, `modelId` (→ `LlmModel` when known), new `harnessModel`, `reasoningLevel`, `modelOptionsJson` | **Ext** |
-| runtimeMode | `runtimeModeEnumId` (AgrmApprovalRequired, AgrmAutoAcceptEdits, AgrmAuto, AgrmFullAccess) | **Ext** |
-| interactionMode | `interactionModeEnumId` (AgimDefault, AgimPlan) | **Ext** |
+| runtimeMode | `runtimeModeEnumId` (AgrmApproval, AgrmAutoEdits, AgrmAuto, AgrmFull) | framework |
+| interactionMode | `interactionModeEnumId` (AgimDefault, AgimPlan) | framework |
 | branch, worktreePath | `workRootId` → `AgentWorkRoot` (§4); `branch` copied for lists | **Ext** |
 | activeProviderThreadId | `harnessThreadId` → `AgentHarnessThread` | **Ext** |
 | lineage.parentThreadId, relationshipToParent (fork, subagent), rootThreadId | `parentConversationId`, `relationEnumId` (AgcrFork, AgcrSubagent, AgcrSide, AgcrDelegated, AgcrLinked), `rootConversationId`, `forkPointJson` | **Ext** |
@@ -246,7 +246,7 @@ and gains a link, so one worktree shows in both apps.
 | guest message (pending, sent, dismissed; 4 files, 10 MB) | `AgentGuestMessage` | **New** |
 | HTML render | `AgentArtifact` artifactKind `html`, dialect html, **Res** page | **Ext** |
 | voice model install, dictionary | `AgentVoiceModel`, `UserPreference` `code.voice.*` | **New** / **Use** |
-| usage summary (92 days) | `LlmUsageDaily` plus new `AgentHarnessUsageDaily` from native histories | **Use** / **New** |
+| usage summary (92 days) | `LlmUsageDaily`, which also takes the usage of native histories (Data-Model-Review R31: one table, `AgentHarnessUsageDaily` is not made) | **Use** / **New** |
 | model price overrides | `LlmModel` prices plus `AgentModelPriceOverride` for harness models | **Use** / **New** |
 | notifications (finish, fail, approval, input) | `NotificationTopic` AgentCode, AgentCodeApproval, AgentCodeInput | **Use** (seed data) |
 | Live Activity / Live Update tokens | `WebPushSubscription` rows with new `pushProviderEnumId` PushApns and new `purposeEnumId` (WpsAlert, WpsLiveActivity, WpsPushToStart) | **Ext** |
@@ -265,7 +265,7 @@ and gains a link, so one worktree shows in both apps.
 | pairing code (12 chars, 5 min) and pairing link `/pair#token=` | `ClientPairingCode` (package `moqui.security`) | **New** |
 | connect device approval code (K7QM-2XFD) | `ClientPairingCode` kind device-approval | **New** |
 | desktop bootstrap (24 h) | in-process node: none needed (the host holds the node's session) | **Calc** |
-| MCP OAuth client, grant, access level | `AgentMcpOAuthClient`, `AgentMcpOAuthGrant` | **New** |
+| MCP OAuth client, grant, access level | `AgentMcpOAuthClient`, `AgentMcpOAuthGrant` (package `moqui.agent`, in the framework) | Framework |
 | peer link (environmentId, label, urls, access, linkedAt, expiresAt, lastReachedAt, lastError, status) | `AgentEnvironmentLink` | **New** |
 | link fencing (linkOrigin) | `AgentConversation.linkId` | **Ext** |
 | linked thread cache (25 newest settled threads) | client store; server cache `AgentLinkedThreadCache` | client / **New** |
@@ -333,15 +333,15 @@ and gains a link, so one worktree shows in both apps.
 | `AgentGuestShare` | shareId | conversationId, ownerUserId, tokenHash, redeemedDate, browserKeyHash, expireDate, endedDate, endReason |
 | `AgentGuestMessage` | guestMessageId | shareId, messageText, attachmentsJson, statusId (pending, sent, dismissed), receivedDate, decidedDate, runId |
 | `AgentVoiceModel` | modelKey | hostInstanceId, stateEnumId (downloadable, downloading, verifying, installed, failed), location, sizeBytes, tierEnumId (cpu, accelerated), selected |
-| `AgentHarnessUsageDaily` | usageDate, hostInstanceId, driverEnumId, model, accountKey | inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, reasoningTokens, cost, costSourceEnumId (providerReported, modelPriced, unpriced), premiumCost, otherCost, sourceStatus |
+| `AgentHarnessUsageDaily`: not made, its rows are `LlmUsageDaily`'s by `driverEnumId`, `hostInstanceId` and `accountKey` (Data-Model-Review R31) | usageDate, hostInstanceId, driverEnumId, model, accountKey | inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, reasoningTokens, cost, costSourceEnumId (providerReported, modelPriced, unpriced), premiumCost, otherCost, sourceStatus |
 | `AgentModelPriceOverride` | driverEnumId, model | inputPrice, outputPrice, cacheReadPrice, cacheWritePrice, mapToModel, lastSaveError |
 | `AgentCodeHostAccount` | hostAccountId | userId, hostKindEnumId (github, gitlab, forgejo, bitbucket, azure, gitcafe, tanstack, cursor-origin, linear, moqui), host, username, credentialRef, cliPath, authStatusEnumId, enabled, lastCheckDate |
 | `AgentEnvironmentLink` | linkId | remoteEnvironmentId, label, urlsJson, directionEnumId (outbound, inbound), accessEnumId (read-only, approval-required, auto-accept-edits, auto, full-access), credentialRef, linkedByUserId, linkedDate, expireDate, lastReachedDate, lastError, statusEnumId (reachable, unreachable, expired, revoked), balanceEnumId, prSharingEnumId, viaEdgeNodeId |
 | `AgentLinkedThreadCache` | linkId, remoteConversationId | title, statusText, lastActivityDate, rowJson, cachedDate |
 | `AgentSshHost` | sshHostId | label, target, port, identitySecretRef, hostKeyPin, purposeEnumId (device-host, launch), lastTestDate, lastError |
 | `ClientPairingCode` (`moqui.security`) | pairingCodeId | codeHash, kindEnumId (CpcDevice, CpcLink, CpcApproval), userId, scopeText, accessEnumId, label, createdDate, expireDate, usedDate, usedByLoginKey, attempts |
-| `AgentMcpOAuthClient` | clientId | clientName, redirectUrisJson, createdDate, registeredByAddress |
-| `AgentMcpOAuthGrant` | grantId | clientId, userId, accessEnumId, scopeText, codeHash, codeExpireDate, loginKey, approvedDate, revokedDate |
+| `AgentMcpOAuthClient` (framework) | clientId | clientName, redirectUrisJson, clientIdUrl, clientKeyHash, metadataJson, metadataFetched, createdDate, lastUsedDate, registeredByAddress |
+| `AgentMcpOAuthGrant` (framework) | grantId | clientId, userId, accessLevelEnumId, scopeText, codeHash, codeChallenge, redirectUri, resource, codeExpireDate, codeUsedDate, loginKey, refreshHash, refreshExpireDate, approvedDate, lastUsedDate, revokedDate |
 | `AgentCodeSetting` | settingName | settingValue, lastUpdatedByUserId |
 | `AgentCodePolicy` | policyKey | policyValue, note |
 | `AgentCodeCleanupRun` | cleanupRunId | startedDate, endedDate, removedJson, keptJson, failedJson, unusedJson |
@@ -353,10 +353,10 @@ and gains a link, so one worktree shows in both apps.
 
 | Entity | New fields |
 |---|---|
-| `AgentConversation` | engineEnumId, projectId, workRootId, branch, providerInstanceId, harnessThreadId, harnessModel, reasoningLevel, modelOptionsJson, runtimeModeEnumId, interactionModeEnumId, titleSourceEnumId, parentConversationId, rootConversationId, relationEnumId, forkPointJson, delegatedFromRunId, delegatedFromToolCallId, createdByKindEnumId, creationSourceEnumId, linkId, remoteConversationId, autoSettleDisabled, streamingModeEnumId, hostInstanceId, archivedDate, deletedDate, plus the four service names of `external-conversation-support` (`startServiceName`, `cancelServiceName`, `inputServiceName`, `eventsServiceName`; ported with P0 in PR #213) |
-| `AgentRun` | runOrdinal, providerInstanceId, harnessThreadId, harnessModel, reasoningLevel, runtimeModeEnumId, interactionModeEnumId, dispatchModeEnumId, queueOrderKey, queueHeld, outputSchemaJson, checkpointId, handoffId, sourcePlanArtifactId, continuationOfRunId, continuationKindEnumId, limitResetDate, freshContext, idleCompaction, senderConversationId, guestMessageId, notifyOnDone, hostInstanceId |
+| `AgentConversation` | engineEnumId, projectId, workRootId, branch, providerInstanceId, harnessThreadId, harnessModel, reasoningLevel, modelOptionsJson, titleSourceEnumId, parentConversationId, rootConversationId, relationEnumId, forkPointJson, delegatedFromRunId, delegatedFromToolCallId, createdByKindEnumId, creationSourceEnumId, linkId, remoteConversationId, autoSettleDisabled, streamingModeEnumId, hostInstanceId, archivedDate, deletedDate, plus the four service names of `external-conversation-support` (`startServiceName`, `cancelServiceName`, `inputServiceName`, `eventsServiceName`; ported with P0 in PR #213) |
+| `AgentRun` | runOrdinal, providerInstanceId, harnessThreadId, harnessModel, reasoningLevel, dispatchModeEnumId, queueOrderKey, queueHeld, outputSchemaJson, checkpointId, handoffId, sourcePlanArtifactId, continuationOfRunId, continuationKindEnumId, limitResetDate, freshContext, idleCompaction, senderConversationId, guestMessageId, notifyOnDone, hostInstanceId |
 | `AgentToolCall`, `AgentMessagePart`, `AgentApproval`, `AgentQuestion`, `AgentArtifact`, `AgentMessage` | see §3.2 |
-| `AgentTrigger` | prompt, intervalSeconds, timeOfDay, weekdays, runAtDate, projectId, conversationId, threadModeEnumId, workspaceStrategyJson, providerInstanceId, modelId, harnessModel, runtimeModeEnumId, interactionModeEnumId, createdByUserId, creationSourceEnumId, nextRunDate, lastRunStatusEnumId, runCount |
+| `AgentTrigger` | prompt, intervalSeconds, timeOfDay, weekdays, runAtDate, projectId, conversationId, threadModeEnumId, workspaceStrategyJson, providerInstanceId, modelId, harnessModel, createdByUserId, creationSourceEnumId, nextRunDate, lastRunStatusEnumId, runCount |
 | `LlmModel` | providerInstanceId, harnessSlug, contextWindow (if absent), serviceTiersJson |
 | `TerminalSession` | conversationId, clientTerminalId, label, stopOnSettle, workRootId, providerInstanceId, historyLocation |
 | `WebPushSubscription` | purposeEnumId, activityRef, agentPrefs (JSON, [12 §5.1](12-Mobile.md#51-push)); new provider value PushApns |
@@ -365,12 +365,16 @@ and gains a link, so one worktree shows in both apps.
 
 ## 12. New enums and status flows
 
-Seed in `runtime/components/base/agent-code/data/AgentCodeTypeData.xml`:
+AgentRuntimeMode and AgentInteractionMode are the framework's, with `runtimeModeEnumId` and `interactionModeEnumId` on
+`AgentConversation`, `AgentRun` and `AgentTrigger`, since Assist and Dev Assist have modes too
+(`runtime/components/base/framework/data/AgentTypeData.xml`, `entity/AgentEntities.xml`).
+
+The rest are seed in `runtime/components/base/agent-code/data/AgentCodeTypeData.xml`:
 
 - Engines: AgentEngine (AgengNative, AgengHarness).
 - AgentHarnessDriver: AghdNative, AghdCodex, AghdClaude, AghdCursor, AghdGrok, AghdFx, AghdOpenCode, AghdAntigravity,
   AghdKiro, AghdPi, AghdMuse, AghdAcpRegistry, AghdAcpLocal.
-- AgentRuntimeMode, AgentInteractionMode, AgentDispatchMode, AgentToolKind, AgentConversationRelation,
+- AgentDispatchMode, AgentToolKind, AgentConversationRelation,
   AgentApprovalScope, AgentContinuationKind, AgentAttemptReason, AgentTransferType, AgentCreationSource,
   AgentTitleSource, AgentWorkRootKind, AgentLinkAccess, AgentLinkDirection, AgentLinkStatus, AgentBalanceMode,
   AgentPrSharing, AgentCodeHostKind, AgentWebhookOutcome, AgentTriggerThreadMode, AgentDeviceHostKind,

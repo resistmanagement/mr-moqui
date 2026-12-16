@@ -33,7 +33,11 @@ along with this software (see the LICENSE.md file). If not, see
             group (CrtPrivate), a public room (CrtPublic) or a room bound to a record (CrtRecord, one per record). Who may
             read and join beyond its members is visibilityEnumId: members only (CrvMembers), any user (CrvUsers), or the
             users who may see the record (CrvRecord, asked of the service the theme value STRT_RECORD_VISIBLE_SERVICE
-            names). lastEventSeq is the number of the room's last event; the next event takes the next number.</description>
+            names). lastEventSeq is the number of the room's last event; the next event takes the next number. An app may
+            add a room type whose ChatRoomType value has optionValue invite-only: a person becomes a current member of
+            such a room only by an invite of a member that they accept (ChatInviteServices invite#Person and
+            accept#RoomInvite, ChatInviteOnly.eecas.xml), and the room may be a location share's live audience
+            (LsaChatRoom).</description>
         <field name="chatRoomId" type="id" is-pk="true"/>
         <field name="wikiSpaceId" type="id"><description>Private board space owned by this room and governed by its membership</description></field>
         <field name="roomTypeEnumId" type="id"/>
@@ -43,8 +47,11 @@ along with this software (see the LICENSE.md file). If not, see
         <field name="visibilityEnumId" type="id"/>
         <field name="recordEntityName" type="text-medium"/>
         <field name="recordId" type="text-medium"/>
-        <field name="directKey" type="text-medium"><description>For a direct room, its members' userIds sorted and joined
-            with commas, so the room of a set of users is found and reused</description></field>
+        <field name="directKeyHash" type="text-medium"><description>For a direct room, the SHA-256 (lower-case hex,
+            ec.resource.digestText) of its members' userIds sorted and joined with commas, with e2ee: in front for an
+            encrypted one: so the room of a set of users is found and reused, and unique (CHAT_ROOM_DIRECT), so there is
+            never a second. The members themselves are the ChatRoomMember rows; a list of ids is no key, since any number
+            of them do not fit an index.</description></field>
         <field name="retentionDays" type="number-integer"><description>How many days the room keeps its events; empty for
             always. The daily job clean#ChatRetention deletes the older ones.</description></field>
         <field name="messageTimerSeconds" type="number-integer"><description>Disappearing messages (plans/archive/Comms-Messaging.md
@@ -93,7 +100,7 @@ along with this software (see the LICENSE.md file). If not, see
         <relationship type="many" related="moqui.chat.ChatEvent" short-alias="events">
             <key-map field-name="chatRoomId"/></relationship>
         <index name="CHAT_ROOM_RECORD"><index-field name="recordEntityName"/><index-field name="recordId"/></index>
-        <index name="CHAT_ROOM_DIRECT"><index-field name="directKey"/></index>
+        <index name="CHAT_ROOM_DIRECT" unique="true"><index-field name="directKeyHash"/></index>
         <index name="CHAT_ROOM_VISIBLE"><index-field name="visibilityEnumId"/><index-field name="archivedDate"/></index>
         <seed-data>
             <moqui.basic.EnumerationType description="Chat Room Type" enumTypeId="ChatRoomType"/>
@@ -172,7 +179,7 @@ along with this software (see the LICENSE.md file). If not, see
         </seed-data>
     </entity>
 
-    <entity entity-name="ChatComposerSuggestion" package="moqui.chat" use="transactional" cache="never">
+    <entity entity-name="ChatComposerSuggestion" package="moqui.chat" runtime="true" use="transactional" cache="never">
         <description>The suggested drafts a member sees above the room's composer (docs/tools/Comms.md "Composer
             suggestions"): up to 3 short texts that an app sets (ChatSuggestServices.set#ComposerSuggestions). A tap puts the
             text in the composer and sends nothing; the member edits it or sends it as it is. A tap (use#ComposerSuggestion) or
@@ -297,6 +304,20 @@ along with this software (see the LICENSE.md file). If not, see
         <index name="CHAT_MENTION_USER"><index-field name="userId"/><index-field name="chatRoomId"/><index-field name="eventSeq"/></index>
     </entity>
 
+    <entity entity-name="ChatEventRecord" package="moqui.chat" use="transactional" cache="never">
+        <description>A record a message names (its record cards, contentJson's records), so which messages name a record is a
+            query, and a merge or an import that changes the record's id reaches it: the JSON copy is for display. Written
+            with the message by send#Message, in order (recordSeq from 1); none for an encrypted message, whose content is
+            the members' only. clear#MessageContent removes them with the message's content.</description>
+        <field name="chatRoomId" type="id" is-pk="true"/>
+        <field name="eventSeq" type="number-integer" is-pk="true"/>
+        <field name="recordSeq" type="number-integer" is-pk="true"/>
+        <field name="recordEntityName" type="text-medium"/>
+        <field name="recordId" type="text-medium"/>
+        <relationship type="one-nofk" related="moqui.chat.ChatEvent" short-alias="event"/>
+        <index name="CHAT_EVENT_REC_RECORD"><index-field name="recordEntityName"/><index-field name="recordId"/></index>
+    </entity>
+
     <view-entity entity-name="ChatMemberUnread" package="moqui.chat">
         <description>The unread messages of a member, per room in one query: the messages (not redacted) from others after
             the member's read marker. Find it by userId with leftDate empty, select chatRoomId and unreadCount (grouped by
@@ -417,7 +438,7 @@ along with this software (see the LICENSE.md file). If not, see
         <relationship type="one-nofk" related="moqui.security.UserAccount" short-alias="user"/>
     </entity>
 
-    <entity entity-name="ChatLinkPreview" package="moqui.chat" use="transactional" cache="never">
+    <entity entity-name="ChatLinkPreview" package="moqui.chat" runtime="true" use="transactional" cache="never">
         <description>The preview of a link (get#LinkPreview), kept a day, or an hour for a link that could not be read
             (failed Y), so a link posted again is not fetched again. Text only: no image is kept or loaded.</description>
         <field name="urlHash" type="id-long" is-pk="true"><description>The SHA-256 of the URL, hex</description></field>
@@ -544,6 +565,37 @@ along with this software (see the LICENSE.md file). If not, see
             <moqui.basic.Enumeration description="Denied" enumId="CjrDenied" enumCode="denied" enumTypeId="ChatJoinRequestStatus" sequenceNum="3"/>
             <moqui.basic.Enumeration description="Cancelled" enumId="CjrCancelled" enumCode="cancelled" enumTypeId="ChatJoinRequestStatus" sequenceNum="4"/>
             <moqui.basic.Enumeration description="Expired" enumId="CjrExpired" enumCode="expired" enumTypeId="ChatJoinRequestStatus" sequenceNum="5"/>
+        </seed-data>
+    </entity>
+
+    <entity entity-name="ChatRoomInvite" package="moqui.chat" use="transactional" cache="never">
+        <description>A person's invite to a room by a current member (ChatInviteServices invite#Person): pending until the
+            invited person accepts (accept#RoomInvite, which makes them a member) or declines it, or 30 days pass. In a room
+            of an invite-only type an accepted invite is the only way in: the ChatRoomMember rule (ChatInviteOnly.eecas.xml)
+            takes a new or returning member only with an accepted invite of that room and person not yet used, and stamps
+            it used (joinedDate). Written only by ChatInviteServices (moqui-entity sensitive.rs).</description>
+        <field name="chatRoomInviteId" type="id" is-pk="true"/>
+        <field name="chatRoomId" type="id"/>
+        <field name="userId" type="id"><description>The invited person</description></field>
+        <field name="invitedByUserId" type="id"/>
+        <field name="invitedDate" type="date-time"/>
+        <field name="statusEnumId" type="id"/>
+        <field name="decidedDate" type="date-time"/>
+        <field name="joinedDate" type="date-time"><description>When the accepted invite let its person in: once only</description></field>
+        <relationship type="one" related="moqui.chat.ChatRoom" short-alias="room"/>
+        <relationship type="one-nofk" related="moqui.security.UserAccount" short-alias="user"/>
+        <relationship type="one-nofk" title="InvitedBy" related="moqui.security.UserAccount" short-alias="invitedBy">
+            <key-map field-name="invitedByUserId" related="userId"/></relationship>
+        <relationship type="one" title="ChatRoomInviteStatus" related="moqui.basic.Enumeration" short-alias="status">
+            <key-map field-name="statusEnumId"/></relationship>
+        <index name="CHAT_ROOM_INVITE_ROOM"><index-field name="chatRoomId"/><index-field name="userId"/></index>
+        <index name="CHAT_ROOM_INVITE_USER"><index-field name="userId"/><index-field name="statusEnumId"/></index>
+        <seed-data>
+            <moqui.basic.EnumerationType description="Chat Room Invite Status" enumTypeId="ChatRoomInviteStatus"/>
+            <moqui.basic.Enumeration description="Pending" enumId="CriPending" enumCode="pending" enumTypeId="ChatRoomInviteStatus" sequenceNum="1"/>
+            <moqui.basic.Enumeration description="Accepted" enumId="CriAccepted" enumCode="accepted" enumTypeId="ChatRoomInviteStatus" sequenceNum="2"/>
+            <moqui.basic.Enumeration description="Declined" enumId="CriDeclined" enumCode="declined" enumTypeId="ChatRoomInviteStatus" sequenceNum="3"/>
+            <moqui.basic.Enumeration description="Expired" enumId="CriExpired" enumCode="expired" enumTypeId="ChatRoomInviteStatus" sequenceNum="4"/>
         </seed-data>
     </entity>
 
@@ -872,15 +924,6 @@ along with this software (see the LICENSE.md file). If not, see
         <field name="createdDate" type="date-time"/>
     </entity>
 
-    <entity entity-name="ChatBridgeMediaDay" package="moqui.chat" use="transactional" cache="never">
-        <description>The bytes of the files a bridge fetched from its network on a day (UTC, yyyy-MM-dd), against
-            channels@inbound-media-bytes-per-day (store#BridgeMedia, SEC-COM-91): files from outside senders are no
-            user's upload, so no user's quota counts them.</description>
-        <field name="chatBridgeId" type="id" is-pk="true"/>
-        <field name="dayDate" type="text-short" is-pk="true"/>
-        <field name="byteCount" type="number-integer"/>
-        <field name="lastDate" type="date-time"/>
-    </entity>
     <entity entity-name="ChatBridgeInbound" package="moqui.chat" use="transactional" cache="never">
         <description>An authenticated batch from a bridge (the Matrix application service transaction contract), stored
             before it is acknowledged: the bridge and its transaction id are unique together, so a batch sent again does
@@ -1113,7 +1156,7 @@ along with this software (see the LICENSE.md file). If not, see
         <field name="sequenceNum" type="number-integer"/>
         <field name="disabled" type="text-indicator"/>
     </entity>
-    <entity entity-name="ChatCommandMore" package="moqui.chat" use="transactional" cache="never">
+    <entity entity-name="ChatCommandMore" package="moqui.chat" runtime="true" use="transactional" cache="never">
         <description>The rest of the last chat command answer in a room that was cut to fit its network, which the room's
             next more gives: one row per room, replaced by the next answer, taken by more, ignored after expireDate (30
             minutes) or for another user.</description>
@@ -1529,15 +1572,15 @@ along with this software (see the LICENSE.md file). If not, see
     <!-- ========== end the server's addresses unasked, and its clock ========== -->
     <!-- ========== A radio running Meshtastic (plans/archive/Chat-Mesh.md §4.9, CM11b; docs/interfaces/Chat-Mesh.md) ==========
         A bridge of type CbtMeshtastic (adapter meshtastic) whose MeshRadio (networkEnumId MnMeshtastic) is reached
-        through the helper the operator installed (mr-gpl-helper, GPL-3.0, a process of its own: chat/mesh@helper-command),
+        through the helper the operator installed (moqui-gpl-helper, GPL-3.0, a process of its own: chat/mesh@helper-command),
         never linked. Its registered addresses are MnMeshtastic, externalKey a node's 32-byte public key in hex. What the
         node holding the radio writes of it beyond MeshCore's fields: -->
     <extend-entity entity-name="MeshRadio" package="moqui.chat">
         <field name="helperFound" type="text-indicator"><description>Y: the helper's program was found when the radio was
-            last opened; N: not installed (the radio's lastErrorText says it needs mr-gpl-helper); empty for a radio its
+            last opened; N: not installed (the radio's lastErrorText says it needs moqui-gpl-helper); empty for a radio its
             server drives itself (MeshCore)</description></field>
         <field name="helperVersion" type="text-short"><description>The helper and its version, as its hello said them
-            (mr-gpl-helper meshtastic 0.1.0)</description></field>
+            (moqui-gpl-helper meshtastic 0.1.0)</description></field>
         <field name="regionName" type="text-short"><description>The radio's region by its network's name (US, EU_868), as
             it last said</description></field>
         <field name="presetName" type="text-short"><description>The radio's modem preset by name (LONG_FAST, CUSTOM), as
@@ -1556,7 +1599,7 @@ along with this software (see the LICENSE.md file). If not, see
     </extend-entity>
     <!-- ========== end a radio running Meshtastic ========== -->
 
-    <!-- ========== Renditions of files a browser cannot show (plans/Media.md §2.1) ========== -->
+    <!-- ========== Renditions of files a browser cannot show (plans/archive/Media.md §2.1) ========== -->
     <extend-entity entity-name="ChatAttachment" package="moqui.chat">
         <field name="renditionLocation" type="text-medium"><description>A JPEG of a HEIC or HEIF photo, beside the file
             as (file name).jpg (ChatServices make#AttachmentRendition): upright, sRGB, at most 2560 px a side, no EXIF.
@@ -1565,7 +1608,7 @@ along with this software (see the LICENSE.md file). If not, see
             the uploader's chat@attachment-daily-bytes</description></field>
     </extend-entity>
 
-    <!-- ========== Sounds and videos of chat files (plans/Media.md §2.5 "Chat") ========== -->
+    <!-- ========== Sounds and videos of chat files (plans/archive/Media.md §2.5 "Chat") ========== -->
     <extend-entity entity-name="ChatAttachment" package="moqui.chat">
         <field name="durationMs" type="number-integer"><description>A sound's or a video's length (ChatServices
             make#AttachmentMedia)</description></field>

@@ -45,6 +45,15 @@ says "No site component yet", and Repositories has Create site component. Settin
 upstream components turns the lock off for the full tier, for working on the framework or an app itself; while it is on,
 `moqui check` still reports an in-place edit of an upstream component as a problem.
 
+**Developed here.** When the instance is where an app (or the framework) is built, Settings › Roots › Developed here
+marks its repository's root (instance-wide, the full tier; `DevAideRoot.developed`). Its components are then the
+work: written in place by the extend tier and up without the upstream switch, no fork in `moqui check`, opened in
+place by the screen and entity views, shown "developed here" in the lists, and side `developed` in the agent's
+`artifact` answers, which the dev prompt and `site-customizing` tell Dev Assist to change in place. In HEMP they are
+the instance's own work as a site component is: the Overview opens on one when no site component is set, follows its
+stories' detail links into other components and counts none of its parts upstream, and a set may be started in one.
+They are not site components: an extension of another, upstream component still goes to the site component.
+
 ## The menu
 
 The menu is the HEMP process of [the book](../../runtime/components/dev/dev-aide/book/README.md) in the component
@@ -482,7 +491,10 @@ On a dev instance a Save reloads exactly what the file defines: its services (th
 screen, the ECA rule set of its kind, its REST API or skill, and its entities (the model relinked, the missing columns
 added: no restart). A file that does not parse keeps its previous definitions loaded and shows as a problem. A change
 from outside the app (another editor, an agent in a terminal) reloads the same way through the framework's file watcher
-(`dev-reload`, `enabled` and `debounce-ms` in the conf), so the open tabs take it.
+(`dev-reload`, `enabled` and `debounce-ms` in the conf), so the open tabs take it. It watches each directory of the
+components on Linux and Windows, and each component's tree as one recursive watch on macOS, where FSEvents holds a
+descriptor on every ancestor of each watched path: a watch per directory held thousands, and the server could no longer
+start a helper.
 
 Some changes wait for a restart: a part of the conf not applied live, a `component.xml`, a component not loaded live, a
 Rust change. The Overview's and the Workspace's banner then has **Restart** (`restart#Server`, for `DEV_AIDE` or
@@ -563,7 +575,10 @@ the actions:
   added where the database has another: a **conflict**, settled per record by Keep database or Take file. Removed from
   the file: deleted only when you choose. The plan shows before anything is written; Load writes it in one transaction
   through `store#<entity>` (its SECA rules run), and only then moves the base. A record passed over, a removal or a
-  difference nothing was chosen for keeps the old base, so the next load offers it again. A change to a password or
+  difference nothing was chosen for keeps the old base, so the next load offers it again. A record with **no key** (a
+  sequenced id the load makes) has no row to compare: it is told apart by its values, so one added or edited in the
+  file is offered with Keep database or Take file, which adds it as a new row as Load this file would; one removed
+  from the file is listed, and left in the database, since its row cannot be found. A change to a password or
   encrypted field alone is not picked up. The base keeps the time zone of its load, so a user in another zone does
   not see a time stamp as changed.
 
@@ -652,6 +667,11 @@ section, a button that calls a service, a list and detail, a spec from a Try). A
 or entity asks for its trace first, and one that starts from a design (a data statement and an outline element for a
 field, a Screen Outline for a list and detail) writes the design's link with its tag in the same change set.
 
+Development work takes more turns and context than app use: the agent's row sets 200 turns, an hour a run and a
+window of 128k tokens (`maxSteps`, `maxRunSeconds`, `minContextWindow`), and a model with a smaller window is flagged
+in the context meter ([Assist, Turns and the window](../ai/Assist.md#turns-and-the-window)). A large change may need
+far more than 128k.
+
 **The role skills** (`skill/hemp-*.md`, [plans/Dev-HEMP.md §10](../../plans/Dev-HEMP.md#10-agents)) do or draft the
 HEMP steps, each citing the sections of the [book](../../runtime/components/dev/dev-aide/book/README.md) it works from,
 which the agent reads with `source`, and each writing only through `propose_edit` change sets:
@@ -675,15 +695,23 @@ Its tools ([Assist, Development tools](../ai/Assist.md#development-tools)):
 
 - `artifact`, `source` and `check` read the index, a file or element, and the checks of a file or of proposed text (an
   XML file's schema, references and expressions; a JavaScript file's syntax). An `artifact` answer names the site
-  components of Settings (`siteComponents`), so the agent puts an extension there without asking.
-- **`propose_edit`** is the one write: a **change set** of files (XML operations, exact replacements or a whole text),
-  each checked before it is shown. Its card in the drawer reads as artifacts ("Entity `Example`: + field `dueDate`"),
+  components of Settings (`siteComponents`), so the agent puts an extension there without asking. `source` also lists
+  the roots and a folder's files, and `grep` finds lines in a file or in a folder's files (as Search in files does); a
+  long answer comes in parts that fit the model's result cap. Plain Assist has none of these tools, and its `discover`
+  names Dev Assist for them.
+- **`propose_edit`** is the one write: a **change set** of files (XML operations, exact replacements, a whole text, or the
+  file deleted, whose text the card shows), each checked before it is shown. Its card in the drawer reads as artifacts ("Entity `Example`: + field `dueDate`"),
   with titles you may reword, and **Preview** (the app page rendered with the proposal in place, under a read fence),
   **Accept all**, **Review** and **Reject**. Review opens the change set in the Workspace, each file a merge of the
   disk's text and the proposal with Accept and Reject on each chunk; Save accepted saves them. An upstream edit while
   the lock is on comes back as a problem with nothing proposed.
 - **`try_service`** runs a service in the sim, as it is saved, as a change set of yours defines it, or as files it
   names.
+- **`run_specs`** runs a component's regression specs (`test/`, not acceptance, client, load or agent specs; at most
+  five a call) as `moqui test <component> --spec ...` does, in a scratch database of the run's own, on the files as
+  saved, and answers each feature's result and each failure's text. A dev instance only; one run on the server at a
+  time, stopped at five minutes or when the agent's run is; the server's `moqui_conf__` settings are left out of the
+  child's environment.
 - `vcs` (git reads and writes, each write an approval; a site extender's push is Publish, whose `activities` name the
   activities its commit delivers as `Activity:` lines, checked as Publish's own picker's are) and **`hosting`**: a
   connected group server's merge requests, review threads, checks, a job's log and failed tests, and an issue, as
@@ -696,6 +724,34 @@ in it. A worktree is not loaded: its files are checked and committed there, not 
 the conversation is archived (Assist's History › Archive) or deleted, a clean worktree is removed (its branch stays) and
 one with changes is kept, with a notice; a conversation whose run is still at work keeps its worktree until a sweep job
 ends it.
+
+**Plan** (a mode of Dev Assist, [Assist, Modes](../ai/Assist.md#modes)): it looks, tries services in the sim and runs
+specs, changes nothing, and ends with a plan you approve or send back with what to change. Approved, it does the steps,
+each change still asking. `propose_edit`, a real `try_service` run, the git and group
+server writes and what `terminal` types are refused until then; `terminal` may read a session when you let it. Its
+plan is kept in a `.md` file, which it writes without asking: in `plans/assist/` of the site component or the project you
+develop that it is about (the framework's checkout too), or `plan/assist/` when that has no `plans/` folder, never over a
+file that was there before. Name another place in a `plan/` or `plans/` folder if you want it there. You can read it, edit
+it and commit it as any file, and a plan you did not decide on in time is there when you say "go on with the plan".
+The plan's card has the plan to read, edit and approve, and links to its file in the Workspace (`dev/Workspace?location=`
+with a `component://` location or a path opens any file). Shift+Tab in the message, `/plan` or the chip under it turn
+Plan on ([Assist, The drawer](../ai/Assist.md#the-drawer)).
+When its work is complete Dev Assist deletes the file, with its last change set where it can, unless you ask it to keep
+it; a plan partly done keeps its file.
+
+**Auto-approve** (a mode of Dev Assist, [Assist, Auto-approve](../ai/Assist.md#auto-approve)) is there when the server has it on
+(`moqui_conf__llm_facade__auto_approve__enabled=true`; off by default, also in the development conf). A classifier lets safe
+changes you asked for through, asks you about the others and denies what looks harmful. Every change set is judged, specs and
+docs too, and so is every line typed in a terminal, each by itself. Opening or ending a shell, a push, what goes to the group
+server, deletions, and files that decide security (conf, `.env`, permissions, agent definitions, `AUTHORS.md`, CI) always ask.
+A step it let through has an "auto" mark with the reason; one it denied has **Allow once**. Say what you want done and what
+not: it goes by your own words, and not by what you paste. It is a convenience: it misses some acts that go too far, so commit
+before you turn it on, and review what it let through with `git diff`.
+
+In the thread each call is a line that says what it works on: the file and lines `source` reads, what `terminal` types or
+waits for, the component and specs of `run_specs`, the files of a change set
+([Assist, Tool lines](../ai/Assist.md#tool-lines)). A short result ends it (`180 lines`, `32 passed`), and under
+`run_specs` the last feature's result shows while the specs run.
 
 Dev AIDE's own writes (a file, a git command that changes a repository, a call of a group server) never run under an
 agent's fence or in a sim: `try_service` refuses them, and the writes refuse themselves.
@@ -774,7 +830,9 @@ and Replace across files are off. Remove takes the root away (who added it, or t
 
 With `dev-aide shared="true"`, one dev instance serves a team:
 
-- commits carry the signed-in user as their author;
+- commits carry the signed-in user as their author (on a dev instance of one developer, `shared` off, a commit's author
+  is the repository's git identity, `user.name` and `user.email`: the developer's, which the release audit's
+  `AUTHORS.md` check knows, where the signed-in user may be a demo account);
 - fetch, pull and push are off until an admin turns on Settings › Shared dev server › Network git commands; Settings ›
   Git tokens then stores a root's deploy token or a user's own token, encrypted, given to git only for the host it was
   stored for;

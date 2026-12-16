@@ -88,7 +88,8 @@ once; another node's arrive with the next ping (25 seconds at most).
 Limits: a frame is at most 1 MiB, a socket holds at most 64 streams, and a socket silent for 60 seconds is closed. The
 server sends a ping each 25 seconds. A user holds at most 16 sockets on a node (the next upgrade is 429), and sends at
 most 600 frames a minute on a socket and 1,200 over all their sockets; a frame over that is answered with the error
-`rate_limited` and does not run.
+`rate_limited` and does not run. A socket is closed with a reason: 1008 for a refusal (a user without `AgentCodeUse`, a sign-in that ended),
+1011 for a server error (a check that could not run: try again), 1001 as the server stops.
 
 `GET /.well-known/moqui/agent-code` answers the environment descriptor: the environment id, label, the machine kind
 (`agent-code@machine-kind`: server, cloud, desktop or laptop), the server's major.minor version, the protocol and the
@@ -102,8 +103,8 @@ version; the hello and `server.getConfig` carry those to a signed-in user.
 | `kind` | Stored in | Needs |
 |---|---|---|
 | `client` | `UserPreference` `code.<name>` (device settings stay on the device) | `AgentCodeUse` |
-| `server` | `AgentCodeSetting` | `AgentCodeAdmin` to change |
-| `policy` | `AgentCodePolicy` | `AgentCodeAdmin` |
+| `server` | `InstancePreference` rows `code.server.<name>` (registered by `InstanceSetting`) | `AgentCodeAdmin` to change |
+| `policy` | `InstancePreference` rows `code.policy.<name>` | `AgentCodeAdmin` |
 | `schema` (read only) | `settings-schema.json` | `AgentCodeUse` |
 
 An unknown name or a value of the wrong type is refused before anything is stored. A null value restores the default.

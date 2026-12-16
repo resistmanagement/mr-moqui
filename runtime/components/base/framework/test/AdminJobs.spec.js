@@ -300,7 +300,7 @@ spec({
         all("moqui.server.JobParameterDefinition", "jobName", jobNames)
         all("moqui.server.JobRegistration", "jobName", jobNames)
         ec.entity.find("moqui.server.RecoveryDescriptor").condition("descriptorKey", "like", "specAj%").deleteAll()
-        ec.entity.find("moqui.server.OperationResult").condition("operationKey", "like", "recovery:spec-aj%").deleteAll()
+        ec.entity.find("moqui.service.OperationReceipt").condition("operationKey", "like", "recovery:spec-aj%").deleteAll()
         all(JOB, "jobName", jobNames)
         all(TOPIC_USER, "topic", Object.values(topics))
         // the spec users' settings of the framework's topics
@@ -379,7 +379,7 @@ feature("a job is changed only where its owner registered it: never its service,
         audits(JOB, jobs.config).some(
             row => row.changedFieldName == "parameter.dailyCount" && row.changeReason == "Spec: keep more"
         )
-        // resumed: its next run, in the machine's time zone
+        // resumed: its next run, in the server's time zone
         out.resumed.applied === true && out.resumed.state == "scheduled"
         has(out.resumed.nextRunText, /^\d{4}-\d\d-\d\d 04:00 \(.+\)$/)
         out.pausedAgain.applied === true && out.pausedAgain.state == "paused" && !out.pausedAgain.nextRunText

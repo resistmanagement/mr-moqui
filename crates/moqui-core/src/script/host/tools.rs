@@ -262,7 +262,11 @@ macro_rules! tools_js {
     ec.entity.getEntityDefinition = function (entityName) {
         const info = host.entityDefinitionInfo(entityName);
         if (info == null) return null;
-        for (const field of info.fields) field.fieldNode = makeNode({ name: "field", attributes: { name: field.name, type: field.type } });
+        for (const field of info.fields) {
+            const attributes = { name: field.name, type: field.type };
+            if (field.deprecated) attributes.deprecated = "true";
+            field.fieldNode = makeNode({ name: "field", attributes });
+        }
         for (const rel of info.relationships) wrap("Relationship", rel);
         return wrap("EntityDefinition", {
             fullEntityName: info.fullEntityName, entityName: info.entityName, isViewEntity: info.isViewEntity,
@@ -274,6 +278,7 @@ macro_rules! tools_js {
             entityInfo: {
                 internalEntityName: info.entityName, shortAlias: info.shortAlias, fullTableName: info.tableName,
                 needsEncrypt: info.needsEncrypt, needsAuditLog: info.needsAuditLog, createOnly: info.createOnly,
+                deprecated: info.deprecated, rebuilt: info.rebuilt, runtime: info.runtime,
                 allFieldInfoArray: info.fields, allFieldInfoList: info.fields
             }
         });
@@ -290,6 +295,7 @@ macro_rules! tools_js {
         for (const field of ed.entityInfo.allFieldInfoArray) {
             const aliasVal = alias("MASTER", field.name);
             out.push({entityName: ed.fullEntityName, fieldName: field.name, type: field.type, cardinality: "one",
+                deprecated: ed.entityInfo.deprecated || (field.deprecated && !field.isPk),
                 inDbView: aliasVal != null, functionName: aliasVal?.functionName ?? null});
         }
         for (const rel of ed.getRelationshipsInfo(false)) {
@@ -300,6 +306,7 @@ macro_rules! tools_js {
             for (const field of red.entityInfo.allFieldInfoArray) {
                 const aliasVal = member ? alias(member.entityAlias, field.name) : null;
                 out.push({entityName: rel.relatedEntityName, fieldName: field.name, type: field.type, cardinality: rel.type,
+                    deprecated: red.entityInfo.deprecated || (field.deprecated && !field.isPk),
                     title: rel.title, inDbView: aliasVal != null, functionName: aliasVal?.functionName ?? null});
             }
         }
@@ -745,6 +752,10 @@ macro_rules! tools_js {
     // digests and archives read as streams (archive_host.rs): checksums of exports, operator-supplied import archives
     ec.resource.digest = (location, algorithm) => host.resourceDigest(String(location), String(algorithm || "sha256"));
     ec.resource.digestText = (text, algorithm) => host.textDigest(String(text ?? ""), String(algorithm || "sha256"));
+    ec.resource.digestBytes = bytes => host.digestBytes(bytes);
+    ec.resource.protectContent = (bytes, use) => host.protectContent(bytes, use);
+    ec.resource.readProtectedContent = (id, use) => host.readProtectedContent(String(id), use);
+    ec.resource.releaseProtectedContent = (id, use) => host.releaseProtectedContent(String(id), use);
     // HMAC-SHA256 of a message with a secret key, lower-case hex (or "base64url"): a keyed digest that is the same each time
     ec.resource.hmac = (key, message, encoding) => host.textHmac(String(key ?? ""), String(message ?? ""), String(encoding || "hex"));
     ec.resource.gunzip = (source, target, maxBytes) => host.resourceGunzip(String(source), String(target),
@@ -1175,6 +1186,7 @@ pub(super) static SHIM: Shim = Shim {
         METHODS,
         super::web::METHODS,
         super::archive::METHODS,
+        super::protected::METHODS,
         super::pass::METHODS,
         super::files::METHODS,
         super::sqlite::METHODS,
@@ -1195,7 +1207,7 @@ static METHODS: &[Method] = &[
         [OptValue],
         clear_entity_definition_from_cache
     ),
-    method!("tools", "getAllEntityNames", [OptValue], get_all_entity_names),
+    method!("tools", "getAllEntityNames", [OptValue, OptValue], get_all_entity_names),
     method!(
         "tools",
         "getAllEntitiesInfo",
@@ -1378,7 +1390,12 @@ static METHODS: &[Method] = &[
         [Text, OptValue, OptValue, OptValue],
         is_last_run_before_last_schedule
     ),
-    method!("tools", "nextCronExecution", [Text, OptValue], next_cron_execution),
+    method!(
+        "tools",
+        "nextCronExecution",
+        [Text, OptValue, OptText],
+        next_cron_execution
+    ),
     method!("tools", "cronDescription", [Text], None, leaf, cron_description),
     method!(
         "tools",
@@ -1583,9 +1600,10 @@ fn clear_entity_definition_from_cache(_call: &mut Call<'_>) -> Result<Ret, HostE
 fn get_all_entity_names(call: &mut Call<'_>) -> Result<Ret, HostError> {
     let filter = call.value(0).cloned();
     let facade = entity_facade()?;
-    Ok(texts(crate::entity::info::all_entity_names(
+    Ok(texts(crate::entity::info::entity_names(
         &facade,
         &text_of(filter.as_ref()),
+        flag_of(call.value(1)),
     )))
 }
 
@@ -1810,11 +1828,14 @@ fn run_sql_statement(call: &mut Call<'_>) -> Result<Ret, HostError> {
 
 /// The roots under `runtime` that a script's data and document writers may write to: exports, and the entity
 /// snapshots `export#EntityDataSnapshot` makes.
-const SCRIPT_WRITE_ROOTS: [&str; 2] = ["export", "db/snapshot"];
+// tmp/entity-export: the Export screen's zip of a CSV export of more than one entity, written to the user's own temporary
+// place and sent from there; no load or web root reads it
+const SCRIPT_WRITE_ROOTS: [&str; 3] = ["export", "db/snapshot", "tmp/entity-export"];
 
 /// Where a script's data or document writer writes `path` (plans/archive/Sealed-Secrets.md §3.7): a name is joined under
 /// `runtime/export`, its parent directories made; an absolute path is taken only when it is under one of
-/// [`SCRIPT_WRITE_ROOTS`] by plain parts, as the Export screen and the snapshot service give it. Anything else, a
+/// [`SCRIPT_WRITE_ROOTS`] by plain parts, as the Export screen (its file, or a multi-entity CSV's zip under
+/// `tmp/entity-export`) and the snapshot service give it. Anything else, a
 /// form's or a row's path of its own, is refused, so no script writes where the next load or the web root reads.
 pub(crate) fn script_write_place(runtime: &std::path::Path, path: &str) -> Result<std::path::PathBuf, HostError> {
     use moqui_lib::write_root::{name_under, resolved_under};
@@ -3032,8 +3053,10 @@ fn cron_description(call: &mut Call<'_>) -> Result<Ret, HostError> {
     ))
 }
 
-/// `ec.service.nextCronExecution(cron, after)`: epoch millis of the next time the Quartz cron expression is due after
-/// the moment (epoch millis, a timestamp, or null for now), or null when it never is.
+/// `ec.service.nextCronExecution(cron, after, timeZone)`: epoch millis of the next time the Quartz cron expression is
+/// due after the moment (epoch millis, a timestamp, or null for now), or null when it never is. The expression is read in
+/// `timeZone` (an IANA name: a person's or an event's schedule), else the server's, as a job's cron is. An unknown zone
+/// is an error.
 fn next_cron_execution(call: &mut Call<'_>) -> Result<Ret, HostError> {
     let cron = call.text_or_empty(0);
     let after = call.value(1).cloned();
@@ -3044,7 +3067,19 @@ fn next_cron_execution(call: &mut Call<'_>) -> Result<Ret, HostError> {
         },
         None => jiff::Timestamp::now().as_millisecond(),
     };
-    match crate::service::info::next_cron_execution(&cron, after).map_err(|err| HostError::message(err.message()))? {
+    let zone = match call
+        .opt_text(2)
+        .map(|zone| zone.trim().to_string())
+        .filter(|zone| !zone.is_empty())
+    {
+        Some(name) => {
+            jiff::tz::TimeZone::get(&name).map_err(|_| HostError::message(format!("Time zone {name} is not known")))?
+        }
+        None => crate::service::job_time_zone(),
+    };
+    match crate::service::info::next_cron_execution_in(&cron, after, zone)
+        .map_err(|err| HostError::message(err.message()))?
+    {
         Some(millis) => Ok(Ret::Value(Value::I64(millis))),
         None => Ok(Ret::Value(Value::Null)),
     }

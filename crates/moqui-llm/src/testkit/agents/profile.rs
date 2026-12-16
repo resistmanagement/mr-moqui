@@ -38,12 +38,13 @@ pub const REPLAY_MODEL: &str = "agent-eval-replay";
 const ENDPOINT: &str = "moqui.llm.LlmEndpoint";
 const MODEL: &str = "moqui.llm.LlmModel";
 const BINDING: &str = "moqui.llm.LlmFeatureBinding";
+const AGENT: &str = "moqui.agent.AgentDefinition";
 const QUOTA: &str = "moqui.llm.LlmQuota";
 /// The quota row a live run puts in for its users (`ALL_USERS`), with no limit, and takes out after.
 const EVAL_QUOTA: &str = "AGENT_EVAL_NO_LIMIT";
 
 /// The `LlmModel` fields a recording's model settings may set on the replay model.
-const SETTINGS: [&str; 14] = [
+const SETTINGS: [&str; 15] = [
     "tier",
     "contextWindow",
     "maxOutput",
@@ -58,6 +59,7 @@ const SETTINGS: [&str; 14] = [
     "reasoningReplay",
     "intentPrefilter",
     "compactHighPercent",
+    "imageMaxSide",
 ];
 
 /// How long the endpoint's host has to take a connection.
@@ -71,6 +73,8 @@ pub struct Target {
     pub settings: Json,
     /// The conf's `api-config` patch, when the protocol takes a seed (Chat Completions).
     pub seed_base: Option<Json>,
+    /// Whether it is sent images ([`crate::registry::Target::sees_images`]): a task that attaches one needs it.
+    pub sees: bool,
 }
 
 /// What [`live`] found.
@@ -121,6 +125,9 @@ pub fn live(factory: &ExecutionContextFactory, profile: &str) -> Result<Live, Er
         settings: settings(&model),
         seed_base: (endpoint.protocol == ProtocolId::ChatCompletions)
             .then(|| model.api_config.clone().unwrap_or_else(|| json!({}))),
+        sees: registry
+            .resolve_model(&model.id, ReasoningLevel::None)
+            .is_ok_and(|target| target.sees_images()),
     }))
 }
 
@@ -128,6 +135,8 @@ pub fn live(factory: &ExecutionContextFactory, profile: &str) -> Result<Live, Er
 #[derive(Default)]
 pub struct Rows {
     saved: Vec<(&'static str, &'static str, String, Option<EntityValue>)>,
+    /// The agents whose reasoning level `--reasoning` set, with the level each had.
+    reasoning: Vec<(String, Option<String>)>,
 }
 
 impl Rows {
@@ -251,12 +260,66 @@ impl Rows {
         })
     }
 
+    /// Run `agent_id` at `level` (`--reasoning`): the agent's level is what a run uses over its feature's binding, so
+    /// this sets the `AgentDefinition`'s, kept to put back. An agent that is not there is left alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the row cannot be read or written.
+    pub fn agent_reasoning(
+        &mut self,
+        factory: &ExecutionContextFactory,
+        agent_id: &str,
+        level: ReasoningLevel,
+    ) -> Result<(), Error> {
+        let facade = facade(factory)?;
+        quietly(|| {
+            in_tx(&facade, || {
+                let Some(mut row) = facade
+                    .find(AGENT)?
+                    .eq("agentId", Value::string(agent_id))
+                    .disable_authz()
+                    .one()?
+                else {
+                    return Ok(());
+                };
+                if !self.reasoning.iter().any(|(id, _)| id == agent_id) {
+                    self.reasoning
+                        .push((agent_id.to_string(), crate::text_of(&row, "reasoningLevel")));
+                }
+                row.set("reasoningLevel", Value::string(level.as_str()));
+                row.update(&facade)
+            })
+        })
+    }
+
     /// Put every row back as it was: a row that was there gets its fields again, one that was not is removed. A row
     /// that cannot be put back is logged and the others go on.
     pub fn restore(&mut self, factory: &ExecutionContextFactory) {
         let Ok(facade) = facade(factory) else {
             return;
         };
+        for (agent_id, before) in self.reasoning.drain(..) {
+            let done = quietly(|| {
+                in_tx(&facade, || {
+                    if let Some(mut row) = facade
+                        .find(AGENT)?
+                        .eq("agentId", Value::string(&agent_id))
+                        .disable_authz()
+                        .one()?
+                    {
+                        row.set("reasoningLevel", before.as_deref().map_or(Value::Null, Value::string));
+                        row.update(&facade)?;
+                    }
+                    Ok(())
+                })
+            });
+            if let Err(error) = done {
+                tracing::error!(
+                    "the reasoning level of agent {agent_id} the agent evaluation changed was not put back: {error}"
+                );
+            }
+        }
         for (entity, key, id, before) in self.saved.drain(..).rev() {
             let done = quietly(|| {
                 in_tx(&facade, || {
@@ -341,6 +404,7 @@ pub fn settings(model: &ModelConf) -> Json {
         },
         "intentPrefilter": if behavior.intent_hint { "hint" } else { "none" },
         "compactHighPercent": behavior.compact_high_percent,
+        "imageMaxSide": behavior.image_max_side,
     })
 }
 

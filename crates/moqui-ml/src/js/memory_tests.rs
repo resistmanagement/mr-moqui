@@ -17,7 +17,7 @@
 //! without `scope` the tensors' declared bytes make the collector run under a small heap cap (D25), while holding them
 //! hits the cap;
 //! `scope`, `keep` and `dispose` free what they should, and a disposed tensor says so; with the count of calls on,
-//! `memory()` gives the bindings called and the time in them.
+//! `memory()` gives the bindings called and the time in them; `synchronize` waits and gives nothing.
 
 use super::test_util::{js, runtime_with};
 
@@ -106,6 +106,22 @@ fn a_transformer_block_decodes_fifty_steps_without_growing() {
     );
 }
 
+/// `synchronize` waits for the devices of the tensors it is given, or the session's, and gives nothing; a value with no
+/// tensors in it is the session's device.
+#[test]
+fn synchronize_waits_and_gives_nothing() {
+    let js = js();
+    let r = js.text(
+        "const a = ec.ml.ones(8, 8).matmul(ec.ml.ones(8, 8));
+         const got = [ec.ml.synchronize(a), ec.ml.synchronize([a, {b: a}]), ec.ml.synchronize(), ec.ml.synchronize(3)];
+         JSON.stringify({got: got.map(String), sum: a.sum().item()})",
+    );
+    assert_eq!(
+        r,
+        r#"{"got":["undefined","undefined","undefined","undefined"],"sum":512}"#
+    );
+}
+
 #[test]
 fn counted_calls_give_the_bindings_called_and_the_time_in_them() {
     // the count is process-wide; another test turning it off at the same time is not a case (only this one sets it)
@@ -182,8 +198,14 @@ fn every_tensor_object_over_a_storage_declares_it() {
          const v = a.narrow(0, 0, 10); const t = a.transpose(0, 1);
          JSON.stringify([before, ec.ml.memory().bytes - before])",
     );
-    // each view keeps the whole storage alive however it was made, so each declares it
-    assert_eq!(r, "[4096,8192]");
+    // each view keeps the whole storage alive however it was made, so each declares it; on Metal, whose storage's
+    // size candle does not say, a view declares what its layout reaches (the narrow its 10 rows, the transpose all)
+    let views = if crate::testdata::test_device().is_metal() {
+        10 * 4 * 4 + 4096
+    } else {
+        8192
+    };
+    assert_eq!(r, format!("[4096,{views}]"));
 }
 
 #[test]

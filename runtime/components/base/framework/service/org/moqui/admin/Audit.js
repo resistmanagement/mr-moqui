@@ -12,7 +12,7 @@
 //
 // What is shown of a change. Who and when, the record by its key values, the reason given and the session it was made in,
 // always. Its values before and after only where the registration says show: anything else is a marker (set, changed,
-// cleared), and a field the entity definition encrypts, or whose name reads as a secret, is a marker whatever its
+// cleared, deleted), and a field the entity definition encrypts, or whose name reads as a secret, is a marker whatever its
 // registration says (the entity audit log keeps an encrypted field's values encrypted; a service's own row for a secret
 // holds "(set)", "(replaced)" or "(cleared...)", which are shown as they are). A shown value is plain text of at most
 // valueLength characters with control characters removed; the screen that shows it escapes it.
@@ -221,7 +221,11 @@ function filtered(found, filters) {
             factory.makeCondition(
                 [
                     factory.makeCondition("pkPrimaryValue", "equals", filters.recordKey),
-                    factory.makeCondition("pkSecondaryValue", "equals", filters.recordKey)
+                    factory.makeCondition("pkSecondaryValue", "equals", filters.recordKey),
+                    factory.makeCondition([
+                        factory.makeCondition("changedEntityName", "in", grantEntities),
+                        factory.makeCondition("pkRestCombinedValue", "equals", filters.recordKey)
+                    ])
                 ],
                 "or"
             )
@@ -328,7 +332,11 @@ function callChangeSource(p) {
                     changedFieldName: projection.changedFieldName
                 },
                 projection.wildcard
-                    ? {exceptFieldNames: projection.otherFields.filter(name => !given.has(keyOf(projection.changedEntityName, name)))}
+                    ? {
+                          exceptFieldNames: projection.otherFields.filter(
+                              name => !given.has(keyOf(projection.changedEntityName, name))
+                          )
+                      }
                     : {}
             )
         ),
@@ -340,6 +348,25 @@ function callChangeSource(p) {
     return {result: ec.service.sync().name(sourceService).parameters(parameters).call() || {}}
 }
 
+// A grant's row id is its storage key. Reports and links still name the group and grantee,
+// including after a deletion. Older positional records retain the original group and grantee.
+const grantEntities = ["moqui.security.UserGroupMember", "moqui.security.UserGroupPermission"]
+function shownKeys(row) {
+    if (grantEntities.includes(row.changedEntityName) && row.businessIdentityJson) {
+        try {
+            const identity = JSON.parse(row.businessIdentityJson)
+            if (identity.format === "business-v1") {
+                const fields = identity.fields
+                return [fields.userGroupId, fields.userId ?? fields.userPermissionId]
+            }
+        } catch (error) {
+            ec.logger.error("Invalid grant identity on audit row " + row.auditHistorySeqId)
+        }
+        return [row.pkRestCombinedValue, row.pkSecondaryValue]
+    }
+    return [row.pkPrimaryValue, row.pkSecondaryValue]
+}
+
 // ===== a change as it is shown =====
 function namesOf(changes, projections) {
     const userIds = new Set()
@@ -347,9 +374,10 @@ function namesOf(changes, projections) {
     for (const row of changes) {
         if (row.changedByUserId) userIds.add(text(row.changedByUserId))
         const projection = projectionOf(projections, row)
+        const [primary, secondary] = shownKeys(row)
         for (const [kind, value] of [
-            [projection.primaryKeyKind, row.pkPrimaryValue],
-            [projection.secondaryKeyKind, row.pkSecondaryValue]
+            [projection.primaryKeyKind, primary],
+            [projection.secondaryKeyKind, secondary]
         ]) {
             if (kind === "user" && value) userIds.add(text(value))
             if (kind === "group" && value) groupIds.add(text(value))
@@ -390,8 +418,9 @@ function shown(projection, row, found) {
               : kind === "group"
                 ? found.groups.get(text(value)) || text(value)
                 : lineText(value, 255)
-    const primaryKey = keyText(projection.primaryKeyKind, row.pkPrimaryValue)
-    const secondaryKey = keyText(projection.secondaryKeyKind, row.pkSecondaryValue)
+    const [primary, secondary] = shownKeys(row)
+    const primaryKey = keyText(projection.primaryKeyKind, primary)
+    const secondaryKey = keyText(projection.secondaryKeyKind, secondary)
     const before = row.oldValueText == null || row.oldValueText === "" ? null : String(row.oldValueText)
     const after = row.newValueText == null || row.newValueText === "" ? null : String(row.newValueText)
     // the audit log keeps a timestamp as ISO text in UTC (older rows as milliseconds): shown as a time in the user's zone
@@ -405,7 +434,17 @@ function shown(projection, row, found) {
         const line = lineText(found, valueLength + 1)
         return line.length > valueLength ? line.slice(0, valueLength) + "…" : line
     }
-    const marker = before != null && after != null ? "changed" : after != null ? "set" : before != null ? "cleared" : "recorded"
+    // a delete logs each value the row held (plans/Data-Model-Review.md F6, fault S8)
+    const marker =
+        row.changeOperation === "delete"
+            ? "deleted"
+            : before != null && after != null
+              ? "changed"
+              : after != null
+                ? "set"
+                : before != null
+                  ? "cleared"
+                  : "recorded"
     const changedDate = ms(row.changedDate)
     return {
         auditId: text(row.auditHistorySeqId),
@@ -437,7 +476,7 @@ function shown(projection, row, found) {
         reason: lineText(row.changeReason, 255),
         correlation: text(row.changedInVisitId) || null,
         linkKey: projection.linkKey,
-        linkId: projection.linkKey && projection.primaryKeyKind !== "hidden" ? text(row.pkPrimaryValue) : ""
+        linkId: projection.linkKey && projection.primaryKeyKind !== "hidden" ? text(primary) : ""
     }
 }
 

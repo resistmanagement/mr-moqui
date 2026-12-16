@@ -56,6 +56,11 @@ pub struct TaskPlan {
     pub slug: String,
     pub start: Option<StartPlan>,
     pub user: Option<String>,
+    /// The mode its conversation starts in, as the user would choose it; none is Manual.
+    pub mode: Option<String>,
+    /// nav, dev or analysis: the work it stands for, reported apart.
+    #[serde(default)]
+    pub role: String,
     pub turns: Vec<TurnPlan>,
     #[serde(default)]
     pub approvals: Vec<ScriptedApproval>,
@@ -81,6 +86,9 @@ pub struct StartPlan {
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct TurnPlan {
     pub say: String,
+    /// The resource locations of the files attached to the message.
+    #[serde(default)]
+    pub attach: Vec<String>,
 }
 
 /// A scripted answer to an approval: approve, edit (new values), or reject (feedback).

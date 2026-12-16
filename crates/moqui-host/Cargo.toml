@@ -18,7 +18,7 @@ default = ["maximal", "devtools"]
 # with the dev tools) is the default now; likely to be removed.
 # dev = ["lite", "git", "ssh", "devtools"]
 # Lite package (`./moq build --lite`): the web server on embedded Postgres, PDF, outbound mail, images with HEIC (D23
-# of plans/Media.md), the terminal client, and gRPC (the cluster's transport, and the OTLP receiver when it is turned
+# of plans/archive/Media.md), the terminal client, and gRPC (the cluster's transport, and the OTLP receiver when it is turned
 # on).
 lite = ["axum", "embedded-postgres", "pdf", "smtp", "image", "heic", "tui", "llm", "code", "test-client", "telemetry", "web-push", "backup-s3", "grpc", "vault", "manage", "sqlite", "lan"]
 # Enterprise package (`./moq build --enterprise`): everything, with the databases external.
@@ -82,7 +82,7 @@ imap = ["smtp", "moqui-mail/imap"]
 git = ["dep:moqui-git", "moqui-devkit/git"]
 # Framework features, forwarded to moqui-core.
 image = ["moqui-core/image"]
-# HEIC and HEIF photos read by the image module (plans/Media.md §2.1), in every package.
+# HEIC and HEIF photos read by the image module (plans/archive/Media.md §2.1), in every package.
 heic = ["image", "moqui-core/heic"]
 # Web Push to subscribed browsers (the PWA), in every package.
 web-push = ["moqui-core/web-push"]
@@ -108,11 +108,11 @@ rtc = ["axum", "dep:moqui-rtc", "dep:moqui-audio", "dep:turn-client-proto", "dep
 presenter = ["rtc", "llm", "pdf", "dep:url"]
 # The built-in machine learning engine (plans/archive/Machine-Learning.md §2.1, §2.2, D18): models on the llm-facade's
 # local endpoint (embeddings, classification, speech, chat) answered by moqui-ml in the helper process moqui-ml-helper
-# (plans/ML-Helper.md H1, H-4), which moqui-llm supervises; this binary links no candle or Burn. In Maximal, Enterprise
-# and Debug; not Lite.
+# (plans/archive/ML-Helper.md H1, H-4), which moqui-llm supervises; this binary links no candle. In Maximal,
+# Enterprise and Debug; not Lite.
 ml = ["llm", "moqui-llm/ml"]
-# Media jobs (plans/Media.md §2.3, docs/interfaces/Media-Helper.md): src/media/, a pool of media helpers
-# (`mr-gpl-helper media`, which links FFmpeg: a separate GPL-3.0 program, never linked here) over moqui-helper's
+# Media jobs (plans/archive/Media.md §2.3, docs/interfaces/Media-Helper.md): src/media/, a pool of media helpers
+# (`moqui-gpl-helper media`, which links FFmpeg: a separate GPL-3.0 program, never linked here) over moqui-helper's
 # supervisor speaking moqui-media's protocol, the job directories, the variants and org.moqui.media.MediaServices;
 # sysinfo reads a helper's resident memory where the system does not hold it to its limit (macOS). Without it the
 # services answer that media processing is not available (src/media_off.rs). In Maximal and Enterprise; not Lite (D23).
@@ -270,7 +270,7 @@ vt100 = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 # Log line and log entry timestamps (crates/moqui-host/src/logging.rs). Already in the graph under moqui-lib.
 jiff = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "time", "io-util"] }
 rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 rcgen = { workspace = true }
@@ -312,7 +312,7 @@ huskarl = { workspace = true, optional = true }
 http = { workspace = true }
 bytes = { workspace = true }
 form_urlencoded = { workspace = true, optional = true }
-p256 = { workspace = true, optional = true }
+p256 = { workspace = true, optional = true, features = ["ecdsa", "pkcs8", "pem", "std"] }
 reqwest = { workspace = true }
 # A page problem that allowProblems ignores, in moqui test-client, and a wait#TerminalSession pattern under devtools:
 # already in the graph through moqui-tui.
@@ -370,7 +370,7 @@ image = { workspace = true }
 tungstenite = { workspace = true }
 # The apps' client (crates/moqui-client): its LAN path to a server whose public name cannot be reached, in
 # tests/it/lan_reach.rs; its mesh radio's outbox, on fake radios, in tests/it/mesh_outbox.rs.
-moqui-client = { path = "../moqui-client", features = ["mesh"] }
+moqui-client = { workspace = true, features = ["mesh"] }
 moqui-mesh = { workspace = true, features = ["fake"] }
 # The fake media helper of the media module's tests (src/media/tests.rs).
 moqui-media = { workspace = true, features = ["fake"] }

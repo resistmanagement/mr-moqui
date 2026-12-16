@@ -412,7 +412,8 @@ fn matches_uses_the_profile_fts_style() {
 }
 
 /// P3-20, Java's `FtsSql`: a `LIKE` on a `text-fts` field is the full-text predicate and a `LOWER(col) LIKE` per word of
-/// three or more characters; a prefix-only pattern, one with no such word, a field that is not `text-fts`, and a profile
+/// three or more characters; a prefix-only pattern, one with no such word, one that still contains a Han character
+/// after its wildcards are stripped (Latin mixed in stays `LIKE` too), a field that is not `text-fts`, and a profile
 /// with no `fts-style` stay SQL `LIKE`.
 #[test]
 fn like_on_a_text_fts_field_is_a_full_text_search() {
@@ -458,11 +459,19 @@ fn like_on_a_text_fts_field_is_a_full_text_search() {
     );
     assert_eq!(my.params[0], Value::string("+warehouse +big"));
 
-    for (dialect, pattern) in [(postgres, "ware%"), (postgres, "%an%"), (mysql, "%%")] {
+    for (dialect, pattern) in [
+        (postgres, "ware%"),
+        (postgres, "%an%"),
+        (postgres, "%合同管理%"),
+        (postgres, "%合同 management%"),
+        (mysql, "%%"),
+        (mysql, "%合同管理%"),
+        (mysql, "%合同 management%"),
+    ] {
         let plain = render(dialect, &Condition::like("body", Value::string(pattern)));
         assert!(
             plain.sql.contains("LIKE ?") && !plain.sql.contains("tsquery") && !plain.sql.contains("MATCH"),
-            "{}",
+            "{pattern}: {}",
             plain.sql
         );
     }
@@ -959,6 +968,15 @@ fn totals_model() -> EntityModel {
             <alias name="productCount" entity-alias="OI" field="productId" function="count-distinct"/>
             <alias name="upperCustomer" entity-alias="O" field="customerId" function="upper"/>
         </view-entity>
+        <view-entity entity-name="OrderFilteredTotal" package="sample">
+            <member-entity entity-alias="O" entity-name="sample.Order"/>
+            <member-entity entity-alias="OI" entity-name="sample.OrderItem" join-from-alias="O">
+                <key-map field-name="orderId"/>
+            </member-entity>
+            <alias name="customerId" entity-alias="O"/>
+            <alias name="itemProductId" entity-alias="OI" field="productId" default-select="false"/>
+            <alias name="totalQuantity" entity-alias="OI" field="quantity" function="sum"/>
+        </view-entity>
         <view-entity entity-name="OrderAndItem" package="sample">
             <member-entity entity-alias="O" entity-name="sample.Order"/>
             <member-relationship entity-alias="OI" join-from-alias="O" relationship="sample.OrderItem"/>
@@ -1008,6 +1026,41 @@ fn aggregate_aliases_group_the_other_columns_and_having_names_the_aggregate() {
     assert!(plain.contains("WHERE O.customerId = ?"), "{plain}");
     assert!(plain.contains("HAVING SUM(OI.quantity) > ?"), "{plain}");
     assert!(plain.contains("ORDER BY SUM(OI.quantity) DESC NULLS LAST"), "{plain}");
+}
+
+/// An alias only compared (`default-select="false"`, a filter's alias) is left out of a find that names no fields, so
+/// it neither appears in the select nor splits the groups; a condition on it still applies, and naming it selects it.
+#[test]
+fn an_alias_not_selected_by_default_is_compared_but_does_not_split_the_groups() {
+    let model = totals_model();
+    let postgres = sample_postgres();
+    let view = model.entity("sample.OrderFilteredTotal").unwrap();
+    let render = |fields: Vec<String>| {
+        let options = SelectOptions {
+            fields,
+            ..SelectOptions::default()
+        };
+        let condition = Condition::equals("itemProductId", Value::string("P1"));
+        unquote(
+            &select_view_with(
+                view,
+                &model,
+                &postgres,
+                &values(),
+                Some(&condition),
+                &[],
+                LimitOffset::default(),
+                &options,
+            )
+            .unwrap()
+            .sql,
+        )
+    };
+    assert_eq!(
+        render(Vec::new()),
+        "SELECT O.customerId, SUM(OI.quantity) AS totalQuantity FROM (Order O INNER JOIN OrderItem OI ON O.orderId = OI.orderId) WHERE OI.productId = ? GROUP BY O.customerId"
+    );
+    assert!(render(vec!["itemProductId".to_string()]).contains("GROUP BY OI.productId"));
 }
 
 #[test]
@@ -2020,4 +2073,24 @@ fn foreign_key_and_index_names_are_unique() {
 /// The `billingDate` condition text as the timestamp it binds: text compared to a timestamp field is converted.
 fn billing_from() -> Value {
     moqui_lib::object::basic_convert(&Value::string("2026-01-01"), "Timestamp").value
+}
+
+#[test]
+fn rate_columns_keep_twelve_decimal_places() {
+    let (model, dialects) = framework();
+    let field = crate::model::FieldDefinition {
+        field_type: "number-rate".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(model.dictionary_type("number-rate").unwrap().java_type, "BigDecimal");
+    for (name, expected) in [
+        ("postgres", "NUMERIC(28,12)"),
+        ("mysql8", "DECIMAL(28,12)"),
+        ("mysql", "DECIMAL(28,12)"),
+        ("oracle", "NUMBER(28,12)"),
+        ("sqlite", "NUMERIC"),
+    ] {
+        let dialect = dialects.get(name).unwrap();
+        assert_eq!(super::field_sql_type(&model, dialect, &field).unwrap(), expected);
+    }
 }
