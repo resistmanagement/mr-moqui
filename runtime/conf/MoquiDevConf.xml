@@ -139,7 +139,7 @@
         <!-- 2026-12-15: light thinking at low and medium. With it off Gemma wrote the tool hint "screen go=<path>" as a tool's
             name and failed 4 of 6 plete questions; with it on, 10 of 10 were right, in about the same time. -->
         <!-- Fast tier: the same local Gemma, at first with thinking off (2026-12-05, the owner wants every model local for now).
-            It replaced Claude Haiku on the Claude API, which had no key, so every Fast run failed with HTTP 401. -->
+            It replaced a cloud model that had no key, so every Fast run failed with HTTP 401. -->
         <model id="gemma-fast" endpoint="default" name="gemma4:moqui" tier="fast" context-window="32768"
                 max-output="4096" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
                 max-concurrency="1" temperature="0.4" max-tool-calls="300" side-calls="true">

@@ -4730,8 +4730,8 @@
 
     component("m-date-period", {
         name: "mDatePeriod",
-        // in a list's filter chip (m-flow-toolbar) it is the quick choices beside a calendar that picks a range, for date
-        // filters; elsewhere a base date with a period and offset, or a from and thru date
+        // in a list's filter chip (m-flow-toolbar) it is the quick choices beside a calendar that picks a range;
+        // elsewhere a base date with a period and offset, or a from and thru date
         inject: { mFlowPop: { default: false } },
         props: { fields: { type: Object, required: true }, name: { type: String, required: true }, id: String, allowEmpty: Boolean,
             fromThruType: { type: String, default: "date" }, form: String, tooltip: String, label: String },
