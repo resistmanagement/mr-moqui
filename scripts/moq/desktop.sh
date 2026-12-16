@@ -121,6 +121,14 @@ task_desktop() {
         tauri_args+=(--release)
     fi
     if [ "$command" = build ]; then
+        if [ "$(uname -s)" = Darwin ]; then
+            # One deployment target for the sidecar's cargo run and the app's. The Tauri CLI sets its config's
+            # minimumSystemVersion (10.13 by default) for the app only, and the C libraries' build scripts (aws-lc-sys,
+            # libsqlite3-sys, tikv-jemalloc-sys) run again when it changes, so every build compiled them, and all that
+            # depends on them, twice. 11.0 is what rustc gives an Apple silicon binary.
+            export_var MACOSX_DEPLOYMENT_TARGET "${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+            tauri_args+=(--config '{"bundle":{"macOS":{"minimumSystemVersion":"'"$MACOSX_DEPLOYMENT_TARGET"'"}}}')
+        fi
         stage_desktop_runtime "$ROOT/target/desktop-runtime"
         stage_client_shell "$ROOT/target/desktop-shell"
         stage_desktop_sidecar "$ROOT/target/desktop-bin"
@@ -742,8 +750,9 @@ stage_desktop_notices() {
 # beside it (stage_desktop_ml_helper).
 stage_desktop_sidecar() {
     local stage=$1 bin triple
-    # without the dev builds' incremental compilation, as a distributed binary (.cargo/config.toml, profile.release)
-    bin=$(ML_HELPER_NEEDED=1 CARGO_PROFILE_RELEASE_INCREMENTAL=${CARGO_PROFILE_RELEASE_INCREMENTAL:-false} moqui_binary release) || exit 1
+    # incremental, as the release profile is (.cargo/config.toml) and as the Tauri CLI builds the app: a quick rebuild for
+    # a local test app. Set CARGO_PROFILE_RELEASE_INCREMENTAL=false for a build to distribute; it applies to both.
+    bin=$(ML_HELPER_NEEDED=1 moqui_binary release) || exit 1
     triple=$(rustc -vV | sed -n 's/^host: //p')
     [ -n "$triple" ] || die "could not get the host target triple from rustc -vV"
     run_cmd mkdir -p "$stage" || die "could not create $(rel "$stage")"

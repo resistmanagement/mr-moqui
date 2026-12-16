@@ -623,9 +623,10 @@ Two things keep the edit, rebuild and restart loop short on a development machin
 - The release profile compiles the workspace and path crates incrementally (`incremental = true` in
   `.cargo/config.toml`; Cargo then gives those crates 256 codegen units). A rebuild after an edit to moqui-core reuses
   what did not change in it and in the crates above it, as the Lite profile does, instead of compiling them all again.
-  The dependencies are not compiled incrementally and keep the release settings. `./moq archive` and the desktop app
-  build the binary they distribute with `CARGO_PROFILE_RELEASE_INCREMENTAL=false`; switching between the two rebuilds the
-  workspace crates once. Set `CARGO_PROFILE_RELEASE_INCREMENTAL=false` to build the classic way for any task.
+  The dependencies are not compiled incrementally and keep the release settings. `./moq archive` builds
+  the binary it distributes with `CARGO_PROFILE_RELEASE_INCREMENTAL=false`; switching between the two rebuilds the
+  workspace crates once. `./moq desktop build` is incremental too, for a quick local test app: set
+  `CARGO_PROFILE_RELEASE_INCREMENTAL=false` for one to distribute. Set `CARGO_PROFILE_RELEASE_INCREMENTAL=false` to build the classic way for any task.
 - On a dev instance (`<instance purpose="dev"/>`) a render mode's built-in macro module (`ScreenQvt.js`, `ScreenHtml.js`
   and the others in `framework/template/screen`) is read from the framework component on disk, so an edit to one takes a
   restart, not a rebuild: `./moq run --nobuild` starts in seconds (a plain `./moq run` rebuilds first, since the binary
