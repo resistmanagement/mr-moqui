@@ -254,10 +254,21 @@ pub fn field_transition_value(
         Value::Map(entry) => entry.get(label_field).map(to_plain_string),
         other => Some(to_plain_string(other)),
     };
+    // A transition that ignores `term` gives every option: the value's own is the one labelled, not the first.
+    let value_field = match node.attr("value-field") {
+        "" => "value",
+        given => given,
+    };
+    let label_of = |items: &[Value]| {
+        let own = items.iter().find(|item| {
+            matches!(item, Value::Map(entry) if entry.get(value_field).map(to_plain_string).as_deref() == Some(term))
+        });
+        own.or_else(|| items.first()).and_then(first_label)
+    };
     Ok(match rendered.json_value() {
-        Ok(Value::List(items)) => items.first().and_then(first_label),
+        Ok(Value::List(items)) => label_of(&items),
         Ok(Value::Map(entries)) => match entries.get("options") {
-            Some(Value::List(items)) if !items.is_empty() => items.first().and_then(first_label),
+            Some(Value::List(items)) if !items.is_empty() => label_of(items),
             _ => entries.get(label_field).map(to_plain_string),
         },
         Ok(Value::Null) => None,
