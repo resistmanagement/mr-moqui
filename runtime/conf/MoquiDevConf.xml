@@ -108,10 +108,13 @@
             moqui_conf__llm_facade__endpoint__ANTHROPIC__api_key=sk-ant-...
             moqui_conf__llm_facade__default_model=claude-haiku
         default-model is a model id of the llm-facade, the model of every feature bound to none. -->
-    <llm-facade>
-        <!-- Local change: Ollama on this Mac (OpenAI-compatible). The everyday model (default, every feature) is
-            Nemotron Cascade 2 MLX (30B MoE, about 3B active: about 600 tok/s reading, 31 writing on the M1 Max);
-            Qwen 3.8 27B MLX is the thorough tier, picked in the Assist drawer for hard questions (about 95 / 10). -->
+    <llm-facade default-model="qwen4-iq3">
+        <!-- Local change (2026-12-15): every model is on this Mac. Qwen4 35B-A3B on the built-in engine (the framework's
+            endpoint `local`, the Mac's GPU; docs/ai/Built-In-Models.md, plans/Qwen4-Metal.md) is the model of every feature
+            bound to none, so of Assist at Balanced. Gemma 4 is not a model the built-in engine runs, so it stays on an
+            OpenAI-compatible server (Ollama here, where the stock conf has LM Studio's port): the Fast tier. Qwen 3.8 27B there
+            is the thorough tier (about 95 tok/s reading, 10 writing). To go back to Gemma for everything, set
+            default-model="default". -->
         <endpoint id="default" url="http://127.0.0.1:11434" local="true" idle-timeout="600"/>
         <!-- idle-timeout 600 (default 120): Qwen reads about 95 tokens a second, so a long prompt queued behind another run took over 120 s to start answering, and the retries piled up in Ollama -->
         <model id="default" endpoint="default" name="gemma4:moqui" tier="balanced" context-window="32768"
@@ -153,6 +156,17 @@
             <reasoning level="low">{"reasoning_effort":"none"}</reasoning>
             <reasoning level="medium">{"reasoning_effort":"none"}</reasoning>
             <reasoning level="high">{"reasoning_effort":"none"}</reasoning>
+        </model>
+        <!-- As upstream's dev conf has it: Qwen4 at about 3.5 bits, the catalog's qwen4-35b-a3b-gsq-rco-iq3_s in runtime/models
+            (./target/release/moqui models fetch qwen4-35b-a3b-gsq-rco-iq3_s), whole on the GPU in about 15 GB with 65536
+            tokens of context (plans/Qwen4-Local.md, section 7). -->
+        <model id="qwen4-iq3" endpoint="local" name="qwen4-35b-a3b-gsq-rco-iq3_s" tier="balanced" context-window="65536"
+                max-output="8000">
+            <reasoning level="none">{"reasoning_effort":"off"}</reasoning>
+            <reasoning level="low">{"reasoning_effort":"low"}</reasoning>
+            <reasoning level="medium">{"reasoning_effort":"low"}</reasoning>
+            <reasoning level="high">{"reasoning_effort":"high"}</reasoning>
+            <reasoning level="max">{"reasoning_effort":"xhigh"}</reasoning>
         </model>
         <!-- A cloud model, for later (needs an API key in runtime/.env, never here):
         <endpoint id="anthropic" protocol="anthropic-messages" url="https://api.anthropic.com" api-key=""/>
