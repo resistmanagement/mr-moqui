@@ -24,7 +24,7 @@ use tauri::Url;
 pub(crate) const SCHEMES: [&str; 3] = ["mailto", "tel", "sip"];
 
 /// The app's own scheme: the server's hand-back of an SSO sign-in (`org.moqui.desktop:/sso?code=…`, RFC 8252), for the
-/// client of a server (`crate::client`).
+/// client of a server (`crate::client`) or the window of the node in process (`crate::node::sso`).
 pub(crate) const APP_SCHEME: &str = "org.moqui.desktop";
 
 /// The Comms app when `comms@app-root` is not set, as in the node's own links (basic-comms/MoquiConf.xml).

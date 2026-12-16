@@ -23,6 +23,7 @@ mod cookies;
 mod in_process;
 pub(crate) mod scheme;
 mod sidecar;
+pub(crate) mod sso;
 pub(crate) mod unlock;
 
 pub(crate) use cookies::Jar;

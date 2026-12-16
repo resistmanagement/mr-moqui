@@ -35,7 +35,7 @@ use crate::scheme::{
 /// The node's scheme, and its origin on Chromium.
 pub(crate) const NODE_SCHEME: &str = "moqui-node";
 pub(crate) const NODE_ORIGIN: &str = "http://moqui-node.localhost";
-const NODE_HOST: &str = "moqui-node.localhost";
+pub(super) const NODE_HOST: &str = "moqui-node.localhost";
 
 /// Request headers only the host may set, and the encodings it does not take.
 const HOST_HEADERS: [&str; 16] = [
@@ -60,6 +60,8 @@ const HOST_HEADERS: [&str; 16] = [
 /// The node in process and its cookies, on the app while it runs a node in process.
 pub(crate) struct Local {
     pub(crate) jar: Jar,
+    /// The window's sign-in through an identity provider, under way in the system browser.
+    pub(super) sso: super::sso::Waiting,
     node: std::sync::OnceLock<InProcess>,
 }
 
@@ -67,6 +69,7 @@ impl Local {
     pub(crate) fn new(jar: Jar) -> Self {
         Self {
             jar,
+            sso: super::sso::Waiting::default(),
             node: std::sync::OnceLock::new(),
         }
     }
@@ -154,6 +157,12 @@ fn answer(app: &AppHandle, request: tauri::http::Request<Vec<u8>>) -> Response<V
     if cross && !navigation(request.method().as_str(), document) {
         tracing::warn!("{path}: refused, a request from another site");
         return plain(StatusCode::FORBIDDEN, "A request from another site");
+    }
+    // a sign-in through an identity provider is the system browser's (RFC 8252): providers refuse this origin
+    if navigation(request.method().as_str(), document) {
+        if let Some(page) = super::sso::page(app, &local, &path) {
+            return page;
+        }
     }
     let mut headers = forwarded(sent, cross);
     headers.push(("Host".to_string(), NODE_HOST.to_string()));

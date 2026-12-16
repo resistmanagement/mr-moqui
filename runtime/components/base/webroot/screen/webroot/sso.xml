@@ -89,6 +89,7 @@ along with this software (see the LICENSE.md file). If not, see
     </transition>
     <transition name="appToken" method="post" require-session-token="false">
         <parameter name="code"/><parameter name="codeVerifier"/><parameter name="redirectUri"/><parameter name="deviceName"/>
+        <parameter name="session"/>
         <service-call name="org.moqui.sso.AuthServices.exchange#AppCode" in-map="context" web-send-json-response="true"/>
         <default-response type="none"/>
     </transition>

@@ -65,6 +65,13 @@ pub(crate) fn node_mode(app: &AppHandle) -> Option<node::Mode> {
     started.as_ref().map(|start| start.mode)
 }
 
+/// The node's loopback port this run, when it opens its ports: the system browser reaches it there.
+pub(crate) fn node_open_port(app: &AppHandle) -> Option<u16> {
+    let state = app.try_state::<NodeState>()?;
+    let started = moqui_lib::sync::lock(&state.started_with);
+    started.as_ref().filter(|start| start.ports).map(|start| start.port)
+}
+
 /// The node's origin once it listens (the sidecar's loopback port, or the scheme of the node in process).
 pub(crate) fn node_origin(app: &AppHandle) -> Option<Url> {
     app.try_state::<NodeState>()?.origin.get().cloned()

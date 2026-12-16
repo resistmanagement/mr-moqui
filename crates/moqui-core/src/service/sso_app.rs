@@ -62,6 +62,8 @@ pub(super) const PENDING_APP: &str = "moquiAppAuthPending";
 pub(super) const APP_CODE_PATH: &str = "/sso/appCode";
 /// The redirect URIs an app may give when the property names none.
 const DEFAULT_REDIRECTS: &str = "org.moqui.desktop:/sso org.moqui.mobile:/sso";
+/// The desktop app's, whose browser tab stays behind ([`send_return_page`]).
+const DESKTOP_REDIRECT: &str = "org.moqui.desktop:/sso";
 /// How long a code is good.
 const CODE_MILLIS: i64 = 60_000;
 /// How long an app sign-in may take in the browser.
@@ -454,14 +456,21 @@ fn issue_app_code(
     row.set("redirectUri", Value::string(&redirect));
     row.set("expireDate", crate::user::stamp_value(now + CODE_MILLIS));
     row.create(facade)?;
-    send_app_redirect(&redirect, &[("code", &code), ("state", &state)]);
+    let pairs = [("code", code.as_str()), ("state", state.as_str())];
+    if redirect == DESKTOP_REDIRECT {
+        send_return_page(&app_url(&redirect, &pairs));
+    } else {
+        send_app_redirect(&redirect, &pairs);
+    }
     Ok(BTreeMap::new())
 }
 
 /// `exchange#AppCode`: the app's code, PKCE verifier and redirect URI for a device key named `deviceName`. Out:
 /// `loginKey`. A code that is unknown, used, expired, of another redirect or not of this verifier is refused (400),
 /// and a code is used, in a transaction of its own, before anything else is checked, so it cannot be guessed at or
-/// taken twice.
+/// taken twice. With `session` true, from the program this node runs in only, the request's session is signed in
+/// instead and no key is made: the desktop app's window on its own node, which keeps a session as a browser does. Out:
+/// `username`.
 fn exchange_app_code(
     parameters: &BTreeMap<String, Value>,
     facade: &EntityFacade,
@@ -470,6 +479,7 @@ fn exchange_app_code(
     let verifier = param_text(parameters, "codeVerifier");
     let redirect = param_text(parameters, "redirectUri");
     let device = param_text(parameters, "deviceName");
+    let session = param_text(parameters, "session") == "true";
     let refused = |why: &str| {
         tracing::info!("An app sign-in code was refused: {why}");
         crate::web::send_json_error(400, "The sign-in code is not valid");
@@ -477,6 +487,11 @@ fn exchange_app_code(
     };
     if code.is_empty() || !verifier_ok(&verifier) {
         return refused("no code, or not a PKCE verifier");
+    }
+    // a session only for the app this node runs in: over the network another site could post a code of its own here and
+    // sign the browser in as its user
+    if session && !in_process_request() {
+        return refused("a session asked for from outside this process");
     }
     let hashed = crate::user::single_use_hash(&code)?;
     let _authz = crate::context::ExecutionContext::with_current(crate::context::ExecutionContext::disable_authz);
@@ -512,6 +527,12 @@ fn exchange_app_code(
     if !moqui_lib::codec::constant_time_eq(challenge_of(&verifier).as_bytes(), field("codeChallenge").as_bytes()) {
         return refused("another verifier");
     }
+    if session {
+        return match sign_in_session(facade, &field("userId")) {
+            Ok(username) => Ok(BTreeMap::from([("username".to_string(), Value::string(username))])),
+            Err(err) => refused(&format!("no session: {}", err.message())),
+        };
+    }
     let device = if device.trim().is_empty() {
         "App"
     } else {
@@ -521,6 +542,26 @@ fn exchange_app_code(
         Ok(key) => Ok(BTreeMap::from([("loginKey".to_string(), Value::string(key))])),
         Err(err) => refused(&format!("no device key: {}", err.message())),
     }
+}
+
+/// Whether the request came from the program this node runs in (the desktop app's window), not over the network.
+fn in_process_request() -> bool {
+    crate::web::current_request().is_some_and(|request| matches!(request.via, crate::web::RequestVia::InProcess))
+}
+
+/// The request's session signed in as `user_id`, whose code the app took, as a provider's callback signs a browser in.
+/// Not a recent sign-in (`check#RecentAuth`): that was the browser's. The username signed in.
+fn sign_in_session(facade: &EntityFacade, user_id: &str) -> Result<String, LibError> {
+    let username = facade
+        .find("moqui.security.UserAccount")?
+        .eq("userId", Value::string(user_id))
+        .one()?
+        .and_then(|account| account.get("username").map(to_plain_string))
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| LibError::new("the account is gone"))?;
+    crate::user::login_external_user(&username, None).map_err(|err| LibError::new(err.message()))?;
+    tracing::info!("App SSO sign-in of {username} in this process's window");
+    Ok(username)
 }
 
 /// The redirect URIs an app may give: those listed, exactly, and with `loopback` any loopback one.
@@ -618,13 +659,32 @@ pub(crate) fn challenge_of(verifier: &str) -> String {
 
 /// Redirect the browser to the app at `redirect` with `pairs` in its query.
 fn send_app_redirect(redirect: &str, pairs: &[(&str, &str)]) {
+    crate::web::send_redirect(&app_url(redirect, pairs));
+}
+
+/// The page a desktop browser keeps once the sign-in is done: it opens the app at `url` by itself, with a link for a
+/// browser that does not. A redirect would leave the confirmation's page there with its spent buttons.
+fn send_return_page(url: &str) {
+    let url = escape(url);
+    send_page(
+        200,
+        "You can return to MR Moqui",
+        "You are signed in. If your browser asks, let it open the app; then you can close this tab.",
+        Some(&format!(
+            "<meta http-equiv=\"refresh\" content=\"0;url={url}\"><p><a href=\"{url}\">Open MR Moqui</a></p>"
+        )),
+    );
+}
+
+/// `redirect` with `pairs` in its query.
+fn app_url(redirect: &str, pairs: &[(&str, &str)]) -> String {
     let query: String = pairs
         .iter()
         .map(|(name, value)| format!("{name}={}", percent(value)))
         .collect::<Vec<_>>()
         .join("&");
     let separator = if redirect.contains('?') { '&' } else { '?' };
-    crate::web::send_redirect(&format!("{redirect}{separator}{query}"));
+    format!("{redirect}{separator}{query}")
 }
 
 /// A small page of the browser's side of an app sign-in: a title, its text, and a form.

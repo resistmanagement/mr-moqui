@@ -137,9 +137,13 @@ pub(crate) fn setup(app: &AppHandle) {
 /// to the node's page for the last one, or keep it until the node listens.
 pub(crate) fn opened(app: &AppHandle, links: Vec<Url>) {
     crate::show_main(app);
-    // the server's hand-back of an SSO sign-in, to the client
+    // the server's hand-back of an SSO sign-in, to the client or the window of the node in process
     if let Some(link) = links.iter().rev().find(|link| link.scheme() == links::APP_SCHEME) {
-        crate::client::sso_returned(app, link);
+        if crate::client::active(app) {
+            crate::client::sso_returned(app, link);
+        } else {
+            crate::node::sso::returned(app, link);
+        }
         return;
     }
     let Some(link) = links

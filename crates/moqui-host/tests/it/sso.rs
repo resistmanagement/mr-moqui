@@ -560,8 +560,15 @@ fn an_app_signs_in_in_the_browser_and_takes_its_code_for_a_device_key() {
             &format!("allow=true&pendingId={pending}&moquiSessionToken={token}"),
         ),
     );
-    assert_eq!(status, 302, "{text}");
-    let to_app = location(&headers);
+    // the tab keeps a page that opens the app and says the user can go back to it
+    assert_eq!(status, 200, "{text} {headers:?}");
+    assert!(text.contains("You can return to MR Moqui"), "{text}");
+    let to_app = text
+        .split("<a href=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the app's link")
+        .replace("&amp;", "&");
     let query = to_app
         .strip_prefix("org.moqui.desktop:/sso?")
         .unwrap_or_else(|| panic!("{to_app}"));
@@ -575,6 +582,17 @@ fn an_app_signs_in_in_the_browser_and_takes_its_code_for_a_device_key() {
     let form = format!(
         "code={code}&codeVerifier={verifier}&redirectUri=org.moqui.desktop%3A%2Fsso&deviceName=Joe%27s%20laptop"
     );
+    // a session is for the program the node runs in: over the network it is refused, and the code is not used up
+    let (status, headers, _) = exchange(
+        server,
+        &http_request(
+            "POST",
+            "/sso/appToken",
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &format!("{form}&session=true"),
+        ),
+    );
+    assert_eq!(status, 400, "{headers:?}");
     let (status, _, answer) = exchange(
         server,
         &http_request(
@@ -625,4 +643,82 @@ fn an_app_signs_in_in_the_browser_and_takes_its_code_for_a_device_key() {
         &http_request("GET", "/qapps/AppList", &[("Cookie", &cookie)], ""),
     );
     assert_eq!(status, 200, "{apps}");
+}
+
+/// The desktop app's window on the node in its own process (`crates/moqui-desktop/src/node/sso.rs`): the browser signs
+/// in, and the code it hands the app is taken in process for a session of the window, once.
+#[test]
+fn the_window_of_the_node_in_process_takes_its_code_for_a_session() {
+    if !crate::common::own_process() {
+        return;
+    }
+    let (idp, _provider) = start_idp();
+    let gate = start_dev("sso-window", &data(idp));
+    let server = gate.server.address();
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let start = "/sso/appLogin?authFlowId=MOCK&codeChallenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM\
+                 &codeChallengeMethod=S256&state=s-1&redirectUri=org.moqui.desktop%3A%2Fsso&deviceName=Mac";
+    let path_of = |url: &str| format!("/{}", url.split_once("://").unwrap().1.split_once('/').unwrap().1);
+
+    let (_, headers, _) = exchange(server, &http_request("GET", start, &[], ""));
+    let browser = merge_cookies("", &headers);
+    let to_idp = location(&headers);
+    let (_, headers, _) = exchange(idp, &http_request("GET", &path_of(&to_idp), &[], ""));
+    let callback = path_of(&location(&headers));
+    let (_, headers, _) = exchange(server, &http_request("GET", &callback, &[("Cookie", &browser)], ""));
+    let browser = merge_cookies(&browser, &headers);
+    let (_, _, page) = exchange(server, &http_request("GET", "/sso/appCode", &[("Cookie", &browser)], ""));
+    let between = |text: &str, before: &str, end: &str| {
+        let rest = text.split(before).nth(1).unwrap_or_else(|| panic!("{before} in {text}"));
+        rest.split(end).next().unwrap_or_default().to_string()
+    };
+    let token = between(&page, "name=\"moquiSessionToken\" value=\"", "\"");
+    let pending = between(&page, "name=\"pendingId\" value=\"", "\"");
+    let form_type = ("Content-Type", "application/x-www-form-urlencoded");
+    let (_, _, page) = exchange(
+        server,
+        &http_request(
+            "POST",
+            "/sso/appCodeConfirm",
+            &[("Cookie", &browser), form_type],
+            &format!("allow=true&pendingId={pending}&moquiSessionToken={token}"),
+        ),
+    );
+    let code = between(&page, "org.moqui.desktop:/sso?code=", "&amp;");
+
+    let window = gate.server.in_process().expect("the node's app in process");
+    let take = || {
+        let headers: Vec<(String, String)> = [
+            ("Host", "moqui-node.localhost"),
+            ("Origin", "http://moqui-node.localhost"),
+            ("Sec-Fetch-Site", "same-origin"),
+            form_type,
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let form = format!("code={code}&codeVerifier={verifier}&redirectUri=org.moqui.desktop%3A%2Fsso&session=true");
+        window.request("POST", "/sso/appToken", &headers, form.into_bytes()).unwrap()
+    };
+    let answer = take();
+    let status = answer.status;
+    let cookies: Vec<String> = answer
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+        .filter_map(|(_, value)| value.split(';').next().map(str::to_string))
+        .collect();
+    let body = String::from_utf8(answer.bytes().unwrap()).unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("sso.joe") && !body.contains("loginKey"), "{body}");
+    // the window's session is signed in by its cookie alone
+    let headers = vec![
+        ("Host".to_string(), "moqui-node.localhost".to_string()),
+        ("Cookie".to_string(), cookies.join("; ")),
+    ];
+    let config = window.request("GET", "/qapps/clientConfig", &headers, Vec::new()).unwrap();
+    assert_eq!(config.status, 200);
+    let config = String::from_utf8(config.bytes().unwrap()).unwrap();
+    assert!(config.contains("sso.joe"), "{config}");
+    assert_eq!(take().status, 400, "a code is taken once");
 }

@@ -68,6 +68,11 @@ Chromium's. An event stream is answered 503.
   scheme is registered with the OS as the app's (beside `mailto:` and the others; on Linux by an AppImage or development
   run when it starts a sign-in; on macOS by the app's bundle, checked on the installed app only) and is not claimed by
   "Make default". A hand-back the app is not waiting for is passed over.
+- **Single sign-on on the app's own node:** providers refuse the window's origin, `http://moqui-node.localhost`, so the
+  login page's provider buttons open the system browser there too (`crates/moqui-desktop/src/node/sso.rs`), at
+  `http://localhost:<port>/sso/appLogin`. Register `http://localhost:<port>/sso/callback` at the provider; the port is
+  in the config directory's file `node-port`. It needs the tray's "Open ports for other devices". The window takes the
+  code for a session, not a key (`/sso/appToken` with `session=true`, answered in process only).
 - **Sign-out and revocation:** Sign out revokes the key (`/rest/logout` with `revokeLoginKey`). A 401, or `/notws`
   closing for authentication, has the host check the key and, if it no longer signs in, forget it and show the
   sign-in. What is kept then depends on the device mode (below).
