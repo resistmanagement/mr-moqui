@@ -187,8 +187,6 @@
         <limits max-run-seconds="1800" max-steps="100"/>
         <content-log enabled="true"/>
         -->
-        <!-- the local Constitution (runtime/conf/Constitution.json) is five short rules: send it whole, not the compact titles plus a rule tool -->
-        <constitution compact-below-tokens="0"/>
         <!-- Long autonomous runs (2026-12-04): 500 steps and 8 h a run (the agent has the same), no daily token or cost
             quota (local models cost nothing), and an approval waits a day before it expires; side-calls="true" above lets
             compaction summarize older turns with the model instead of the deterministic fallback -->

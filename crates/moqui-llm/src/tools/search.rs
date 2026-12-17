@@ -49,7 +49,7 @@ impl Default for Search {
         schema["properties"]["groups"]["items"] = serde_json::json!({"type": "string"});
         Self(ToolSpec::new(
             "search",
-            "Find records, people, messages, screens, actions and saved finds inside this system only (never the web or the outside world), as the search box does; 5 hits a group.",
+            "Find records, people, messages, screens, actions and saved finds the user may open, as the search box does; 5 hits a group.",
             schema,
             Classification::Read,
         ))
@@ -176,7 +176,7 @@ impl AgentTool for Search {
         }
         if lines.is_empty() {
             return ToolOutcome::text(format!(
-                "No hits for \"{text}\" in this system. If this is about the outside world (businesses, places, events, news, prices, people), the system will not have it: stop searching here and use find_tools text=\"web\". Otherwise try other words, an id, or fewer groups."
+                "No hits for \"{text}\". Try other words, an id, or fewer groups."
             ));
         }
         ToolOutcome::text(lines.join("\n"))

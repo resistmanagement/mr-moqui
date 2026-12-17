@@ -46,15 +46,14 @@ use moqui_core::entity::EntityFacade;
 /// user texts are cut to theirs by [`build_prefix`].
 pub mod caps {
     /// The tool schemas of a surface and variant.
-    /// Local patch: 5_200 (was 5_000) for find_tools' web-routing sentence.
-    pub const TOOLS: usize = 5_200;
+    pub const TOOLS: usize = 5_000;
     pub const CORE: usize = 5_000;
     /// One surface addendum.
     pub const ADDENDUM: usize = 800;
     /// The core prompt with its surface addenda.
     pub const CORE_AND_ADDENDUM: usize = 6_000;
     pub const SMALL: usize = 600;
-    pub const AGENT_INSTRUCTIONS: usize = 4_000;
+    pub const AGENT_INSTRUCTIONS: usize = 2_000;
     pub const ORG_INSTRUCTIONS: usize = 1_500;
     pub const CATALOG: usize = 2_200;
     /// Catalog lines before the `… N more` line.

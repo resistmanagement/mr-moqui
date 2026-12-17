@@ -758,15 +758,17 @@ A to D, F and G before H.
 | D's rules and C | merged 2026-12-16 |
 | D, landing | merged 2026-12-16 |
 | F1, F2, F5 | merged 2026-12-17 |
-| F3, E21 | building |
-| E | building |
+| F3, E21 | merged 2026-12-17 |
+| E | merged 2026-12-17 |
 | I | merged 2026-12-17 |
 | J6, J8 | merged 2026-12-17 |
 | F4 | merged 2026-12-16 |
 | J3 | merged 2026-12-16 |
 | J2 | merged 2026-12-16 |
 | J4 | merged 2026-12-16 |
-| J5, J7 | third review |
+| J5, J7 | merged 2026-12-17; IronCalc's fork pushed, `d8049aea` |
+| Approval cards and Auto-approve | measured on both models |
+| G | review |
 
 ## Settled before building
 

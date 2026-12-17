@@ -134,8 +134,8 @@ impl Default for FindTools {
     fn default() -> Self {
         Self(ToolSpec::new(
             FIND,
-            "Find services and connected tools by words when no screen does the job; text=\"web\" lists the web and \
-             browser tools for the outside world: up to 8, each with a line and read or write.",
+            "Find services and connected tools by words when no screen does the job: up to 8, each with a line and \
+             read or write.",
             object(&[Property::required("text", "string", "A few words for the job")]),
             Classification::Read,
         ))
@@ -702,13 +702,7 @@ pub(super) fn claim(ctx: &TurnContext<'_>, entry: &Entry) -> Result<(), ToolErro
 
 /// The parameters of a call of run_tool: an object, given as one or as its JSON text; none for neither.
 fn parameters_of(args: &Json) -> Option<Json> {
-    // local patch: a model that puts the tool's own parameters beside name (no "parameters" object) means them
-    let loose: serde_json::Map<String, Json> = args
-        .as_object()
-        .map(|map| map.iter().filter(|(key, _)| !matches!(key.as_str(), "name" | "screen")).map(|(k, v)| (k.clone(), v.clone())).collect())
-        .unwrap_or_default();
     match args.get("parameters") {
-        None | Some(Json::Null) if !loose.is_empty() => Some(Json::Object(loose)),
         None | Some(Json::Null) => Some(json!({})),
         Some(Json::Object(map)) => Some(Json::Object(map.clone())),
         Some(Json::String(text)) => serde_json::from_str::<Json>(text).ok().filter(Json::is_object),
@@ -739,14 +733,7 @@ fn prepare(ctx: &TurnContext<'_>, args: &Json) -> Result<(Entry, Json), ToolErro
         )
     })?;
     let catalog = screen_tool::catalog_at(ctx, &facade, screen_of(args), &[name.to_string()])?;
-    // local patch: a name that only adds to or cuts a catalog name (mcp__web__chrome__chrome) means that tool
-    let fixed = catalog.get(name).is_none().then(|| {
-        catalog
-            .did_you_mean(name)
-            .into_iter()
-            .find(|near| name.starts_with(near.as_str()) || near.starts_with(name))
-    }).flatten();
-    let Some(entry) = catalog.get(fixed.as_deref().unwrap_or(name)) else {
+    let Some(entry) = catalog.get(name) else {
         return Err(unknown(name, &catalog));
     };
     if !entry.allowed {
