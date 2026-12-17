@@ -851,7 +851,7 @@ The settings most deployments set or should know. Their defaults are in `MoquiDe
 | `calls/agent@services` | empty | A comma list of the services an agent user's `moqui.call.agentService` preference may name; empty asks no agent to join a call ([Call-Agent](interfaces/Call-Agent.md)) |
 | `calls/presenter@enabled` | `false` | Whether a call's host may add Assist as a presenter ([Assist, Presenter](ai/Assist.md#presenter-in-a-call)) |
 | `calls/presenter@worker-urls`, `calls/presenter@token`, `calls/presenter@token-file` | empty | The browser workers this node dials (`ws://` URLs, comma separated) and their bearer token (a secret) or a file with it; empty starts a child worker on this machine, for development |
-| `calls/presenter@server-url`, `calls/presenter@max-sessions` | empty, `2` | The origin the worker's browser opens this server at (empty: `https://localhost` and the HTTPS port); the sessions a child worker runs at once |
+| `calls/presenter@server-url`, `calls/presenter@max-sessions` | empty, `2` | The origin the worker's browser opens this server at, also for Assist's [screenshots](ai/Assist.md#screenshots) with the presenter off (empty: this server's own port on `localhost`, HTTPS unless that listener is off; set it behind a proxy that ends TLS); the sessions a child worker runs at once |
 | `calls/presenter@act-preview-ms`, `@idle-minutes`, `@max-minutes`, `@no-host-minutes`, `@failure-limit` | `600`, `30`, `240`, `5`, `3` | The pointer's moment before an act; the stops of an idle, long, hostless or failing presenter |
 | `calls/presenter@external-allow`, `calls/presenter@external-block` | empty | With external sites on (not built yet), the only domains reachable, and the domains refused |
 | `calls/presenter@mcp-hold-minutes` | `5` | An MCP client's hold on a presenter (the `present` tool, [MCP](ai/MCP.md#discovery-and-the-tools)) is let go after this long with no call of it, so the call's queue goes on |
@@ -1233,7 +1233,13 @@ On an external Postgres the content shares the transactional database and its po
 connections, within its default `max_connections` of 100 with a few left for other clients. When
 the content shares an external transactional database, that pool holds the same 71. The embedded cluster makes room for
 both pools. Startup refuses a pool too small for the workers, and warns about one too small for the downloads' reads,
-which then read fewer at once. A cluster of servers shares the content database as it shares the
+which then read fewer at once.
+
+**The agent runs that work at once** on a server are `llm-facade/limits@max-concurrent-runs`, 8, on the shipped pools, the dev
+conf's too: a manager and its three workers, twice. A run holds no connection while its model answers, so the pools keep none for
+each; a smaller pool serves as many as leave one ordinary connection when every request, service and agent worker and every
+download read holds one (`pool-maxsize` less the reserve, less 38 and 5 with the shipped workers: 39), and the log says at the start
+when that is fewer than the conf asks for. A run past them waits in line. A cluster of servers shares the content database as it shares the
 transactional one, so it needs both external.
 
 ### Search
@@ -1828,7 +1834,7 @@ still running then holds what it decrypted, so the process ends with status 75, 
 starts it again, sealed by that file. A signal while sealed, or after the unseal and before the listener opens, ends
 the process. The unit takes the socket from `moqui-operator.socket` and sets `LimitCORE=0`; the server also turns core
 dumps off itself, and on Linux makes itself not dumpable (`PR_SET_DUMPABLE=0`, so another process of its user cannot
-read its memory) and locks the root key's page out of swap (`mlock`; a `LimitMEMLOCK` too low for it is logged). The
+read its memory; a server in the environment variable `MOQUI_AGENT_RUN`, which Dev AIDE gives an agent's command in a container, leaves that out with a warning, but for a `production` one, which takes it for an error) and locks the root key's page out of swap (`mlock`; a `LimitMEMLOCK` too low for it is logged). The
 server logs an error when it runs as root, since every child of it would be root too.
 
 #### Where secrets live
@@ -1970,6 +1976,11 @@ OpenSearch, and `podman/quadlet/` runs the single container as a systemd service
 (2222), and the image's health check asks `https://127.0.0.1:8443/health`. Everything is in
 [podman/README.md](../podman/README.md).
 
+On a dev instance `podman/build.sh --agent-image --chromium` makes the image that Dev Assist's specs run in
+([Dev-AIDE, The container for agents](tools/Dev-AIDE.md#the-container-for-agents)): make it on the server's own machine, and again
+after an upgrade of its system. Without it the specs run on the machine itself, and those of a worktree with changes ask
+first. On a shared dev server it is used once an administrator sets `dev-aide@agent-container` to `true`.
+
 ### Upgrading
 
 A Constitution document customized before the revision of Nov 28, 2026 (`runtime/conf/Constitution.json`, or an
@@ -2000,9 +2011,31 @@ organization's) keeps its old rule ids and holds on every rule; reset or edit it
 4. Start the server: `sudo systemctl start moqui`. The table check adds new tables and columns (`startup-add-missing`,
    which needs the database user's right to alter tables; without it, add each new column by hand before the upgrade:
    since the Runtime-Config release, `cluster_member.listener_summary`, `VARCHAR(255)`, `ClusterMember.listenerSummary`,
-   without which a member logs once that its listener summary is not written and goes on). New seed data is not
+   without which a member logs once that its listener summary is not written and goes on; since December 2026,
+   `git_repository.trusted_remote_url`, `TEXT` on Postgres and `VARCHAR(255)` on MySQL, `GitRepository.trustedRemoteUrl`,
+   without which no repository row is written). New seed data is not
    loaded on its own. To load it, stop the server, run `cd /opt/moqui && sudo -u moqui ./moqui load types=seed`, and start it
    again. Leave out `seed-initial`, whose rows the deployment may have changed since.
+
+   The framework's `GIT_REPOSITORY_ADMIN` and `WIKI_ANY_HTML` (Big-Reviews1 2.2) are such seed rows: on a database made
+   before them ADMIN holds neither until that seed load, so until then no one makes or repoints a drive's or a wiki
+   space's mirror or allows any HTML in a space.
+
+   Since Big-Reviews1 2.6 an internal note on an invoice, payment or order two of the organizations share is its writer's
+   organization's. The filters that hold it, the `NoteWriter` rows of Mantle's `data/10-seed/01OrganizationFilterSets.xml`
+   and of Marble's `data/ZmeMarbleErpSetupPermissionData.xml`, are seed data, so the seed load above adds them. Notes
+   written before keep the record's visibility. Also since then, a REST client or user that is not a system administrator
+   makes a payment from one of the organizations (`create#Payment`, `create#InvoicePayment`, `create#RefundPayment`,
+   `add#OrderPartPayment`) only Proposed or Promised, and only for an organization it works for; an incoming payment
+   received may still be recorded Delivered. Such a payment moves on by the reviewed services: a draft
+   (`create#PaymentDraft`) by `preview#PaymentState` and `change#PaymentState`, a bill's payment by a payment run or
+   `preview#Settlement` and `apply#Settlement`, and a refund by `preview#PaymentRefund` and `refund#ReviewedPayment`.
+
+   A repository mirror whose `remoteUrl` is not https or http (`file://`, ssh, `git@host:path`, a path; BOSS Code mirrors
+   from `create#Mirror` and `saveMirror`, drive and wiki mirrors take them) has no `trustedRemoteUrl` on a database made
+   before December 2026, so `fetch#AllGitRepositories` skips it, logging an error once per repository and URL, until a
+   holder of `GIT_REPOSITORY_ADMIN` (after that seed load) saves its URL again: System › Resource › Git Repositories, the
+   mirror's settings in BOSS, or the drive's or space's settings ([Attack-Surface-Git](security/Attack-Surface-Git.md)).
 
    For the record registry update, rename `user_recent_record.record_entity` to `record_entity_name`,
    keeping its primary key position. The home screen protocol still calls the parameter `recordEntity`.
@@ -2025,7 +2058,7 @@ organization's) keeps its old rule ids and holds on every rule; reset or edit it
    The two terminal tables are made again at the next start, keyed by the user's id; name the OS accounts again
    ([Terminal](ui/Terminal.md#os-accounts)).
 
-   Later in December 2026 (plans/Data-Model-Review.md, the third round of faults), on Postgres: the git object ids
+   Later in December 2026 (plans/archive/Data-Model-Review.md, the third round of faults), on Postgres: the git object ids
    wide enough for SHA-256 (the `git_*` tables are in the content database), the SMS day counts' key, and the login
    history keyed by an id of its own, its rows kept:
 
@@ -2085,6 +2118,37 @@ organization's) keeps its old rule ids and holds on every rule; reset or edit it
    DELETE FROM instance_preference WHERE setting_key IN ('instance.defaultLocale', 'instance.defaultTimeZone');
    DELETE FROM instance_setting WHERE setting_key IN ('instance.defaultLocale', 'instance.defaultTimeZone');
    ```
+
+   Since Big-Reviews1 4.1 (December 2026) the times MR Moqui added to the conf name their unit, with no alias:
+   `web-protection/ban@seconds` is `window-seconds` and `ban@duration` is `duration-seconds`; under `llm-facade`,
+   `endpoint@connect-timeout`, `a2a/push@timeout`, `a2a@blocking-wait`, `mcp@call-timeout`, `mcp@approval-wait` and
+   `gateway@timeout` each end in `-seconds`; and `dev-aide@git-network-timeout` is `git-network-timeout-seconds`. The
+   values carry over. A conf file or an environment name (`moqui_conf__llm_facade__mcp__approval_wait`) that still sets
+   an old name is refused at boot, naming the new one: rename it in a component's `MoquiConf.xml`, `runtime/conf` and
+   `.env`.
+
+   Since Big-Reviews1 4.2 (mid December 2026) `AgentConversation.searchText` and `AgentSkill.body` are `text-very-long`,
+   no longer `text-fts`, and a `like` on any field is SQL `LIKE`. On Postgres the generated full-text columns and their
+   GIN indexes stay on a database made before, unread, and the schema compare lists the columns as extra; on MySQL the
+   FULLTEXT indexes stay. Drop them by hand when convenient (each a rewrite of a small table):
+
+   ```sql
+   -- Postgres
+   ALTER TABLE agent_conversation DROP COLUMN search_text_tsv;
+   ALTER TABLE agent_skill DROP COLUMN body_tsv;
+   ```
+
+   On MySQL, `SHOW INDEX FROM agent_conversation` and `agent_skill` name the FULLTEXT indexes to `DROP INDEX`.
+
+   The data model review's second batch (late December 2026) renames and moves fields of the framework's own entities
+   (the retry, lease, expiry, hash and JSON names, running state moved to companion rows such as `VoiceTrunkState`,
+   `MeshRadioState`, `EmailAccountSync` and `UserLoginKeyUse`, and `enabled`/`active` inverted to `disabled`). The
+   table check only adds the new columns beside the old ones: an old `enabled` stays unread, and the new `disabled` is
+   empty, so every row that was off turns on. There is no conversion: a database made before this batch, all of them
+   development, test or demo databases (plans/archive/Data-Model-Review.md R28), is cleaned and loaded again. An edge node and
+   its central server, and a mail edge node and the server it reports to, are upgraded in lockstep: the replicated
+   `voiceTrunks` and `voiceFallbacks` sets and the full-mailbox mark (`EmailAccountSync.quotaFullDate`) carry the new
+   names.
 
 A deploy marker for the dashboards can be posted from the upgrade script ([Monitoring](tools/Monitoring.md#deploy-markers-and-annotations)).
 
@@ -3175,7 +3239,7 @@ every package; the manager's end needs `instances` too). The instance opens no p
 - **Pairing.** A provision gives the new container its one-time token as the file `/run/secrets/moqui-pairing-token`
   (`manage@token-file`), never in its environment, labels or command. It works once, within 15 minutes, for that
   instance only: the manager finds the row by the token's SHA-256, checks it in constant time, clears it, and pins the
-  instance's link key and bundle key on the row (`linkKeyFingerprint`, `linkBundleKey`). An instance the manager did
+  instance's link key and bundle key on the row (`linkKeyHash`, `linkBundleKey` on `AppInstancePairing`). An instance the manager did
   not make (an existing server being adopted) pairs with a code made on its page in System › Instances (*Make a pairing
   code*, `create#InstancePairingCode`), shown once with the manager's address and link key fingerprint; on the instance
   `org.moqui.dev.InstanceLinkServices.pair#Manager` (`url`, `pin`, `code`, INSTANCE_ADMIN) pairs and dials. What the
@@ -3198,7 +3262,7 @@ every package; the manager's end needs `instances` too). The instance opens no p
   runs only on a link whose "unsealed" the manager took: it unsealed the instance on that link by transit, or the
   instance proved on it that it holds its root key, by a signature over the link's generation and a challenge of the
   manager's with an Ed25519 key derived from the root key (`moqui_core::seal::unsealed_proof_seed`), whose public half
-  the manager pinned (`AppInstance.unsealProofKey`). A claim with neither is taken as sealed, and the command is refused
+  the manager pinned (`AppInstanceSeal.unsealProofKey`). A claim with neither is taken as sealed, and the command is refused
   ("taken as sealed"). The manager pins that key from the root key it unwraps at a transit unseal (`unsealProofTrust`
   transit); for an environment whose method it does not unseal (tpm, passphrase, shamir) it takes the key the instance
   gives on its first unsealed link (first-use: nothing the manager holds checks that first one, so whoever held a new
@@ -3492,7 +3556,10 @@ whose `component-dir` is not named `components` (Moqui Java's `runtime/component
 | Hazelcast for a cluster | The shared database and HTTPS between members |
 | `JAVA_TOOL_OPTIONS` heap sizing | No JVM, so no heap to size |
 
-Component and data changes for a Java deployment are in [Moqui-Java-Migration.md](dev/Moqui-Java-Migration.md).
+Component and data changes for a Java deployment are in [Moqui-Java-Migration.md](dev/Moqui-Java-Migration.md). A Java
+database is not upgraded in place: it is frozen, rehearsed with `./moq import-rehearsal` and imported into a clean target
+([Moving a Moqui Java database](dev/Moqui-Java-Migration.md#moving-a-moqui-java-database)), with the write cutoff and the
+recovery of [The cutover](dev/Moqui-Java-Migration.md#the-cutover).
 
 ## Directory layout
 

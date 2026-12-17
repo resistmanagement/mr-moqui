@@ -154,7 +154,8 @@ Enumerations, statuses, geos and units for drop-downs and checks.
 | `find#StatusItem` | `statusTypeId*` → `statusItemList` |
 | `find#StatusFlowTransitionToDetail` | `statusId*`, `statusFlowId` → `statusDetailList`: the statuses a record may go to |
 | `get#GeoRegionsForDropDown` | `geoId`, `geoAssocTypeEnumId`, `geoTypeEnumId`, `term` → `resultList` |
-| `convert#Uom` | `uomId*`, `toUomId*`, `amount*`, `effectiveDate` → `convertedAmount`, by the `UomConversion` records |
+| `get#UomConversionFactor` | `uomId*`, `toUomId*`, `effectiveDate` → `factor`, `offset`, `uomConversionId`, `reverse`, `fromDate`, `conversion` (the row): the `UomConversion` in effect, the direct row else the inverse one (`reverse`), the latest start and then the greater id; the row's own factor and offset, not inverted; all empty when no row relates the units, a factor of 1 for the same unit. It refuses nothing, so a caller keeps its own refusal and rounding |
+| `convert#Uom` | `uomId*`, `toUomId*`, `amount*`, `effectiveDate` → `convertedAmount`, by `get#UomConversionFactor`; refuses units no row relates |
 | `noop` | Nothing; a job or a transition that needs a service name |
 
 Also `create#` and `update#UomConversion`, and `echo#Data` for tests.
@@ -639,6 +640,7 @@ LLM tasks, agent runs, approvals, triggers, skills and the administration of mod
 | `AgentTriggerServices.store#AgentTrigger`, `fire#AgentTrigger` | `agentId`, `triggerTypeEnumId`, `cronExpression`, `dataDocumentId`, `instructions` → `triggerId`; `runId` |
 | `AgentAdminServices.check#LlmQuota` | `userId`, `scope` → `withinQuota`, `reason`, `usedTokens`, `maxTokens` |
 | `AgentAdminServices.get#EffectiveConfig`, `test#Endpoint` | → `enabled`, `endpointList`, `modelList`, `bindingList`; `ok`, `latencyMs` |
+| `AgentAdminServices.get#AgentModels` | `agentId*` → `modelList`: the model the agent would run on now, on its own and as a worker of each agent that calls it |
 
 Each `run#` task also takes `async` (answers `taskId`), `webhookUrl` and `allowInTransaction`. `AgentServices.get#UserFacts` is the interface of a user-facts provider. `AgentEvalServices` scores runs and runs experiments over datasets; `RemoteAgentServices` stores remote A2A agents and MCP servers.
 

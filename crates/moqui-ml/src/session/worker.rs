@@ -33,12 +33,13 @@ use quickjs_oxide::engine::api::core::{
 };
 
 use super::convert::{
-    exception_text, f32s_to_js, get, i16s_to_js, js_array, js_f32s, js_to_json, json_to_js, kind_of, string,
+    exception_text, f32s_to_js, get, i16s_to_js, js_array, js_f32s, js_to_json, json_to_js, kind_of, set_files, string,
     texts_to_js, type_error, Scale,
 };
 use super::reply::{Reply, Sent};
 use super::{
-    Chunk, Classification, ErrorKind, Event, Mode, Pcm, Request, Response, SessionError, SpeechEvent, Transcript,
+    Aside, Chunk, Classification, ErrorKind, Event, GpuHeld, Mode, Pcm, Request, Response, SessionError, SpeechEvent,
+    Transcript,
 };
 use crate::js::{self, LogLevel, MlEnv};
 
@@ -206,6 +207,88 @@ pub(super) enum ToWorker {
     /// The caller let the session go: drop its stream, give the model a fresh state (`reset(model)` when the script
     /// has one, `load` again otherwise), then tell the engine through `Start::released`.
     Release,
+    /// Have the model free `bytes` of the GPU `device` for another's load (the script's `make_room`), then answer. A
+    /// running call waits for it, between two of its steps.
+    MakeRoom {
+        device: String,
+        bytes: u64,
+        done: Sender<Result<(), String>>,
+    },
+    /// Have the model take back what it gave of `device` (the script's `move_back`, a part at a time, running calls' steps
+    /// between them), as long as the engine lets each part go ([`Start::may_go_back`]).
+    MoveBack { device: String },
+}
+
+/// The speech calls running on each GPU. A GPU runs the work of all its models in turn, so a prompt's pieces, each a
+/// large part of a second, would hold up every one of a speech model's many small steps: a model that steps several
+/// calls holds its prompts back meanwhile ([`batched`]).
+#[derive(Default)]
+pub(super) struct Speech {
+    running: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    ended: std::sync::Condvar,
+}
+
+impl Speech {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, usize>> {
+        self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A call of `mode` on `gpu`, until the last of its guard goes; none for one that is not speech or not on a GPU.
+    pub(super) fn begin(self: &Arc<Self>, mode: Mode, gpu: Option<&str>) -> Option<Rc<Speaking>> {
+        let gpu = gpu.filter(|_| matches!(mode, Mode::Stt | Mode::Tts | Mode::Vad))?;
+        self.count(gpu, true);
+        Some(Rc::new(Speaking(Arc::clone(self), gpu.to_string())))
+    }
+
+    /// A call on `gpu` runs, or it ended.
+    fn count(&self, gpu: &str, runs: bool) {
+        let mut running = self.lock();
+        let calls = running.entry(gpu.to_string()).or_default();
+        *calls = if runs { *calls + 1 } else { calls.saturating_sub(1) };
+        if *calls == 0 {
+            running.remove(gpu);
+            self.ended.notify_all();
+        }
+    }
+
+    /// Whether a speech call runs on one of `gpus`.
+    pub(super) fn running(&self, gpus: &[String]) -> bool {
+        let running = self.lock();
+        gpus.iter().any(|gpu| running.contains_key(gpu))
+    }
+
+    /// Waits while a speech call runs on one of `gpus`, for at most `limit`.
+    pub(super) fn give_way(&self, gpus: &[String], limit: Duration) {
+        let until = Instant::now() + limit;
+        let mut running = self.lock();
+        while gpus.iter().any(|gpu| running.contains_key(gpu)) {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            running = self
+                .ended
+                .wait_timeout(running, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// A speech call that runs ([`Speech::begin`]).
+pub(super) struct Speaking(Arc<Speech>, String);
+
+impl Speaking {
+    /// The call waits for its caller to take what it made (`true`), and nothing of it runs; or it goes on.
+    pub(super) fn waits(&self, waits: bool) {
+        self.0.count(&self.1, !waits);
+    }
+}
+
+impl Drop for Speaking {
+    fn drop(&mut self) {
+        self.0.count(&self.1, false);
+    }
 }
 
 /// What a session thread needs to start.
@@ -234,8 +317,18 @@ pub(super) struct Start {
     pub logger: ScriptLogger,
     /// Its engine's `ml@map-weights` ([`MlEnv::map_weights`]).
     pub map_weights: bool,
+    /// The engine's speech calls, this session's among them where it is one of speech on the GPU `gpu`.
+    pub speech: Arc<Speech>,
+    pub gpu: Option<String>,
     /// Called after a release with whether the session can serve again.
     pub released: Released,
+    /// Called with what the model holds now, after a release and after it gave or took back room.
+    pub holds: Holds,
+    /// Asked before a part goes back to a GPU: the bytes that are to stay free there beside it, or `None` where it is to
+    /// stay in RAM now (another model loads there, or the room went). The part's place is taken until [`Start::holds`].
+    pub may_go_back: MayGoBack,
+    /// What the other models will take of each GPU's free memory, for a model that places itself ([`MlEnv::others`]).
+    pub others: Vec<(String, i64)>,
 }
 
 /// Where a session's `ec.logger` writes.
@@ -244,12 +337,20 @@ pub(super) type ScriptLogger = Arc<dyn Fn(LogLevel, &str) + Send + Sync>;
 /// The engine's hook for a finished release.
 pub(super) type Released = Box<dyn Fn(bool) + Send>;
 
+/// The engine's hook for what a loaded model holds now.
+pub(super) type Holds = Box<dyn Fn(Held) + Send>;
+
+/// The engine's answer to a part that would go back to a GPU.
+pub(super) type MayGoBack = Box<dyn Fn(&str) -> Option<u64> + Send>;
+
 /// A session's runtime and the script's objects; the runtime drops last.
 struct Loaded {
     context: Context,
     script: ObjectRef,
     model: Value,
     stream: Option<ObjectRef>,
+    /// The files its load left out ([`checked_source`]).
+    left_out: Vec<String>,
     runtime: Runtime,
 }
 
@@ -277,7 +378,7 @@ pub(super) fn run(
             }
             let _ = loaded.send(Ok(LoadedAs {
                 places: start.batch,
-                mapped_bytes: mapped_of(&session),
+                held: held_of(&session),
             }));
             session
         }
@@ -320,8 +421,21 @@ pub(super) fn run(
                 if !fresh {
                     control.mark_dead();
                 }
+                (start.holds)(held_of(&session));
                 (start.released)(fresh);
                 if !fresh {
+                    return;
+                }
+            }
+            ToWorker::MakeRoom { device, bytes, done } => {
+                let _ = done.send(make_room(&session, &start, &control, &device, bytes));
+                if control.dead() {
+                    return;
+                }
+            }
+            ToWorker::MoveBack { device } => {
+                while move_back(&session, &start, &control, &device) {}
+                if control.dead() {
                     return;
                 }
             }
@@ -403,15 +517,26 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The checks before anything runs: the catalog's hashes of the model's files (memoized by file identity, so a file
 /// copied in by hand is checked once before its first use), and the script's confirmed hash.
-fn checked_source(start: &Start) -> Result<String, ErrorKind> {
+///
+/// A vision tower that is not the catalog's is logged and named, for the load to leave out: the model answers text
+/// without it.
+fn checked_source(start: &Start) -> Result<(String, Vec<String>), ErrorKind> {
+    let mut left_out = Vec::new();
     for (file, expected) in &start.file_sha256 {
         let path = start.dir.join(file);
-        let actual = crate::store::sha256_memo(&path).map_err(|e| ErrorKind::Load(e.to_string()))?;
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(ErrorKind::Load(format!(
-                "{file}: SHA-256 {actual} is not the catalog's {expected}; verify the model"
-            )));
+        let why = match crate::store::sha256_memo(&path) {
+            Ok(actual) if actual.eq_ignore_ascii_case(expected) => continue,
+            Ok(actual) => format!("{file}: SHA-256 {actual} is not the catalog's {expected}; verify the model"),
+            Err(error) => error.to_string(),
+        };
+        if !moqui_ml_proto::types::is_tower(file) {
+            return Err(ErrorKind::Load(why));
         }
+        (start.logger)(
+            LogLevel::Error,
+            &format!("the vision tower is left out, so the model sees no images: {why}"),
+        );
+        left_out.push(file.clone());
     }
     let shown = start.script.display();
     let bytes = std::fs::read(&start.script).map_err(|e| ErrorKind::Load(format!("{shown}: {e}")))?;
@@ -424,11 +549,12 @@ fn checked_source(start: &Start) -> Result<String, ErrorKind> {
             )));
         }
     }
-    String::from_utf8(bytes).map_err(|e| ErrorKind::Load(format!("{shown}: {e}")))
+    let source = String::from_utf8(bytes).map_err(|e| ErrorKind::Load(format!("{shown}: {e}")))?;
+    Ok((source, left_out))
 }
 
 fn load(start: &Start, control: &Arc<Control>) -> Result<Loaded, ErrorKind> {
-    let source = checked_source(start)?;
+    let (source, left_out) = checked_source(start)?;
     let options = RuntimeOptions {
         heap: HeapLimits {
             max_bytes: start.heap_bytes,
@@ -443,6 +569,7 @@ fn load(start: &Start, control: &Arc<Control>) -> Result<Loaded, ErrorKind> {
         logger: Arc::clone(&start.logger),
         lib_roots: start.lib_roots.clone(),
         map_weights: start.map_weights,
+        others: start.others.clone(),
     };
     js::install(&mut context, env).map_err(|e| ErrorKind::Load(format!("installing ec: {e}")))?;
     let filename = start.script.display().to_string();
@@ -455,12 +582,13 @@ fn load(start: &Start, control: &Arc<Control>) -> Result<Loaded, ErrorKind> {
             kind_of(&mut context.clone(), &value)
         )));
     };
-    let model = call_load(&runtime, &context, &script, start, control)?;
+    let model = call_load(&runtime, &context, &script, start, &left_out, control)?;
     Ok(Loaded {
         context,
         script,
         model,
         stream: None,
+        left_out,
         runtime,
     })
 }
@@ -471,12 +599,13 @@ fn call_load(
     context: &Context,
     script: &ObjectRef,
     start: &Start,
+    left_out: &[String],
     control: &Control,
 ) -> Result<Value, ErrorKind> {
     let filename = start.script.display().to_string();
     let mut cx = context.clone();
     let load = function(&mut cx, script, "load").map_err(|e| ErrorKind::Load(format!("{filename}: {e}")))?;
-    let weights = weights_value(&mut cx, start).map_err(ErrorKind::Load)?;
+    let weights = weights_value(&mut cx, start, left_out).map_err(ErrorKind::Load)?;
     let conf = json_to_js(&mut cx, &start.settings).map_err(ErrorKind::Load)?;
     let model = cx
         .call(&load, Value::Object(script.clone()), &[weights, conf])
@@ -503,23 +632,128 @@ fn places_of(session: &Loaded, asked: usize) -> usize {
 pub(super) struct LoadedAs {
     /// The sessions it holds at once ([`places_of`]).
     pub places: usize,
-    /// What its load mapped from its files, when its model says (`mapped_bytes`: Qwen4's, from the plan it loaded
-    /// with); `None` keeps the engine's figure from the files' headers.
-    pub mapped_bytes: Option<u64>,
+    pub held: Held,
 }
 
-/// The loaded model's `mapped_bytes`, when it gives a number.
-fn mapped_of(session: &Loaded) -> Option<u64> {
+/// What a loaded model holds now, as its script's `held(model)` says it (Qwen4's); nothing from a script without one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Held {
+    /// What it keeps of its files as mapped pages; `None` keeps the engine's figure from the files' headers.
+    pub mapped_bytes: Option<u64>,
+    /// What it holds on each GPU, for a model that places itself.
+    pub gpus: Vec<GpuHeld>,
+    /// What it moved to RAM for want of room on its GPUs.
+    pub aside: Option<Aside>,
+    /// What its conversations kept in RAM take.
+    pub parked: u64,
+}
+
+/// The script's `held(model)`: `{mapped_bytes, parked, gpus: [{device, bytes, movable, steps, back}], aside: {layers, of,
+/// rate, rate_before}}`, each where it is so.
+fn held_of(session: &Loaded) -> Held {
     let mut cx = session.context.clone();
-    get(&mut cx, &session.model, "mapped_bytes")
+    let Ok(held) = function(&mut cx, &session.script, "held") else {
+        return Held::default();
+    };
+    let value = cx
+        .call(
+            &held,
+            Value::Object(session.script.clone()),
+            std::slice::from_ref(&session.model),
+        )
         .ok()
-        .and_then(|value| match value {
-            Value::Int(n) => Some(f64::from(n)),
-            Value::Float(f) => Some(f),
-            _ => None,
+        .and_then(|value| js_to_json(&mut cx, &value).ok())
+        .unwrap_or_default();
+    let bytes = |value: &serde_json::Value, key: &str| {
+        let n = value.get(key)?.as_f64()?;
+        (n >= 0.0).then_some(n as u64)
+    };
+    let gpu = |value: &serde_json::Value| {
+        Some(GpuHeld {
+            device: value.get("device")?.as_str()?.to_string(),
+            bytes: bytes(value, "bytes")?,
+            movable: bytes(value, "movable").unwrap_or(0),
+            steps: bytes(value, "steps").unwrap_or(0),
+            back: bytes(value, "back").unwrap_or(0),
         })
-        .filter(|n| n.is_finite() && *n >= 0.0)
-        .map(|n| n as u64)
+    };
+    let aside = value.get("aside").and_then(|aside| {
+        Some(Aside {
+            layers: bytes(aside, "layers").filter(|&n| n > 0)? as usize,
+            of: bytes(aside, "of").unwrap_or(0) as usize,
+            rate: bytes(aside, "rate"),
+            rate_before: bytes(aside, "rate_before"),
+            model: None,
+        })
+    });
+    Held {
+        mapped_bytes: bytes(&value, "mapped_bytes"),
+        parked: bytes(&value, "parked").unwrap_or(0),
+        gpus: value
+            .get("gpus")
+            .and_then(serde_json::Value::as_array)
+            .map(|gpus| gpus.iter().filter_map(gpu).collect())
+            .unwrap_or_default(),
+        aside,
+    }
+}
+
+/// The script's `name(model, device, bytes)`, its value as JSON; then the engine is told what the model holds.
+fn about_room(
+    session: &Loaded,
+    start: &Start,
+    control: &Control,
+    name: &str,
+    device: &str,
+    bytes: u64,
+) -> Result<serde_json::Value, String> {
+    let mut cx = session.context.clone();
+    let callable = function(&mut cx, &session.script, name)?;
+    control.start(control.next_seq(), start.load_timeout);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let device = string(&mut cx, device)?;
+        let args = [session.model.clone(), device, Value::from(bytes as f64)];
+        let value = cx
+            .call(&callable, Value::Object(session.script.clone()), &args)
+            .map_err(|e| error_text(&mut cx, control, e))?;
+        js_to_json(&mut cx, &value)
+    }));
+    control.finish();
+    let value = outcome.unwrap_or_else(|panic| {
+        control.mark_dead();
+        Err(panic_text(&panic))
+    });
+    if !control.dead() {
+        (start.holds)(held_of(session));
+    }
+    value
+}
+
+/// [`ToWorker::MakeRoom`], its failure logged too.
+fn make_room(session: &Loaded, start: &Start, control: &Control, device: &str, bytes: u64) -> Result<(), String> {
+    match about_room(session, start, control, "make_room", device, bytes) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let text = format!("'{}' made no room on {device} for another model: {error}", start.model);
+            (start.logger)(LogLevel::Warn, &text);
+            Err(error)
+        }
+    }
+}
+
+/// A part of [`ToWorker::MoveBack`]; whether something moved, so more may.
+fn move_back(session: &Loaded, start: &Start, control: &Control, device: &str) -> bool {
+    let Some(keep) = (start.may_go_back)(device) else {
+        return false;
+    };
+    match about_room(session, start, control, "move_back", device, keep) {
+        Ok(moved) => moved == serde_json::Value::Bool(true),
+        Err(error) => {
+            let text = format!("'{}' did not go back to {device}: {error}", start.model);
+            (start.logger)(LogLevel::Warn, &text);
+            false
+        }
+    }
 }
 
 /// A fresh model state for the next caller: `reset(model)` when the script has it, else `load` again (cheap by the
@@ -541,7 +775,14 @@ fn reset(session: &mut Loaded, start: &Start, control: &Control) -> Result<(), E
         }
         return Ok(());
     }
-    session.model = call_load(&session.runtime, &session.context, &session.script, start, control)?;
+    session.model = call_load(
+        &session.runtime,
+        &session.context,
+        &session.script,
+        start,
+        &session.left_out,
+        control,
+    )?;
     Ok(())
 }
 
@@ -555,9 +796,9 @@ fn error_text(js: &mut impl Js, control: &Control, err: RuntimeError) -> String 
 /// `{dir, files: {"<relative path>": "<absolute path>"}, working_bytes}`: the model's directory and its files by the
 /// catalog's names, which `ec.ml.load` and `ec.ml.tokenizer` open (only inside `dir`), and the working memory its
 /// admission counted (what a chat script keeps its conversations' caches within).
-fn weights_value(js: &mut impl Js, start: &Start) -> Result<Value, String> {
+fn weights_value(js: &mut impl Js, start: &Start, left_out: &[String]) -> Result<Value, String> {
     let mut files = serde_json::Map::new();
-    for file in &start.files {
+    for file in start.files.iter().filter(|file| !left_out.contains(file)) {
         files.insert(
             file.clone(),
             serde_json::Value::String(start.dir.join(file).display().to_string()),
@@ -663,17 +904,28 @@ fn call(
         }
         _ => {
             let callable = function(&mut cx, &script, request.function()).map_err(contract)?;
-            let args = arguments(&mut cx, &request, options, model).map_err(contract)?;
+            let args = arguments(&mut cx, &request, options, model, None).map_err(contract)?;
             (callable, Value::Object(script), args)
         }
     };
     let frames = Rc::new(Cell::new(0usize));
     let stopped = Rc::new(Cell::new(false));
+    // until this returns, less the time it waits for a caller slow to take its frames
+    let speaking = start.speech.begin(start.mode, start.gpu.as_deref());
     // The callback's way to the caller, taken away when the call returns: a callback the script kept is inert.
     let channel = Rc::new(RefCell::new(Some(reply.clone())));
     let mut args = args;
     if matches!(request, Request::Speak { .. } | Request::Generate { .. }) {
-        let callback = stream_callback(&mut cx, &request, &channel, control, &frames, &stopped).map_err(contract)?;
+        let callback = stream_callback(
+            &mut cx,
+            &request,
+            &channel,
+            control,
+            &frames,
+            &stopped,
+            speaking.as_ref(),
+        )
+        .map_err(contract)?;
         args.push(callback);
     }
     let result = cx
@@ -758,6 +1010,7 @@ fn arguments(
     request: &Request,
     options: &serde_json::Value,
     model: Value,
+    time: Option<Duration>,
 ) -> Result<Vec<Value>, String> {
     let opts = |cx: &mut Context, own: serde_json::Value| json_to_js(cx, &merged(options, own));
     Ok(match request {
@@ -789,8 +1042,28 @@ fn arguments(
             string(cx, text)?,
             opts(cx, serde_json::json!({"voice": voice, "rate": rate}))?,
         ],
-        Request::Generate { messages, options: own } => {
-            vec![model, json_to_js(cx, messages)?, opts(cx, own.clone())?]
+        Request::Generate {
+            messages,
+            options: own,
+            images,
+        } => {
+            // checked here for every caller: the helper's API, the protocol and this process
+            moqui_ml_proto::image::check(images.iter().map(Vec::len))?;
+            moqui_ml_proto::image::check_parts(messages, images.len())?;
+            let mut own = merged(options, own.clone());
+            if let Some(own) = own.as_object_mut() {
+                // the images are the request's files alone, never what its options say, and the time it has the worker's
+                own.remove("images");
+                own.remove("time_ms");
+                if let Some(time) = time {
+                    own.insert("time_ms".to_string(), serde_json::json!(time.as_millis() as u64));
+                }
+            }
+            let options = json_to_js(cx, &own)?;
+            if !images.is_empty() {
+                set_files(cx, &options, "images", images)?;
+            }
+            vec![model, json_to_js(cx, messages)?, options]
         }
         Request::Labels | Request::Voices | Request::Info => vec![model],
         Request::Push { .. } | Request::Finish => Vec::new(),
@@ -807,8 +1080,11 @@ fn stream_callback(
     control: &Arc<Control>,
     count: &Rc<Cell<usize>>,
     stopped: &Rc<Cell<bool>>,
+    speaking: Option<&Rc<Speaking>>,
 ) -> Result<Value, String> {
     let speak = matches!(request, Request::Speak { .. });
+    // the speech call itself holds it: a script may keep the callback
+    let speaking = speaking.map(Rc::downgrade);
     let channel = Rc::clone(channel);
     let count = Rc::clone(count);
     let stopped = Rc::clone(stopped);
@@ -846,7 +1122,12 @@ fn stream_callback(
                 // the deadline still ends the wait
                 let reply = channel.borrow().clone();
                 let sent = reply.map_or(Sent::Gone, |reply| {
-                    reply.chunk(chunk, || control.stopped() || control.reason().is_some())
+                    let waits = |waits| {
+                        if let Some(speaking) = speaking.as_ref().and_then(std::rc::Weak::upgrade) {
+                            speaking.waits(waits);
+                        }
+                    };
+                    reply.chunk(chunk, || control.stopped() || control.reason().is_some(), waits)
                 });
                 // a deadline or a close that ended the wait interrupts the script as it goes on
                 if sent == Sent::Gone || control.stopped() {

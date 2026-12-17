@@ -99,13 +99,14 @@ pub(super) fn change(caller: &Caller, params: &Params) -> Answer {
     match params.text("kind").as_deref() {
         Some("name") => return change_name(caller, params),
         Some("turns") => return change_turns(caller, params),
+        Some("screens") => return change_screens(caller, params),
         _ => {}
     }
     let kind = params
         .text("kind")
         .as_deref()
         .and_then(Kind::parse)
-        .ok_or_else(|| DrawerError::invalid("kind is tool, permission, authz, name or turns"))?;
+        .ok_or_else(|| DrawerError::invalid("kind is tool, permission, authz, name, turns or screens"))?;
     let on = params
         .flag("on")
         .ok_or_else(|| DrawerError::invalid("on (true or false) is required"))?;
@@ -164,6 +165,15 @@ fn change_turns(caller: &Caller, params: &Params) -> Answer {
         turns.map(|turns| turns.to_string()).as_deref(),
     )
     .map_err(|error| DrawerError::invalid(error.to_string()))?;
+    read(caller, params)
+}
+
+/// `POST settings` with `kind` `screens`: `value` is how Assist sees screens ([`crate::sees::clean`]: `text`, `page` or
+/// `auto`; 400 otherwise), and empty goes back to text. Answers as the read does.
+fn change_screens(caller: &Caller, params: &Params) -> Answer {
+    let sees = crate::sees::clean(&params.text("value").unwrap_or_default()).map_err(DrawerError::invalid)?;
+    moqui_core::user::set_preference(crate::sees::PREFERENCE, sees)
+        .map_err(|error| DrawerError::invalid(error.to_string()))?;
     read(caller, params)
 }
 
@@ -296,7 +306,13 @@ fn tool_rows(caller: &Caller, chosen: &Chosen) -> Result<Vec<ToolRow>, DrawerErr
     let user_id = caller.user_id.clone();
     let rows = run::narrow::on_own_context(&caller.factory, &username, None, || {
         let role_groups = agent.role_groups();
-        let mut rows: Vec<ToolRow> = tools::offered(&caps, PromptVariant::Standard, &policy, &role_groups, &[])
+        let own = tools::tasks::of_agent(facade, agent, &policy, false);
+        let caps = if own.is_empty() {
+            caps.clone()
+        } else {
+            caps.clone().with([tools::caps::WORKERS])
+        };
+        let mut rows: Vec<ToolRow> = tools::offered(&caps, PromptVariant::Standard, &policy, &role_groups, &own)
             .iter()
             .map(|offered| {
                 let spec = offered.tool.spec();
@@ -304,8 +320,12 @@ fn tool_rows(caller: &Caller, chosen: &Chosen) -> Result<Vec<ToolRow>, DrawerErr
                     name: spec.name.clone(),
                     kind: "builtin",
                     // a read tool that holds the writes it proposes for the user's approval (the screen tool's saves,
-                    // run_tool's write services) is shown as such, not as a plain read; ask pauses only for a question
-                    classification: if spec.may_pause && spec.name != "ask" {
+                    // run_tool's write services) is shown as such, not as a plain read; ask pauses only for a question, and the
+                    // tools of workers for their end
+                    classification: if spec.may_pause
+                        && spec.name != "ask"
+                        && !spec.needs.iter().any(|need| need == tools::caps::WORKERS)
+                    {
                         "writes after approval"
                     } else {
                         spec.classification.as_str()
@@ -448,6 +468,8 @@ fn answer(caller: &Caller, chosen: &Chosen, withheld: &Withheld) -> Answer {
                     .collect::<Vec<_>>(),
                 "ceiling": llm.conf().limits.user_max_steps,
             },
+            // how Assist sees screens, for the drawer alone: the terminal client has no page of the browser's
+            "screens": {"value": crate::sees::of(&caller.user_id), "choices": crate::sees::CHOICES},
             "surfaces": surfaces,
         },
         "off": {"tools": off(&tools), "permissions": off(&permissions), "authorizations": off(&authorizations)},

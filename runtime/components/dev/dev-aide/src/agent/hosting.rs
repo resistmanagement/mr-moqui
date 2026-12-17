@@ -121,6 +121,7 @@ impl Default for HostingTool {
         .needs(&[caps::DEV]);
         spec.may_pause = true;
         spec.lazy = true;
+        spec.goes_out = true;
         Self(spec)
     }
 }
@@ -483,6 +484,7 @@ pub fn card(args: &Json) -> Result<ApprovalRequest, ToolError> {
         label: label.to_string(),
         current: String::new(),
         proposed: proposed.to_string(),
+        ..ChangeRow::default()
     };
     let text = |key: &str| arg(args, key).unwrap_or("").to_string();
     let (summary, changes, kept) = match action {

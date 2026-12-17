@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::plan::{self, Plan, PlanCard};
+use super::tool;
 
 const PAUSED: [&str; 2] = ["TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED"];
 const ENDED: [&str; 4] = [
@@ -94,9 +95,10 @@ pub struct Run {
 }
 
 impl Run {
-    /// Paused for its user; one that waits for a command goes on by itself.
+    /// Paused for its user; one that waits for a command, its workers, or a page in the browser, goes on by itself.
     pub fn waits_for_user(&self) -> bool {
-        is_paused(&self.state) && !matches!(self.pause_kind.as_str(), "wait" | "AgpsWait")
+        let alone = ["wait", "AgpsWait", "page", "AgpsPage", "worker", "AgpsWorker"];
+        is_paused(&self.state) && !alone.contains(&self.pause_kind.as_str())
     }
 }
 
@@ -106,6 +108,23 @@ pub struct Change {
     pub label: String,
     pub current: String,
     pub proposed: String,
+    /// A value a screen's tool is given, not a change of one.
+    pub given: bool,
+    /// Where such a value comes from when the call does not give it.
+    pub origin: String,
+}
+
+impl Change {
+    /// A card's line of it: `Status: Open → Closed`. Of a proposal of several lines, as what a file changes, the first with
+    /// how many more there are.
+    pub fn line(&self) -> String {
+        let shown = |value: &str| match value.split_once('\n') {
+            Some((first, rest)) => format!("{first} (… {} more lines, in the web app)", rest.lines().count()),
+            None if value.is_empty() => "(empty)".to_string(),
+            None => value.to_string(),
+        };
+        format!("{}: {} → {}", self.label, shown(&self.current), shown(&self.proposed))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -123,6 +142,8 @@ pub struct Approval {
     pub plan: Option<PlanCard>,
     /// Why Auto-approve asks for it, or empty.
     pub auto: String,
+    /// The card of a screen's tool or of a landing, for [`super::tool::card_lines`].
+    pub tool: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -263,8 +284,10 @@ pub struct Thread {
     /// The modes there are, once the server said it; empty for none.
     pub modes: Option<Vec<String>>,
     pub plan: Option<Plan>,
-    /// The call Auto-approve denied last and why: its approval's id and the reason, until it is allowed once.
+    /// The call Auto-approve denied last: its approval's id, and the call's line with the reason, until it is allowed once.
     pub denied: Option<(String, String)>,
+    /// The last call of a screen's tool that can be taken back: its id and its line.
+    pub undo: Option<(String, String)>,
 }
 
 /// How a call went that the mode refused: Plan (the error code `plan_mode`), or Auto-approve (`auto_denied`). Nothing
@@ -351,6 +374,8 @@ fn approval_of(card: &Value, run_id: &str) -> Approval {
                     .unwrap_or_else(|| text(change, "field")),
                 current: text(change, "current"),
                 proposed: text(change, "proposed"),
+                given: text(card, "targetKind") == "screen-tool",
+                origin: text(change, "origin"),
             })
             .collect(),
         status: Some(text(card, "status"))
@@ -359,6 +384,7 @@ fn approval_of(card: &Value, run_id: &str) -> Approval {
         can_edit: card.get("canEdit").and_then(Value::as_bool).unwrap_or(false),
         plan: PlanCard::of(card),
         auto: card.get("auto").map(|auto| text(auto, "reason")).unwrap_or_default(),
+        tool: matches!(text(card, "targetKind").as_str(), "screen-tool" | "landing").then(|| card.clone()),
     }
 }
 
@@ -472,7 +498,10 @@ impl Thread {
                         arguments: text(part, "arguments"),
                         status: text(part, "status"),
                         brief: String::new(),
-                        auto: part.get("approval").and_then(plan::auto_line).unwrap_or_default(),
+                        auto: part
+                            .get("approval")
+                            .and_then(|approval| plan::auto_line(approval).or_else(|| tool::step_line(approval)))
+                            .unwrap_or_default(),
                     })),
                     _ => None,
                 })
@@ -486,14 +515,25 @@ impl Thread {
                 parts,
             });
         }
+        self.undo = list(json, "items")
+            .flat_map(|item| list(item, "parts"))
+            .filter(|part| text(&part["approval"], "takeBack") == "open")
+            .last()
+            .map(|part| (text(part, "toolCallId"), text(&part["approval"], "summary")));
         // the last call Auto-approve denied, unless it was allowed once
         self.denied = list(json, "items")
             .flat_map(|item| list(item, "parts"))
-            .filter_map(|part| part.get("approval"))
-            .filter(|approval| plan::auto_line(approval).is_some() && approval["auto"]["decision"] == "deny")
+            .filter_map(|part| Some((part, part.get("approval")?)))
+            .filter(|(_, approval)| plan::auto_line(approval).is_some() && approval["auto"]["decision"] == "deny")
             .last()
-            .filter(|approval| approval["allowedOnce"] != true)
-            .map(|approval| (text(approval, "approvalId"), text(&approval["auto"], "reason")));
+            .filter(|(_, approval)| approval["allowedOnce"] != true)
+            .map(|(part, approval)| {
+                let reason = text(&approval["auto"], "reason");
+                (
+                    text(approval, "approvalId"),
+                    format!("{}. {reason}", text(part, "title")),
+                )
+            });
         for item in &mut items {
             for part in &mut item.parts {
                 if let Part::Step(step) = part {
@@ -867,6 +907,15 @@ impl Thread {
                 self.approvals.retain(|other| other.approval_id != card.approval_id);
                 self.approvals.push(card);
             }
+            "approval.takeBack" => {
+                let call = text(&p, "toolCallId");
+                let line = tool::step_line(&p).unwrap_or_default();
+                if let Some(step) = self.step_mut(&call) {
+                    step.auto = line;
+                    let name = [&step.title, &step.name].into_iter().find(|name| !name.is_empty());
+                    self.undo = Some((call, name.cloned().unwrap_or_default()));
+                }
+            }
             "approval.decided" => {
                 let id = text(&p, "approvalId");
                 let status = Some(text(&p, "status"))
@@ -881,15 +930,19 @@ impl Thread {
                 // what Auto-approve did by itself is under its step, and a denied call may be allowed once
                 if let Some(line) = plan::auto_line(&p) {
                     if text(&p, "decision") == "deny" {
-                        self.denied = Some((id, p["auto"]["reason"].as_str().unwrap_or_default().to_string()));
+                        let call = self.step_mut(&text(&p, "toolCallId")).map(|step| step.title.clone());
+                        let call = call
+                            .filter(|title| !title.is_empty())
+                            .unwrap_or_else(|| text(&p, "targetName"));
+                        self.denied = Some((id, format!("{call}. {}", text(&p["auto"], "reason"))));
                     }
                     if let Some(step) = self.step_mut(&text(&p, "toolCallId")) {
                         step.auto = line;
                     }
                     return effects;
                 }
-                // a file of Plan's own asked for no card, and its step says it
-                if text(&p, "channel") == "mode" {
+                // a file of Plan's own asked for no card, nor did a change of a document the user allowed: its step says it
+                if matches!(text(&p, "channel").as_str(), "mode" | "grant") {
                     return effects;
                 }
                 let word = match status.as_str() {
@@ -1029,6 +1082,8 @@ impl Thread {
                 "approval" | "AgpsApproval" => "Waiting for your approval",
                 "handoff" | "AgpsHandoff" => "Waiting for your save",
                 "wait" | "AgpsWait" => "Waiting for the command to end",
+                "worker" | "AgpsWorker" => "Waiting for its workers",
+                "page" | "AgpsPage" => "Working",
                 _ if run.state == "TASK_STATE_AUTH_REQUIRED" => "Waiting for your approval",
                 _ => "Waiting for your answer",
             }

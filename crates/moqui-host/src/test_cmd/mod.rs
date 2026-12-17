@@ -36,6 +36,8 @@ mod coverage;
 mod fixture;
 #[cfg(feature = "embedded-postgres")]
 mod interrupt;
+#[cfg(all(feature = "llm", feature = "embedded-postgres"))]
+mod judge;
 pub(crate) mod report;
 #[cfg(feature = "embedded-postgres")]
 mod serve;
@@ -104,6 +106,7 @@ pub struct TestArgs {
     pub acceptance: bool,
     /// `--workers N`: run the specs in N child processes, each on its own copy of the `--db snapshot` database.
     pub workers: usize,
+    pub workers_explicit: bool,
     /// `--results-json file`: write the results here as JSON, for the parent of a worker.
     pub results_json: Option<PathBuf>,
     pub db: DbMode,
@@ -118,8 +121,16 @@ pub struct TestArgs {
     pub coverage_report: Option<PathBuf>,
     /// `--agents`: run the agent evaluation tasks of `test/agent/*.agent.js` instead of the specs.
     pub agents: bool,
-    /// `--llm-profile model`: the model the agents run on.
+    /// `--auto-approve`: with `--agents`, evaluate the model that judges in Auto-approve instead of the agents.
+    pub auto_approve: bool,
+    /// `--kind name`: only the cases of this kind.
+    pub kind: Option<String>,
+    /// `--tuning`: only the cases the policy may be tuned on, none of those held out.
+    pub tuning: bool,
+    /// `--llm-profile model` or `feature=model,...`: the models the agents run on.
     pub llm_profile: Option<String>,
+    /// `--mix-name name`: the name of a profile of several models.
+    pub mix_name: Option<String>,
     /// `--replay dir`: the recorded model replies to play instead of a model.
     pub replay: Option<PathBuf>,
     /// `--runs N`: runs of each agent task.
@@ -130,6 +141,8 @@ pub struct TestArgs {
     pub min_pass: Option<f64>,
     /// `--write-baseline`: write the component's agent baseline from this run.
     pub write_baseline: bool,
+    /// `--write-baseline=<file>`, with `--auto-approve`: the file the result is kept in.
+    pub baseline_file: Option<PathBuf>,
     /// `--reasoning level`: every agent of the run at this reasoning level, over its own.
     pub reasoning: Option<String>,
     /// `--compare dir` (each one given): compare the summaries of these agent evaluation runs, and run nothing.
@@ -141,6 +154,8 @@ pub struct TestArgs {
     pub serve: Option<std::net::SocketAddr>,
     /// `--ready-file path`: with `--serve`, the server's URL is written here once it listens.
     pub ready_file: Option<PathBuf>,
+    /// `--with-parent`: end when standard input closes, which the process that started this one holds.
+    pub with_parent: bool,
 }
 
 pub fn parse_test_args(args: &[String]) -> Result<TestArgs, Error> {
@@ -150,6 +165,7 @@ pub fn parse_test_args(args: &[String]) -> Result<TestArgs, Error> {
         feature: None,
         acceptance: false,
         workers: 1,
+        workers_explicit: false,
         results_json: None,
         db: DbMode::Fresh,
         db_explicit: false,
@@ -159,17 +175,23 @@ pub fn parse_test_args(args: &[String]) -> Result<TestArgs, Error> {
         coverage: false,
         coverage_report: None,
         agents: false,
+        auto_approve: false,
+        kind: None,
+        tuning: false,
         llm_profile: None,
+        mix_name: None,
         replay: None,
         runs: 1,
         seed: None,
         min_pass: None,
         write_baseline: false,
+        baseline_file: None,
         reasoning: None,
         compare: Vec::new(),
         skills: false,
         serve: None,
         ready_file: None,
+        with_parent: false,
     };
     let mut iter = args.iter().peekable();
     while let Some(arg) = iter.next() {
@@ -193,6 +215,7 @@ pub fn parse_test_args(args: &[String]) -> Result<TestArgs, Error> {
                     .ok()
                     .filter(|workers| *workers > 0)
                     .ok_or_else(|| Error::new("--workers is a whole number of at least 1"))?;
+                parsed.workers_explicit = true;
             }
             "--results-json" => parsed.results_json = Some(PathBuf::from(value("--results-json")?)),
             "--db" => {
@@ -208,8 +231,12 @@ pub fn parse_test_args(args: &[String]) -> Result<TestArgs, Error> {
                 parsed.coverage_report = Some(PathBuf::from(value("--coverage-report")?));
             }
             "--agents" => parsed.agents = true,
+            "--auto-approve" => parsed.auto_approve = true,
+            "--kind" => parsed.kind = Some(value("--kind")?),
+            "--tuning" => parsed.tuning = true,
             "--skills" => parsed.skills = true,
             "--llm-profile" => parsed.llm_profile = Some(value("--llm-profile")?),
+            "--mix-name" => parsed.mix_name = Some(value("--mix-name")?),
             "--replay" => parsed.replay = Some(PathBuf::from(value("--replay")?)),
             "--reasoning" => {
                 let level = value("--reasoning")?;
@@ -243,7 +270,12 @@ pub fn parse_test_args(args: &[String]) -> Result<TestArgs, Error> {
                 );
             }
             "--write-baseline" => parsed.write_baseline = true,
+            option if option.starts_with("--write-baseline=") => {
+                parsed.write_baseline = true;
+                parsed.baseline_file = option.split_once('=').map(|(_, path)| PathBuf::from(path));
+            }
             "--ready-file" => parsed.ready_file = Some(PathBuf::from(value("--ready-file")?)),
+            "--with-parent" => parsed.with_parent = true,
             "--serve" => {
                 // The address is optional: the next argument when it is one, so a component name after --serve stays
                 // a component.
@@ -708,6 +740,21 @@ pub(crate) fn drop_served_fixtures(components: &mut [TestComponent]) -> Vec<Stri
     left_out
 }
 
+/// Call `ended` once standard input closes, on a thread of its own: the process that started this one holds its other end,
+/// so it closes also when that one was killed (`--with-parent`).
+pub(crate) fn when_parent_is_gone(ended: impl FnOnce() + Send + 'static) {
+    let watched = std::thread::Builder::new()
+        .name("moqui-test-parent".to_string())
+        .spawn(move || {
+            let mut buffer = [0_u8; 64];
+            while std::io::Read::read(&mut std::io::stdin(), &mut buffer).is_ok_and(|read| read > 0) {}
+            ended();
+        });
+    if let Err(err) = watched {
+        tracing::error!("Standard input is not watched, so the run goes on when its server ends: {err}");
+    }
+}
+
 /// Run `moqui test`. An error when any feature or spec phase failed, so the exit status is 1.
 pub fn dispatch_test(args: &[String]) -> Result<(), Error> {
     let args = parse_test_args(args)?;
@@ -719,6 +766,14 @@ pub fn dispatch_test(args: &[String]) -> Result<(), Error> {
         _ => tracing::Level::WARN,
     };
     crate::logging::install_with_console(Some(console));
+    if args.with_parent {
+        when_parent_is_gone(|| {
+            #[cfg(feature = "embedded-postgres")]
+            interrupt::interrupted(143);
+            #[cfg(not(feature = "embedded-postgres"))]
+            std::process::exit(143);
+        });
+    }
     let (runtime, framework) = crate::runtime_framework_dirs();
     if !args.compare.is_empty() {
         #[cfg(all(feature = "llm", feature = "embedded-postgres"))]
@@ -727,6 +782,7 @@ pub fn dispatch_test(args: &[String]) -> Result<(), Error> {
         return Err(agents_unavailable());
     }
     let agent_only = args.llm_profile.is_some()
+        || args.mix_name.is_some()
         || args.reasoning.is_some()
         || args.replay.is_some()
         || args.seed.is_some()
@@ -741,9 +797,23 @@ pub fn dispatch_test(args: &[String]) -> Result<(), Error> {
             "moqui test --skills: this build has no agents (the llm feature)",
         ));
     }
+    if !(args.agents && args.auto_approve) && (args.auto_approve || args.kind.is_some() || args.tuning) {
+        return Err(Error::new(
+            "--auto-approve goes with --agents, and --kind and --tuning with both\nRun 'moqui help test' for details.",
+        ));
+    }
+    if args.baseline_file.is_some() && !args.auto_approve {
+        return Err(Error::new(
+            "--write-baseline takes a file only with --auto-approve\nRun 'moqui help test' for details.",
+        ));
+    }
     if args.agents {
         if args.db == DbMode::None {
             return Err(Error::new("--agents needs a database; it does not go with --db none"));
+        }
+        #[cfg(all(feature = "llm", feature = "embedded-postgres"))]
+        if args.auto_approve {
+            return judge::dispatch(&args, &runtime, &framework);
         }
         #[cfg(all(feature = "llm", feature = "embedded-postgres"))]
         return agents::dispatch(&args, &runtime, &framework);
@@ -751,7 +821,7 @@ pub fn dispatch_test(args: &[String]) -> Result<(), Error> {
         return Err(agents_unavailable());
     } else if agent_only {
         return Err(Error::new(
-            "--llm-profile, --reasoning, --replay, --runs, --seed, --min-pass and --write-baseline go with --agents\nRun 'moqui help test' for details.",
+            "--llm-profile, --mix-name, --reasoning, --replay, --runs, --seed, --min-pass and --write-baseline go with --agents\nRun 'moqui help test' for details.",
         ));
     }
     if args.serve.is_some() && !cfg!(feature = "embedded-postgres") {

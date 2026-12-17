@@ -30,7 +30,7 @@
 //!   interrupted state. It replays what is stored after its place, then follows the node's hub (with the remote tail
 //!   for a run another node works), as the drawer's stream does.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,6 +44,7 @@ use super::types::{self, A2aError, Cursor, InMessage, PartLimits, SendConfig};
 use super::{Caller, Failure};
 use crate::approval::{self, ApprovalView};
 use crate::prompt::Surface;
+use crate::run::tasks::Waiting;
 use crate::run::{self, AgentDef, RunRow, RunState};
 use crate::tools::PauseKind;
 use crate::{int_of, millis_of, text_of};
@@ -132,7 +133,7 @@ pub fn load_task(facade: &EntityFacade, run_id: &str) -> Result<Option<TaskRow>,
     run::quietly(|| {
         Ok(facade
             .find(RUN)?
-            .eq("runId", Value::string(run_id))
+            .eq("agentRunId", Value::string(run_id))
             .disable_authz()
             .one()?
             .map(|row| TaskRow::of(&row)))
@@ -140,20 +141,37 @@ pub fn load_task(facade: &EntityFacade, run_id: &str) -> Result<Option<TaskRow>,
 }
 
 /// The caller's task `task_id`: a run of theirs on the `a2a` surface; anyone else's, or one of another surface, is
-/// not found, and so is one of an agent the caller's `LlmApiClient` does not allow.
+/// not found, and so is one of an agent the caller's `LlmApiClient` does not allow. The run of a worker is the owner's
+/// alone (docs/ai/Assist.md "Workers"): no task here, whatever it keeps from the agent that gave it its work would
+/// otherwise go out with it.
 pub(crate) fn owned(ctx: &Ctx<'_>, task_id: &str) -> Result<TaskRow, Failure> {
     let task = load_task(&ctx.facade, task_id).map_err(|error| Failure::of(&error, "the task lookup"))?;
     task.filter(|task| {
         task.run.user_id == ctx.caller.user_id
             && task.run.surface == Surface::A2a
+            && task.run.parent_run_id.is_none()
             && ctx.caller.allows(&task.run.agent_id)
     })
     .ok_or_else(|| Failure::A2a(A2aError::task_not_found(task_id)))
 }
 
+/// Whether the run waits for its owner or the caller: paused for one of them, or for a worker that itself waits for the
+/// owner.
+///
+/// # Errors
+///
+/// Returns an error when the rows cannot be read.
+pub(crate) fn waits_for_someone(facade: &EntityFacade, task: &TaskRow) -> Result<bool, Error> {
+    run::quietly(|| Ok(state_shown(&task.run, &Pauses::load(facade, &[task])?).is_paused()))
+}
+
 /// Whether the run waits for no one here: ended, or paused with no step of it still running on this node.
-fn settled(factory: &ExecutionContextFactory, task: &TaskRow) -> bool {
-    (task.run.state.is_terminal() || task.run.state.is_paused())
+fn settled(factory: &ExecutionContextFactory, facade: &EntityFacade, task: &TaskRow) -> bool {
+    let waits = waits_for_someone(facade, task).unwrap_or_else(|error| {
+        tracing::error!("what A2A task {} waits for could not be read: {error}", task.id());
+        false
+    });
+    (task.run.state.is_terminal() || waits)
         && run::engine(factory)
             .local_if(task.id())
             .is_none_or(|local| !local.busy.load(Ordering::SeqCst))
@@ -161,13 +179,29 @@ fn settled(factory: &ExecutionContextFactory, task: &TaskRow) -> bool {
 
 // ---------- the wire objects of tasks ----------
 
-/// What a page of paused tasks waits for, loaded at once.
+/// The state a client sees: a run that waits for what goes on by itself (its workers) asks nothing of it, and works,
+/// unless a worker of it waits for the owner: then it is as one that waits for the owner's approval itself.
+fn state_shown(run: &run::RunRow, pauses: &Pauses) -> RunState {
+    if !run.state.is_paused() || run.waits_for_user() {
+        return run.state;
+    }
+    if pauses.workers.contains_key(&run.run_id) && !pauses.going.contains(&run.run_id) {
+        return RunState::AuthRequired;
+    }
+    RunState::Working
+}
+
+/// What a page of tasks waits for, loaded at once.
 #[derive(Default)]
 struct Pauses {
     approvals: HashMap<String, ApprovalView>,
     questions: HashMap<String, EntityValue>,
     /// The link of a remote's Auth pause, by its question.
     links: HashMap<String, String>,
+    /// What the workers of a task wait for its owner with, by the task.
+    workers: BTreeMap<String, Vec<Waiting>>,
+    /// The tasks paused for their workers that go on in a moment.
+    going: HashSet<String>,
 }
 
 impl Pauses {
@@ -183,11 +217,22 @@ impl Pauses {
                 _ => {}
             }
         }
-        let mut pauses = Pauses::default();
+        let at_work = rows
+            .iter()
+            .filter(|task| !task.run.state.is_terminal() && !task.run.waits_for_user());
+        let mut pauses = Pauses {
+            workers: run::tasks::waiting(facade, at_work.map(|task| Value::string(task.id())).collect())?,
+            ..Pauses::default()
+        };
+        for task in rows.iter().filter(|task| pauses.workers.contains_key(task.id())) {
+            if run::waits::tasks_over(facade, &task.run)? {
+                pauses.going.insert(task.id().to_string());
+            }
+        }
         if !approval_ids.is_empty() {
             for row in facade
                 .find(APPROVAL)?
-                .condition(Condition::is_in("approvalId", approval_ids))
+                .condition(Condition::is_in("agentApprovalId", approval_ids))
                 .disable_authz()
                 .list()?
                 .values()
@@ -206,7 +251,7 @@ impl Pauses {
             {
                 let question_id = text_of(row, "questionId").unwrap_or_default();
                 // a remote's link: kept on the call's waiting row (13.12)
-                if let (Some(run_id), Some(call_id)) = (text_of(row, "runId"), text_of(row, "toolCallId")) {
+                if let (Some(run_id), Some(call_id)) = (text_of(row, "agentRunId"), text_of(row, "toolCallId")) {
                     if let Some(link) = crate::remote::waiting_of(facade, &run_id, &call_id)?
                         .and_then(|waiting| crate::tools::delegate::waiting_state(&waiting).get("link").cloned())
                         .and_then(|link| link.as_str().map(str::to_string))
@@ -226,6 +271,27 @@ fn status_message(task: &TaskRow, base_url: &str, pauses: &Pauses) -> Option<Jso
     let (run_id, context_id) = (task.id(), task.run.conversation_id.as_str());
     let agent = |id: String, parts: Vec<Json>| types::message(&id, context_id, run_id, true, parts);
     let reference = task.run.pause_ref.clone().unwrap_or_default();
+    if let Some(waiting) = pauses.workers.get(run_id) {
+        let url = approval::link(base_url, context_id);
+        // fixed words and the titles the task's own agent gave: what a worker asks or found is for the owner
+        let titles: Vec<String> = waiting
+            .iter()
+            .map(|one| format!("\"{}\"", one.task.title.replace('"', "'")))
+            .collect();
+        let items: Vec<&str> = waiting.iter().map(|one| one.item.as_str()).collect();
+        let text = format!(
+            "Workers of this task wait for its owner's decision in Moqui: {}. The task goes on by itself once they decide at \
+             {url}",
+            titles.join(", ")
+        );
+        return Some(agent(
+            format!("{run_id}-workers-{}", items.join("-")),
+            vec![
+                types::text_part(&text),
+                types::data_part(json!({"type": "moqui.workers", "waiting": items, "url": url})),
+            ],
+        ));
+    }
     match task.run.state {
         RunState::InputRequired | RunState::AuthRequired => match task.run.pause_kind {
             Some(PauseKind::Approval) => {
@@ -365,9 +431,9 @@ pub fn tasks(
         let mut status_at: HashMap<String, i64> = HashMap::new();
         for row in facade
             .find(RUN_EVENT)?
-            .condition(Condition::is_in("runId", ids.clone()))
+            .condition(Condition::is_in("agentRunId", ids.clone()))
             .eq("eventType", Value::string("run.state"))
-            .select_field("runId")
+            .select_field("agentRunId")
             .select_field("eventSeq")
             .select_field("eventDate")
             .order_by("eventSeq", false)
@@ -375,7 +441,7 @@ pub fn tasks(
             .list()?
             .values()
         {
-            if let (Some(run_id), Some(at)) = (text_of(row, "runId"), row.get("eventDate").and_then(millis_of)) {
+            if let (Some(run_id), Some(at)) = (text_of(row, "agentRunId"), row.get("eventDate").and_then(millis_of)) {
                 status_at.insert(run_id, at);
             }
         }
@@ -389,7 +455,7 @@ pub fn tasks(
             for task in rows {
                 let mut newest = facade
                     .find(MESSAGE)?
-                    .eq("runId", Value::string(task.id()))
+                    .eq("agentRunId", Value::string(task.id()))
                     .condition(Condition::is_in(
                         "role",
                         vec![Value::string("user"), Value::string("assistant")],
@@ -405,14 +471,14 @@ pub fn tasks(
             }
             let message_ids: Vec<Value> = message_rows
                 .iter()
-                .filter_map(|row| text_of(row, "messageId").map(Value::string))
+                .filter_map(|row| text_of(row, "agentMessageId").map(Value::string))
                 .collect();
             let part_rows = if message_ids.is_empty() {
                 Vec::new()
             } else {
                 facade
                     .find(PART)?
-                    .condition(Condition::is_in("messageId", message_ids))
+                    .condition(Condition::is_in("agentMessageId", message_ids))
                     .order_by("partSeq", false)
                     .disable_authz()
                     .list()?
@@ -422,17 +488,17 @@ pub fn tasks(
             let mut parts_of: HashMap<String, Vec<&EntityValue>> = HashMap::new();
             for part in &part_rows {
                 parts_of
-                    .entry(text_of(part, "messageId").unwrap_or_default())
+                    .entry(text_of(part, "agentMessageId").unwrap_or_default())
                     .or_default()
                     .push(part);
             }
             for row in &message_rows {
-                let message_id = text_of(row, "messageId").unwrap_or_default();
+                let message_id = text_of(row, "agentMessageId").unwrap_or_default();
                 let parts = wire_parts(row, parts_of.get(&message_id).map(Vec::as_slice).unwrap_or_default());
                 if parts.is_empty() {
                     continue;
                 }
-                let run_id = text_of(row, "runId").unwrap_or_default();
+                let run_id = text_of(row, "agentRunId").unwrap_or_default();
                 let agent = text_of(row, "role").as_deref() == Some("assistant");
                 let wire_id = if agent {
                     message_id
@@ -458,7 +524,7 @@ pub fn tasks(
                     .or(task.ended)
                     .or(Some(task.submitted));
                 let mut wire = json!({"id": task.id(), "contextId": task.run.conversation_id,
-                    "status": types::status(task.run.state.wire(), status_message(task, base_url, &pauses), millis)});
+                    "status": types::status(state_shown(&task.run, &pauses).wire(), status_message(task, base_url, &pauses), millis)});
                 if artifacts {
                     if let Some(text) = &task.result_text {
                         wire["artifacts"] = json!([types::response_artifact(text)]);
@@ -689,6 +755,8 @@ fn start_task(ctx: &Ctx<'_>, params: &Json, message: &InMessage) -> Result<TaskR
         .filter(|row| {
             text_of(row, "userId").as_deref() == Some(user_id.as_str())
                 && text_of(row, "surfaceEnumId").as_deref() == Some(SURFACE)
+                // a worker's conversation is its owner's alone, as its run is (owned)
+                && text_of(row, "parentRunId").is_none()
         })
         .ok_or_else(|| A2aError::invalid_params(format!("there is no context {context_id}")))?;
         agent_id = text_of(&conversation, "agentId");
@@ -789,17 +857,11 @@ fn continue_task(ctx: &Ctx<'_>, task_id: &str, message: &InMessage) -> Result<Ta
     check_callable(ctx, &task.run.agent_id)?;
     let paused = task.run.state.is_paused();
     let kind = match task.run.pause_kind.filter(|_| paused) {
-        // a long wait is the drawer's and the terminal's alone, and a message ends it
-        None | Some(PauseKind::Wait) => "AgikMessage",
+        // it goes on by itself, and a message ends the wait
+        None | Some(PauseKind::Wait | PauseKind::Page | PauseKind::Worker) => "AgikMessage",
         // a remote's link (Auth, 13.12) is answered Done or Cancel as a question is
         Some(PauseKind::Question | PauseKind::Budget | PauseKind::Auth) => "AgikAnswer",
         Some(PauseKind::RemoteTask) => "AgikRemote",
-        Some(PauseKind::Worker) => {
-            return Err(A2aError::unsupported(
-                "the task waits on one of its worker agents and takes no message meanwhile; it goes on by itself once the worker ends",
-            )
-            .into())
-        }
         Some(PauseKind::Approval | PauseKind::Handoff) => {
             return Err(A2aError::unsupported(
                 "the task waits for its owner's approval in Moqui and takes no message meanwhile; it goes on by itself once they decide",
@@ -848,7 +910,7 @@ fn continue_task(ctx: &Ctx<'_>, task_id: &str, message: &InMessage) -> Result<Ta
 
 /// Whether the response to a send can go now: the caller asked for it at once, or the task waits for no one here.
 pub(crate) fn answers_now(ctx: &Ctx<'_>, sent: &Sent) -> bool {
-    sent.config.return_immediately || settled(ctx.factory, &sent.task)
+    sent.config.return_immediately || settled(ctx.factory, &ctx.facade, &sent.task)
 }
 
 // ---------- GetTask, ListTasks, CancelTask ----------
@@ -900,6 +962,8 @@ pub(crate) fn list(ctx: &Ctx<'_>, params: &Json) -> Result<Json, Failure> {
             .find(RUN)?
             .eq("userId", Value::string(&ctx.caller.user_id))
             .eq("surfaceEnumId", Value::string(SURFACE))
+            // a worker's run is no task of the caller's (owned)
+            .condition(Condition::is_null("parentRunId"))
             .disable_authz();
         // a client limited to some agents lists only their tasks, as it gets only theirs (owned)
         if let Some(agents) = ctx.caller.agents.as_ref().filter(|agents| !agents.is_empty()) {
@@ -924,13 +988,13 @@ pub(crate) fn list(ctx: &Ctx<'_>, params: &Json) -> Result<Json, Failure> {
                 Condition::less("submittedDate", run::stamp(cursor.submitted)),
                 Condition::and(vec![
                     Condition::equals("submittedDate", run::stamp(cursor.submitted)),
-                    Condition::less("runId", Value::string(&cursor.run_id)),
+                    Condition::less("agentRunId", Value::string(&cursor.run_id)),
                 ]),
             ]));
         }
         let rows = page
             .order_by("submittedDate", true)
-            .order_by("runId", true)
+            .order_by("agentRunId", true)
             .limit(i64::try_from(size + 1).unwrap_or(101))
             .list()?;
         Ok((rows.values().iter().map(TaskRow::of).collect(), total))
@@ -1105,7 +1169,16 @@ impl Projector {
                 let Some(state) = payload["state"].as_str().and_then(RunState::from_wire) else {
                     return Ok((Vec::new(), false));
                 };
-                if state == RunState::Working {
+                let kind = payload["pauseKind"].as_str().and_then(PauseKind::from_enum_id);
+                if kind == Some(PauseKind::Worker) {
+                    if let Some(shown) = self.workers(facade)? {
+                        return Ok(shown);
+                    }
+                }
+                let alone = kind.is_some_and(PauseKind::goes_on_alone);
+                // it goes on by itself, so the client sees it work
+                let state = if alone { RunState::Working } else { state };
+                if state == RunState::Working && !alone {
                     self.resumed = true;
                 }
                 let mut out = Vec::new();
@@ -1140,9 +1213,30 @@ impl Projector {
                 let ends = state.is_terminal() || (state.is_paused() && (self.follow.close_on_pause || self.resumed));
                 Ok((out, ends))
             }
+            "worker.waiting" | "worker.ended" => Ok(self.workers(facade)?.unwrap_or_default()),
             "run.done" => Ok((Vec::new(), true)),
             _ => Ok((Vec::new(), false)),
         }
+    }
+
+    /// The status of a task one of whose workers waits for the owner now, and whether the stream ends with it; none when
+    /// no worker does.
+    fn workers(&self, facade: &EntityFacade) -> Result<Option<(Vec<Json>, bool)>, Error> {
+        let Some(task) = load_task(facade, &self.follow.run_id)? else {
+            return Ok(None);
+        };
+        let pauses = run::quietly(|| Pauses::load(facade, &[&task]))?;
+        if !pauses.workers.contains_key(task.id()) {
+            return Ok(None);
+        }
+        let state = state_shown(&task.run, &pauses);
+        let message = status_message(&task, &self.follow.base_url, &pauses);
+        let status = types::status(state.wire(), message, Some(run::now_millis()));
+        let ends = state.is_paused() && (self.follow.close_on_pause || self.resumed);
+        Ok(Some((
+            vec![types::status_update(task.id(), &self.follow.context_id, status)],
+            ends,
+        )))
     }
 }
 
@@ -1192,8 +1286,10 @@ impl run::stream::Reader for A2aReader<'_> {
     }
 
     fn settled(&mut self, facade: &EntityFacade, run_id: &str) -> Result<bool, Error> {
-        Ok(load_task(facade, run_id)?
-            .is_none_or(|task| task.run.state.is_terminal() || (task.run.state.is_paused() && self.close_on_pause)))
+        let Some(task) = load_task(facade, run_id)? else {
+            return Ok(true);
+        };
+        Ok(task.run.state.is_terminal() || (self.close_on_pause && waits_for_someone(facade, &task)?))
     }
 }
 
@@ -1238,7 +1334,7 @@ pub fn wait_settled(
     let facade = factory
         .entity()
         .ok_or_else(|| Error::new("the entity facade is not installed"))?;
-    if !settled(factory, task) {
+    if !settled(factory, &facade, task) {
         follow(
             factory,
             &Follow {
@@ -1253,7 +1349,7 @@ pub fn wait_settled(
         let until = Instant::now() + Duration::from_secs(2);
         while let Some(now) = load_task(&facade, task.id())? {
             // a client that left, or a server that stops, does not wait for them
-            if settled(factory, &now) || Instant::now() >= until || stop() {
+            if settled(factory, &facade, &now) || Instant::now() >= until || stop() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));

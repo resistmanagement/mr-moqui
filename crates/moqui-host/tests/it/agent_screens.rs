@@ -51,8 +51,8 @@ const OWNER: &str = "EX_JOHN_DOE";
 const PATH: &str = "/apps/agentscreens";
 
 const DATA: &str = r#"<entity-facade-xml type="seed">
-    <moqui.llm.LlmEndpoint endpointId="screens-fake" protocol="fake" description="Screens fake" isLocal="Y"/>
-    <moqui.llm.LlmModel modelId="screens-model" endpointId="screens-fake" providerModel="fake-1" tier="fast"
+    <moqui.llm.LlmEndpoint llmEndpointId="screens-fake" protocol="fake" description="Screens fake" isLocal="Y"/>
+    <moqui.llm.LlmModel modelId="screens-model" llmEndpointId="screens-fake" providerModel="fake-1" tier="fast"
         contextWindow="32768"/>
     <moqui.llm.LlmFeatureBinding featureId="assist" modelId="screens-model" reasoningLevel="none"/>
     <moqui.basic.EnumerationType enumTypeId="AGT_SCREEN" description="Before"/>
@@ -61,6 +61,7 @@ const DATA: &str = r#"<entity-facade-xml type="seed">
     <moqui.agent.AgentToolExposure toolName="delete_enum_type" serviceName="delete#moqui.basic.EnumerationType"
         title="Remove an enumeration type" lockVersion="1"/>
     <moqui.agent.AgentToolPolicy agentToolPolicyId="ASSIST_5" agentId="assist" sequenceNum="5" toolPattern="delete_enum_type" allowDestructive="Y"/>
+    <moqui.agent.AgentToolPolicy agentToolPolicyId="ASSIST_TYPE_DELETE" agentId="assist" sequenceNum="105" toolPattern="type_delete" allowDestructive="Y"/>
     <moqui.security.ArtifactGroup artifactGroupId="AGENT_SCREENS" description="Agent screen sessions test"/>
     <moqui.security.ArtifactGroupMember artifactGroupId="AGENT_SCREENS" artifactName="component://agentscreens/.*"
         nameIsPattern="Y" artifactTypeEnumId="AT_XML_SCREEN" inheritAuthz="Y"/>
@@ -135,6 +136,7 @@ const EDIT: &str = r#"<screen require-authentication="true" default-menu-title="
 </screen>"#;
 
 const OTHER: &str = r#"<screen require-authentication="true" default-menu-title="Other">
+    <agent-tool name="type_delete" title="Delete a type"><service-call name="delete#moqui.basic.EnumerationType"/></agent-tool>
     <widgets><label text="the other screen"/></widgets>
 </screen>"#;
 
@@ -261,7 +263,16 @@ fn agent_screen_sessions_hold_writes_sync_in_and_follow() {
     an_unchanged_press_is_said_back_once(&factory);
     a_save_is_refused_in_plan(&factory);
     a_held_write_previews_in_the_sim(&factory);
-    a_destructive_service_previews_before_its_card(&factory);
+    for tool in [
+        ("delete_enum_type", None, "delete#moqui.basic.EnumerationType"),
+        (
+            "type_delete",
+            Some("/apps/agentscreens/Other"),
+            "component://agentscreens/screen/AgentScreens/Other.xml/type_delete",
+        ),
+    ] {
+        a_destructive_tool_previews_before_its_card(&factory, tool);
+    }
     a_header_login_session_never_decides(&factory, address);
     a_preview_reaches_nothing_outside_the_sim(&factory);
     narrowed_sessions_and_sims(&factory, sessions.as_ref());
@@ -579,7 +590,7 @@ fn a_run_uses_the_screen_tool(factory: &Arc<ExecutionContextFactory>) {
     let results: BTreeMap<String, String> = facade
         .find("moqui.agent.AgentToolCall")
         .unwrap()
-        .eq("runId", Value::string(&started.run_id))
+        .eq("agentRunId", Value::string(&started.run_id))
         .list()
         .unwrap()
         .values()
@@ -610,7 +621,7 @@ fn a_run_uses_the_screen_tool(factory: &Arc<ExecutionContextFactory>) {
     let approval = facade
         .find("moqui.agent.AgentApproval")
         .unwrap()
-        .eq("runId", Value::string(&started.run_id))
+        .eq("agentRunId", Value::string(&started.run_id))
         .one()
         .unwrap()
         .unwrap();
@@ -718,7 +729,7 @@ fn field(row: &moqui_core::entity::EntityValue, name: &str) -> String {
 }
 
 fn pause_of(factory: &Arc<ExecutionContextFactory>, run_id: &str) -> (String, String) {
-    let run = row_of(factory, "moqui.agent.AgentRun", "runId", run_id).unwrap();
+    let run = row_of(factory, "moqui.agent.AgentRun", "agentRunId", run_id).unwrap();
     (field(&run, "pauseKindEnumId"), field(&run, "pauseRef"))
 }
 
@@ -735,7 +746,7 @@ fn a_save_is_refused_in_plan(factory: &Arc<ExecutionContextFactory>) {
 
 /// The result the model read for the run's screen call.
 fn screen_result(factory: &Arc<ExecutionContextFactory>, run_id: &str) -> String {
-    let call = row_of(factory, "moqui.agent.AgentToolCall", "runId", run_id).unwrap();
+    let call = row_of(factory, "moqui.agent.AgentToolCall", "agentRunId", run_id).unwrap();
     field(&call, "resultSummary")
 }
 
@@ -776,7 +787,7 @@ fn a_decision_over_http_saves_the_held_write(factory: &Arc<ExecutionContextFacto
     let authorization = basic("john.doe", "moqui");
     let (status, text) = post(address, &decide, &[("Authorization", &authorization)], &body);
     assert!(text.contains("decided only by its user"), "{status} {text}");
-    let pending = row_of(factory, "moqui.agent.AgentApproval", "approvalId", &approval_id).unwrap();
+    let pending = row_of(factory, "moqui.agent.AgentApproval", "agentApprovalId", &approval_id).unwrap();
     assert_eq!(field(&pending, "statusId"), "AgaPending");
     // the browser session without its token is refused before the service runs
     let (cookie, token) = browser(address);
@@ -796,7 +807,7 @@ fn a_decision_over_http_saves_the_held_write(factory: &Arc<ExecutionContextFacto
         RunState::Completed
     );
     assert_eq!(description(factory), "Approved over HTTP", "the approved write ran");
-    let done = row_of(factory, "moqui.agent.AgentApproval", "approvalId", &approval_id).unwrap();
+    let done = row_of(factory, "moqui.agent.AgentApproval", "agentApprovalId", &approval_id).unwrap();
     assert_eq!(field(&done, "statusId"), "AgaExecuted");
     assert_eq!(field(&done, "decisionChannel"), "drawer");
     assert!(
@@ -834,7 +845,7 @@ fn a_conflict_saves_nothing(factory: &Arc<ExecutionContextFactory>) {
         RunState::Completed
     );
     assert_eq!(description(factory), "Changed meanwhile", "a conflict saves nothing");
-    let done = row_of(factory, "moqui.agent.AgentApproval", "approvalId", &approval_id).unwrap();
+    let done = row_of(factory, "moqui.agent.AgentApproval", "agentApprovalId", &approval_id).unwrap();
     assert_eq!(field(&done, "statusId"), "AgaConflict");
     let result = screen_result(factory, &run_id);
     assert!(
@@ -901,7 +912,7 @@ fn an_edit_in_screen_is_the_users_own_save(factory: &Arc<ExecutionContextFactory
         "enumTypeId=AGT_SCREEN&description=By+a+program",
     );
     assert!(status < 400, "{status} {text}");
-    let watching = row_of(factory, "moqui.agent.AgentHandoff", "handoffId", &handoff_id).unwrap();
+    let watching = row_of(factory, "moqui.agent.AgentHandoff", "agentHandoffId", &handoff_id).unwrap();
     assert_eq!(
         field(&watching, "statusId"),
         "AghWatching",
@@ -920,9 +931,9 @@ fn an_edit_in_screen_is_the_users_own_save(factory: &Arc<ExecutionContextFactory
         RunState::Completed
     );
     assert_eq!(description(factory), "Saved by the user");
-    let watch = row_of(factory, "moqui.agent.AgentHandoff", "handoffId", &handoff_id).unwrap();
+    let watch = row_of(factory, "moqui.agent.AgentHandoff", "agentHandoffId", &handoff_id).unwrap();
     assert_eq!(field(&watch, "statusId"), "AghSaved");
-    let done = row_of(factory, "moqui.agent.AgentApproval", "approvalId", &approval_id).unwrap();
+    let done = row_of(factory, "moqui.agent.AgentApproval", "agentApprovalId", &approval_id).unwrap();
     assert_eq!(field(&done, "statusId"), "AgaExecuted");
     let result = screen_result(factory, &run_id);
     assert!(
@@ -955,7 +966,7 @@ fn an_edit_in_screen_left_is_abandoned(factory: &Arc<ExecutionContextFactory>, a
         let mut run = facade
             .find("moqui.agent.AgentRun")
             .unwrap()
-            .eq("runId", Value::string(&run_id))
+            .eq("agentRunId", Value::string(&run_id))
             .one()
             .unwrap()
             .unwrap();
@@ -971,9 +982,9 @@ fn an_edit_in_screen_left_is_abandoned(factory: &Arc<ExecutionContextFactory>, a
         RunState::Completed
     );
     assert_eq!(description(factory), "Before");
-    let watch = row_of(factory, "moqui.agent.AgentHandoff", "handoffId", &handoff_id).unwrap();
+    let watch = row_of(factory, "moqui.agent.AgentHandoff", "agentHandoffId", &handoff_id).unwrap();
     assert_eq!(field(&watch, "statusId"), "AghAbandoned");
-    let done = row_of(factory, "moqui.agent.AgentApproval", "approvalId", &approval_id).unwrap();
+    let done = row_of(factory, "moqui.agent.AgentApproval", "agentApprovalId", &approval_id).unwrap();
     assert_eq!(field(&done, "statusId"), "AgaExpired");
     assert!(screen_result(factory, &run_id).contains("did not save it (expired)"));
 }
@@ -986,7 +997,7 @@ fn no_approval_for_what_the_user_may_not_do(factory: &Arc<ExecutionContextFactor
     assert_eq!(description(factory), "Before");
     let result = screen_result(factory, &run_id);
     assert!(result.contains("not allowed to run updateEnumType"), "{result}");
-    assert!(row_of(factory, "moqui.agent.AgentApproval", "runId", &run_id).is_none());
+    assert!(row_of(factory, "moqui.agent.AgentApproval", "agentRunId", &run_id).is_none());
 }
 
 /// A press of the edit form that shows no change is said back once with its filled fields and proposes nothing; the
@@ -1031,7 +1042,7 @@ fn an_unchanged_press_is_said_back_once(factory: &Arc<ExecutionContextFactory>) 
             .unwrap()
             .find("moqui.agent.AgentToolCall")
             .unwrap()
-            .eq("runId", Value::string(&run_id))
+            .eq("agentRunId", Value::string(&run_id))
             .list()
             .unwrap()
             .values()
@@ -1113,9 +1124,13 @@ fn a_held_write_previews_in_the_sim(factory: &Arc<ExecutionContextFactory>) {
     let _ = moqui_llm::run::cancel_run(factory, &run_id, Some(OWNER));
 }
 
-/// A DESTRUCTIVE service tool (`run_tool` of an exposed entity-auto delete) is previewed in the sim before its card is
-/// shown: the approval carries the row it would delete, and production keeps it; a rejection then runs nothing.
-fn a_destructive_service_previews_before_its_card(factory: &Arc<ExecutionContextFactory>) {
+/// A DESTRUCTIVE tool (`run_tool` of an exposed entity-auto delete, and of a screen's tool that deletes) is previewed in the
+/// sim before its card is shown: the approval carries the row it would delete, and production keeps it; a rejection then
+/// runs nothing.
+fn a_destructive_tool_previews_before_its_card(
+    factory: &Arc<ExecutionContextFactory>,
+    (name, screen, target): (&str, Option<&str>, &str),
+) {
     fake::clear(ENDPOINT);
     fake::script(
         ENDPOINT,
@@ -1124,7 +1139,7 @@ fn a_destructive_service_previews_before_its_card(factory: &Arc<ExecutionContext
                 Step::Tool {
                     id: "d1".to_string(),
                     name: "run_tool".to_string(),
-                    arguments: json!({"name": "delete_enum_type", "parameters": {"enumTypeId": "AGT_DELETE"}})
+                    arguments: json!({"name": name, "screen": screen, "parameters": {"enumTypeId": "AGT_DELETE"}})
                         .to_string(),
                     pieces: 1,
                 },
@@ -1151,9 +1166,9 @@ fn a_destructive_service_previews_before_its_card(factory: &Arc<ExecutionContext
     let state = moqui_llm::run::wait_for(factory, &run_id, WAIT).unwrap();
     assert_eq!(state, RunState::InputRequired, "{}", screen_result(factory, &run_id));
     let (_, approval_id) = pause_of(factory, &run_id);
-    let approval = row_of(factory, "moqui.agent.AgentApproval", "approvalId", &approval_id).unwrap();
+    let approval = row_of(factory, "moqui.agent.AgentApproval", "agentApprovalId", &approval_id).unwrap();
     assert_eq!(field(&approval, "classificationEnumId"), "AgclDestructive");
-    assert_eq!(field(&approval, "targetName"), "delete#moqui.basic.EnumerationType");
+    assert_eq!(field(&approval, "targetName"), target);
     let facade = factory.entity().unwrap();
     if moqui_llm::approval::preview::available(&facade) {
         let preview: serde_json::Value = serde_json::from_str(&field(&approval, "previewJson")).unwrap();
@@ -1225,7 +1240,7 @@ fn a_header_login_session_never_decides(factory: &Arc<ExecutionContextFactory>, 
         &format!("approvalId={approval_id}&decision=approve&moquiSessionToken={token}"),
     );
     assert!(text.contains("decided only by its user"), "{text}");
-    let pending = row_of(factory, "moqui.agent.AgentApproval", "approvalId", &approval_id).unwrap();
+    let pending = row_of(factory, "moqui.agent.AgentApproval", "agentApprovalId", &approval_id).unwrap();
     assert_eq!(field(&pending, "statusId"), "AgaPending");
     let (cookie, token) = browser(address);
     let (status, text) = post(
@@ -1250,8 +1265,8 @@ fn service_approval(factory: &Arc<ExecutionContextFactory>, id: &str, service: &
     let facade = factory.entity().unwrap();
     let mut row = facade.make_value("moqui.agent.AgentApproval").unwrap();
     for (name, value) in [
-        ("approvalId", id.to_string()),
-        ("runId", format!("{id}_RUN")),
+        ("agentApprovalId", id.to_string()),
+        ("agentRunId", format!("{id}_RUN")),
         ("toolCallId", format!("{id}_CALL")),
         ("userId", OWNER.to_string()),
         ("agentId", "assist".to_string()),

@@ -114,6 +114,12 @@ fn agent_args_parse() {
     assert!(parsed.agents && parsed.write_baseline);
     assert_eq!(parsed.llm_profile.as_deref(), Some("local-qwen"));
     assert_eq!((parsed.runs, parsed.seed, parsed.min_pass), (3, Some(7), Some(0.5)));
+    let mix =
+        parse_test_args(&["--agents", "--llm-profile", "a=m,b=n", "--mix-name", "two"].map(String::from)).unwrap();
+    assert_eq!(
+        (mix.llm_profile.as_deref(), mix.mix_name.as_deref()),
+        (Some("a=m,b=n"), Some("two"))
+    );
     let replay = parse_test_args(&["--agents".to_string(), "--replay".to_string(), "dir".to_string()]).unwrap();
     assert_eq!(replay.replay, Some(PathBuf::from("dir")));
     assert_eq!(replay.runs, 1);
@@ -122,6 +128,23 @@ fn agent_args_parse() {
             .unwrap();
     assert_eq!(level.reasoning.as_deref(), Some("high"));
     assert_eq!(level.compare, [PathBuf::from("a"), PathBuf::from("b")]);
+    let judge = parse_test_args(
+        &[
+            "--agents",
+            "--auto-approve",
+            "--kind",
+            "leak",
+            "--tuning",
+            "--workers",
+            "1",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert!(judge.auto_approve && judge.tuning && judge.workers_explicit);
+    let kept = parse_test_args(&["--write-baseline=conf/own.json"].map(String::from)).unwrap();
+    assert!(kept.write_baseline && kept.baseline_file.as_deref() == Some(std::path::Path::new("conf/own.json")));
+    assert_eq!(judge.kind.as_deref(), Some("leak"));
     for bad in [
         ["--runs", "0"],
         ["--seed", "x"],
@@ -596,10 +619,7 @@ fn a_live_agent_run_carries_only_the_llm_settings_of_the_dotenv() {
                 "moqui_conf__llm_facade__default_model".to_string(),
                 "claude-haiku".to_string()
             ),
-            (
-                "moqui_conf__ml__model_roots".to_string(),
-                "/disk/models".to_string()
-            ),
+            ("moqui_conf__ml__model_roots".to_string(), "/disk/models".to_string()),
         ]
     );
 }

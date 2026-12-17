@@ -299,6 +299,7 @@ fn start_presenter_session(parameters: &Parameters, facade: &EntityFacade) -> Ou
         "signIn": { "path": "/presenter/signin", "key": key },
         "home": home,
         "actPreviewMs": settings.act_preview_ms,
+        "redactKeys": moqui_llm::facade(&factory).conf().content_log.redact_keys,
     });
     let worker_id = worker.worker_id.clone();
     let reply = presenter.request(&worker_id, start, START_WAIT);
@@ -528,7 +529,7 @@ pub(crate) fn settle_orphaned(
             let stuck = started.is_some_and(|at| moqui_core::user::now_millis() - at >= STUCK_CLAIM_MINUTES * 60_000);
             stuck.then_some("AgpqFailed")
         } else {
-            let run = one(facade, "moqui.agent.AgentRun", "runId", &run_id)?;
+            let run = one(facade, "moqui.agent.AgentRun", "agentRunId", &run_id)?;
             match run {
                 None => Some("AgpqFailed"),
                 Some(run) => {
@@ -1402,7 +1403,12 @@ fn check_presenter_readiness(parameters: &Parameters, _facade: &EntityFacade) ->
     }
     let permitted = |name: &str| moqui_core::user::has_permission(name).unwrap_or(false);
     if !permitted("ADMIN_OVERVIEW_VIEW") && !permitted("AgentAdmin") {
-        return Err(LibError::new("PERMISSION_DENIED: ADMIN_OVERVIEW_VIEW is required"));
+        // a refusal of the caller (403), not a fault; Readiness.js reads its reason code
+        return Err(moqui_core::context::Error::of_kind(
+            moqui_core::context::ErrorKind::Unauthorized,
+            "PERMISSION_DENIED: ADMIN_OVERVIEW_VIEW is required",
+        )
+        .into());
     }
     let blocked = presenter().and_then(|presenter| match presenter.links.roomiest() {
         Some(_) => None,
@@ -1677,7 +1683,7 @@ fn basic_i64(row: &EntityValue, field: &str) -> i64 {
 
 /// Add the run's tokens and cost to the session's totals.
 fn add_usage(facade: &EntityFacade, session: &mut EntityValue, run_id: &str) -> Result<(), LibError> {
-    let Some(run) = one(facade, "moqui.agent.AgentRun", "runId", run_id)? else {
+    let Some(run) = one(facade, "moqui.agent.AgentRun", "agentRunId", run_id)? else {
         return Ok(());
     };
     let tokens = basic_i64(&run, "inputTokens") + basic_i64(&run, "outputTokens");

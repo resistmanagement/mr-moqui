@@ -76,7 +76,7 @@ pub struct StoredEvent {
 impl StoredEvent {
     pub fn of(row: &EntityValue) -> Self {
         Self {
-            run_id: crate::text_of(row, "runId").unwrap_or_default(),
+            run_id: crate::text_of(row, "agentRunId").unwrap_or_default(),
             seq: crate::int_of(row, "eventSeq").unwrap_or_default(),
             event_type: crate::text_of(row, "eventType").unwrap_or_default(),
             payload: crate::text_of(row, "payloadJson")
@@ -100,7 +100,7 @@ impl StoredEvent {
 pub fn stored_after(facade: &EntityFacade, run_id: &str, after: i64, limit: i64) -> Result<Vec<StoredEvent>, Error> {
     let rows = facade
         .find(RUN_EVENT)?
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .condition(Condition::greater("eventSeq", Value::I64(after)))
         .order_by("eventSeq", false)
         .limit(limit)
@@ -110,12 +110,15 @@ pub fn stored_after(facade: &EntityFacade, run_id: &str, after: i64, limit: i64)
 }
 
 /// Whether an event ends what a stream follows: the run is done (`run.done`, after the end's `run.state`), or waits
-/// for its user. A run that waits on a command (`Wait`) goes on by itself, and its last line comes meanwhile.
+/// for its user. A run that waits on a command or on its user's page goes on by itself.
 pub fn ends_stream(event_type: &str, payload: &Json) -> bool {
     match event_type {
         "run.done" => true,
         "run.state" => {
-            payload["pauseKind"] != PauseKind::Wait.enum_id()
+            !payload["pauseKind"]
+                .as_str()
+                .and_then(PauseKind::from_enum_id)
+                .is_some_and(PauseKind::goes_on_alone)
                 && payload
                     .get("state")
                     .and_then(Json::as_str)
@@ -153,6 +156,14 @@ pub struct EventSink {
     flush_after: Duration,
     /// Kept to be absorbed by another sink, never flushed itself.
     detached: bool,
+}
+
+/// An [`EventSink`] at a moment ([`EventSink::mark`]).
+#[derive(Clone)]
+pub(crate) struct Mark {
+    holder: super::Holder,
+    pending: Vec<(String, Json)>,
+    signals: Vec<Json>,
 }
 
 impl EventSink {
@@ -220,6 +231,21 @@ impl EventSink {
     /// Write under the claim at `generation` from now on, or (`None`) as a writer that claimed nothing.
     pub(crate) fn hold_at(&mut self, generation: Option<i64>) {
         self.holder.set_generation(generation);
+    }
+
+    /// What is pending and who it is written for, as they are now, for work that is done again ([`Self::back_to`]).
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            holder: self.holder.clone(),
+            pending: self.pending.clone(),
+            signals: self.signals.clone(),
+        }
+    }
+
+    /// As it was at `mark`: the transaction since then was taken back.
+    pub(crate) fn back_to(&mut self, mark: &Mark) {
+        let mark = mark.clone();
+        (self.holder, self.pending, self.signals) = (mark.holder, mark.pending, mark.signals);
     }
 
     /// Drop what is pending: the run's lease went to another node, which writes its events now.
@@ -399,7 +425,7 @@ fn write_events(
     for (event_type, payload) in events {
         seq += 1;
         let mut row = facade.make_value(RUN_EVENT)?;
-        row.set("runId", Value::string(run_id));
+        row.set("agentRunId", Value::string(run_id));
         row.set("eventSeq", Value::I64(seq));
         row.set("eventType", Value::string(event_type));
         row.set("payloadJson", Value::string(payload.to_string()));

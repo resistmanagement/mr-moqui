@@ -465,6 +465,10 @@ A `status-bar` is a row of its stages and a link per transition the user may tak
 confirmation; the stages, the current status's text, the links and their confirmations take the bar's `labels` (an
 app's titles by status id, as a board's `column-labels` are) where it names the status, else its description.
 
+A `status-chip` is its text in bold, drawn in its color: a text node's `tone` (`positive`, `warning`, `negative`, `info`,
+`primary`) in that role of the theme, a grey one muted, a color the theme has no role for as plain text; in a list cell
+it is not bold. A terminal older than the `tone` draws the text plain.
+
 An `editor-type="md"` text area shows its Markdown source styled as it is typed: headings and links in the primary
 color, bold and italic, code in the info color, and the markers (`#`, `**`, backticks, a link's brackets and url, list
 bullets) muted. The source is the value, so nothing is converted and nothing is lost. F4 shows the preview and the
@@ -857,8 +861,16 @@ too, and shows the commands while one is typed.
 **Auto-approve** (docs/ai/Assist.md "Auto-approve"; `session/assist_auto.rs`), where the server lists it: a confirmation says what it
 is before its first use in a session, and only Yes turns it on. Under a step it let through is `auto:` with the reason, and under a
 denied one why; `/allow` shows the call denied last and, on a Yes, lets exactly that one through once (over `moqui tui
---server` with the password, as a decision). A card it asks with has the reason, and a line says when its denials ended it. The
-composer takes no bracketed paste, so a message here is what the user typed.
+--server` with the password, as a decision). A card it asks with has the reason, and a line says when its denials ended it. Over
+`--server` turning it on asks for the password, as a decision does, and messages count as the user's own words while that
+confirmation holds. A paste goes into the composer (and the F4 prompt) and is told as pasted with the message; one into an answer or a rejection is told with that.
+
+**A screen's tools** (docs/ai/Assist.md "Screen tools"; `assist/tool.rs`). The card says which document the agent asks to change
+in the conversation, who sees it, whether the page is another than the one shown, each value and where it comes from, the page, and what the tool
+says it would change. Enter opens it in a box; when it has no room for all, PgUp, PgDn and the arrows scroll it (Tab goes to
+the next button), and nothing is approved before all of it was shown. Under a step that can be
+undone is `/back takes it back`: on a Yes it undoes the last such call, as a decision. `/grants` lists the documents that
+change without asking and, on a Yes, ends that for all of them.
 
 A plan that waits is in the thread as written, with its card under it. Enter reviews it: **Approve, ask for each change** (for
 Assist **Approve, show me each step**), **Approve, auto-approve** where the server offers it, or **Keep planning**, which asks

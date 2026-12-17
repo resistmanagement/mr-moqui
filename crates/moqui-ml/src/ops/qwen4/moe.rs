@@ -76,6 +76,25 @@ pub enum Experts {
     },
 }
 
+impl Experts {
+    /// Whether they are on a GPU.
+    pub fn on_gpu(&self) -> bool {
+        matches!(self, Experts::Stacked { on_cpu: false, .. })
+    }
+
+    /// The bytes of their quantized weights, stacked.
+    pub fn bytes(&self) -> u64 {
+        let of = |m: &QMatMul| match m {
+            QMatMul::QTensor(q) => q.storage_size_in_bytes() as u64,
+            QMatMul::Tensor(t) | QMatMul::TensorF16(t) => (t.elem_count() * t.dtype().size_in_bytes()) as u64,
+        };
+        match self {
+            Experts::Split(_) => 0,
+            Experts::Stacked { gate, up, down, .. } => of(gate) + of(up) + of(down),
+        }
+    }
+}
+
 /// The fewest tokens a call runs through the grouped expert GEMM on a GPU (candle-nn's `moe_gemm_gguf`, on f16 tensor
 /// cores), with experts held on the CPU copied up for it where the CPU has no prompt kernel for them; fewer go through
 /// a product per (token, expert).
@@ -131,6 +150,15 @@ struct Routes {
 }
 
 impl Moe {
+    /// Whether the experts, held in RAM beside a GPU, are copied up to it for a prompt ([`Self::forward`]).
+    pub fn copies_up(&self) -> bool {
+        #[cfg(feature = "cuda")]
+        if let (Experts::Stacked { gate, up, down, .. }, true) = (&self.experts, self.router.device().is_cuda()) {
+            return !cpu_runs_prompts([gate, up, down]);
+        }
+        false
+    }
+
     /// The layer's output for `x` `(T, d)`.
     pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
         #[cfg(any(feature = "cuda", feature = "metal", feature = "vulkan"))]

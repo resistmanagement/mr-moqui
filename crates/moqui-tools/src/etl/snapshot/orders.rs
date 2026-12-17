@@ -29,6 +29,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const HEADER: &str = "mantle.order.OrderHeader";
 const ITEM: &str = "mantle.order.OrderItem";
+/// A recurring base's cadence, last order and auto-invoice, which Java kept on its header: an extension of the order in
+/// MR (plans/archive/Data-Model-Review.md K5, 12 #2), a row for each header with a cadence, on the order that keeps the Java id.
+const RECURRENCE: &str = "mantle.order.OrderRecurrence";
+const RECURRENCE_MAPPING: &str = "order_recurrence";
+/// The recurrence of an order Java's base split into: the lead's is written, another seller's order fails for review.
+const RECURRENCE_SPLIT: &str = "recurrence_seller_split";
 pub(super) fn definitions() -> Vec<(&'static str, Table)> {
     vec![
         ("mantle.order.OrderHeader",table("order_header","order_id",
@@ -621,8 +627,9 @@ impl Orders {
         Ok(plan)
     }
 
-    fn source(&self, source: &ValueMap, row: &mut ValueMap, part: &str, vendor: &str) -> Check<()> {
-        let shipment = text(source, "shipment_id");
+    /// The organizations that dispatch and receive a shipment: those of its first origin and last destination facility,
+    /// else its internal parties, as `operators` of ShipmentSources.js has them. Empty for none.
+    pub(super) fn operators(&self, shipment: &str) -> Check<(String, String)> {
         let Some((from, to)) = self.proof.endpoints.get(shipment) else {
             return Err("shipment_unknown");
         };
@@ -634,8 +641,40 @@ impl Orders {
             }
             Ok(org(fallback))
         };
-        let dispatch = operator(route.map(|p| &p.0), from)?;
-        let receipt = operator(route.map(|p| &p.1), to)?;
+        Ok((operator(route.map(|p| &p.0), from)?, operator(route.map(|p| &p.1), to)?))
+    }
+
+    /// The organizations of a shipment line that `java-orders` writes, as `owners` of ShipmentSources.js reads them:
+    /// its seller and stock owner where internal, its dispatch and receipt organizations. `None` for a line the set
+    /// fails or leaves out.
+    pub(super) fn line_owners(&self, line: &ValueMap) -> Option<Vec<String>> {
+        let order = self.orders.get(text(line, "order_id"))?;
+        let item = text(line, "order_item_seq_id");
+        let i = order.locate(item, "").ok()?;
+        let part = match order.items.get(item) {
+            Some(found) if !found.part.is_empty() => &found.part,
+            _ if order.parts.len() == 1 => &order.books[i].part,
+            _ => return None,
+        };
+        let (seller, _, _) = order.parts.get(part)?;
+        let mut row = ValueMap::default();
+        self.source(line, &mut row, part, seller).ok()?;
+        let internal = |name: &str| text(&row, name).to_owned();
+        let parties = ["vendorPartyId", "stockOwnerPartyId"]
+            .map(|name| self.proof.internal.get(text(&row, name)).cloned().unwrap_or_default());
+        let operators = ["dispatchOrganizationPartyId", "receiptOrganizationPartyId"].map(internal);
+        Some(
+            parties
+                .into_iter()
+                .chain(operators)
+                .filter(|id| !id.is_empty())
+                .collect(),
+        )
+    }
+
+    fn source(&self, source: &ValueMap, row: &mut ValueMap, part: &str, vendor: &str) -> Check<()> {
+        let shipment = text(source, "shipment_id");
+        let (dispatch, receipt) = self.operators(shipment)?;
         let owner = self
             .proof
             .stock_owner(text(source, "shipment_item_source_id"), shipment)?
@@ -686,6 +725,22 @@ pub(super) fn prepare(source: &mut dyn SnapshotSource, limit: usize) -> Result<(
             });
         }
     }
+    for n in 0..width {
+        mappings.push(Mapping {
+            name: if n == 0 {
+                RECURRENCE_MAPPING.into()
+            } else {
+                format!("{RECURRENCE_MAPPING}_seller_{}", n + 1)
+            },
+            entity: RECURRENCE.into(),
+            role: format!("recurrence:{n}"),
+            table: table(
+                "order_header",
+                "order_id",
+                "recur_cron_expression last_ordered_date recur_auto_invoice last_updated_stamp",
+            ),
+        });
+    }
     Ok((mappings, plan))
 }
 fn stamp(row: &mut ValueMap, b: &Book) {
@@ -712,8 +767,40 @@ impl Mapper for Orders {
                 Outcome::Failed("order_unknown")
             });
         };
+        let recurrence = m.role.strip_prefix("recurrence:");
+        // only a base has a recurrence: a header without a cadence has none to lose, even when the order fails
+        if recurrence.is_some() && !source.get("recur_cron_expression").is_some_and(super::shared::is_id) {
+            return Ok(Outcome::Excluded("not_recurring"));
+        }
         if let Some(reason) = order.error {
             return Ok(Outcome::Failed(reason));
+        }
+        if let Some(slot) = recurrence {
+            // it stays with the order that kept the Java id, after its header
+            let slot = slot
+                .parse::<usize>()
+                .map_err(|_| Error::new("Invalid recurrence output slot"))?;
+            if slot > 0 {
+                // a base sold by two sellers: its other sellers' orders are named for review, never left recurring unseen
+                return Ok(if order.books.get(slot).is_some() {
+                    Outcome::Failed(RECURRENCE_SPLIT)
+                } else {
+                    Outcome::Excluded("no_sibling")
+                });
+            }
+            let parent = vec![value(id)];
+            if journal.resolve("order_header", &parent)?.is_none() {
+                return Ok(Outcome::Blocked {
+                    mapping: "order_header".into(),
+                    key: parent,
+                });
+            }
+            let Some(lead) = order.books.first() else {
+                return Ok(Outcome::Excluded("no_sibling"));
+            };
+            let target = value(&lead.id);
+            row.insert("orderId".into(), target.clone());
+            return Ok(Outcome::Write { row, key: vec![target] });
         }
         let slot = m
             .role
@@ -724,6 +811,10 @@ impl Mapper for Orders {
                 let Some(book) = order.books.get(slot) else {
                     return Ok(Outcome::Excluded("no_sibling"));
                 };
+                // the recurrence is the order's OrderRecurrence (RECURRENCE_MAPPING), no longer fields of its header
+                for field in ["recurCronExpression", "lastOrderedDate", "recurAutoInvoice"] {
+                    row.shift_remove(field);
+                }
                 stamp(&mut row, book);
                 if order.books.len() > 1 {
                     row.insert("grandTotal".into(), Value::Decimal(book.total));
@@ -743,9 +834,6 @@ impl Mapper for Orders {
                         "visitId",
                         "billingAccountId",
                         "parentOrderId",
-                        "recurCronExpression",
-                        "recurAutoInvoice",
-                        "lastOrderedDate",
                         "orderName",
                     ] {
                         row.insert(field.into(), Value::Null);
@@ -838,7 +926,79 @@ struct Routed<M> {
     base: M,
     plan: Orders,
     payments: bool,
+    /// The shared payments taken through a gateway, by id, with the captures it made of each.
+    shared: BTreeMap<String, Shared>,
 }
+
+/// A payment for the orders of several sellers that goes through a gateway: it moves once for each capture, as
+/// `movements` of PaymentOrganizations.js has it.
+struct Shared {
+    payment: ValueMap,
+    /// Its successful captures (`PgoCapture`, `PgoAuthAndCapture`), by response id: amount and currency.
+    captures: BTreeMap<String, (Option<Decimal>, String)>,
+}
+
+/// Why a shared payment's captures are no movements: its payment was voided, cancelled or declined (they are left out and
+/// the payment stays as Java had it), or they are wrong together (each fails, and the payment's own leg with them, for
+/// review: never its whole amount).
+enum Captures {
+    Untaken,
+    Fail(&'static str),
+}
+
+impl Shared {
+    /// The captures checked together, before any of them moves: one currency, the payment's; each above zero; no more
+    /// than the payment, and all of it once Java took it.
+    fn check(&self) -> Result<(), Captures> {
+        if self.captures.is_empty() {
+            return Ok(());
+        }
+        let payment = &self.payment;
+        if matches!(
+            text(payment, "status_id"),
+            "PmntVoid" | "PmntCancelled" | "PmntDeclined"
+        ) {
+            return Err(Captures::Untaken);
+        }
+        let currency = text(payment, "amount_uom_id");
+        if self.captures.values().any(|(_, uom)| uom != currency) {
+            return Err(Captures::Fail("capture_currency_conflict"));
+        }
+        let gross = self.captures.values().try_fold(Decimal::ZERO, |sum, (amount, _)| {
+            amount
+                .filter(|amount| *amount > Decimal::ZERO)
+                .and_then(|amount| sum.checked_add(amount))
+        });
+        let Some(gross) = gross else {
+            return Err(Captures::Fail("capture_amount_invalid"));
+        };
+        let whole = number(payment, "amount").unwrap_or_default();
+        if gross > whole {
+            return Err(Captures::Fail("capture_exceeds_payment"));
+        }
+        if !UNTAKEN.contains(&text(payment, "status_id")) && gross != whole {
+            return Err(Captures::Fail("capture_amount_conflict"));
+        }
+        Ok(())
+    }
+}
+
+/// Java posted, filed or reconciled a payment once, which several captures leave unknown.
+fn settled(leg: &ValueMap) -> bool {
+    leg.contains_key("acctgTransId")
+        || leg.contains_key("paymentMethodFileId")
+        || leg.get("reconcileStatusId").and_then(Value::as_str) != Some("PmtrNot")
+}
+
+/// Statuses of a payment whose money its gateway has not taken.
+const UNTAKEN: [&str; 6] = [
+    "PmntProposed",
+    "PmntPromised",
+    "PmntAuthorized",
+    "PmntDeclined",
+    "PmntCancelled",
+    "PmntVoid",
+];
 pub(super) fn routed<M: Mapper>(
     (mut mappings, base): (Vec<Mapping>, M),
     source: &mut dyn SnapshotSource,
@@ -866,7 +1026,15 @@ pub(super) fn routed<M: Mapper>(
             });
         }
     }
-    Ok((mappings, Routed { base, plan, payments }))
+    Ok((
+        mappings,
+        Routed {
+            base,
+            plan,
+            payments,
+            shared: BTreeMap::new(),
+        },
+    ))
 }
 
 impl Orders {
@@ -951,6 +1119,117 @@ impl Orders {
         Ok(seller.map(Some).ok_or("seller_billing_unknown"))
     }
 }
+impl<M> Routed<M> {
+    /// The shared gateway payments of the source and their captures, read before the first write.
+    fn shared_captures(
+        &self,
+        mappings: &[Mapping],
+        source: &mut dyn SnapshotSource,
+        limit: usize,
+    ) -> Result<BTreeMap<String, Shared>, Error> {
+        let of = |name: &str| {
+            mappings
+                .iter()
+                .find(|m| m.name == name)
+                .map(|m| m.table.clone())
+                .ok_or_else(|| Error::new(format!("Missing mapping {name}")))
+        };
+        let mut shared = BTreeMap::new();
+        let payments = of("payment")?;
+        let mut pages = Pages::new(&payments, limit);
+        while let Some(page) = pages.next(source)? {
+            for row in page {
+                if self.plan.shares(&row) && !text(&row, "payment_gateway_config_id").is_empty() {
+                    let id = text(&row, "payment_id").to_owned();
+                    shared.insert(
+                        id,
+                        Shared {
+                            payment: row,
+                            captures: BTreeMap::new(),
+                        },
+                    );
+                }
+            }
+        }
+        if shared.is_empty() {
+            return Ok(shared);
+        }
+        let responses = of("payment_gateway_response")?;
+        let mut pages = Pages::new(&responses, limit);
+        while let Some(page) = pages.next(source)? {
+            for row in page {
+                if let Some(payment) = shared.get_mut(text(&row, "payment_id")) {
+                    if is_capture(&row) {
+                        payment.captures.insert(
+                            text(&row, "payment_gateway_response_id").to_owned(),
+                            (number(&row, "amount"), text(&row, "amount_uom_id").to_owned()),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(shared)
+    }
+
+    /// One book's movement of a capture of a shared payment: the payment's leg of that book at the capture's amount,
+    /// under an id of its own. Each capture's amount is its own; together they are no more than the payment's, and all
+    /// of it once the payment was taken.
+    fn capture(&self, m: &Mapping, response: &ValueMap, j: &Journal) -> Result<Outcome, Error> {
+        if !is_capture(response) {
+            return Ok(Outcome::Excluded("not_a_capture"));
+        }
+        let Some(shared) = self.shared.get(text(response, "payment_id")) else {
+            return Ok(Outcome::Excluded("payment_moves_once"));
+        };
+        let payment = &shared.payment;
+        match shared.check() {
+            Ok(()) => {}
+            Err(Captures::Untaken) => return Ok(Outcome::Excluded("captures_of_untaken_payment")),
+            Err(Captures::Fail(reason)) => return Ok(Outcome::Failed(reason)),
+        }
+        let (amount, currency) = (number(response, "amount"), text(response, "amount_uom_id"));
+        let id = &response["payment_gateway_response_id"];
+        if j.resolve("payment_gateway_response", std::slice::from_ref(id))?
+            .is_none()
+        {
+            return Ok(Outcome::Blocked {
+                mapping: "payment_gateway_response".into(),
+                key: vec![id.clone()],
+            });
+        }
+        let leg = Mapping {
+            name: if m.role == "incoming" { "leg_in" } else { "leg_out" }.into(),
+            entity: super::payments::LEG.into(),
+            role: m.role.clone(),
+            table: m.table.clone(),
+        };
+        let mut row = match super::payments::project_payment(&leg, payment, j)? {
+            Outcome::Write { row, .. } => row,
+            other => return Ok(other),
+        };
+        // Java posted, filed and reconciled the payment once: one capture is that movement, several leave it unknown
+        if settled(&row) && shared.captures.len() > 1 {
+            return Ok(Outcome::Failed("capture_posting_ambiguous"));
+        }
+        let key = super::encode(&[id.clone(), value("capture"), value(&m.role)])?;
+        let leg = super::shared::java_id("PL", &[&key]);
+        row.insert("paymentLegId".into(), leg.clone());
+        row.insert("paymentGatewayResponseId".into(), id.clone());
+        row.insert("amount".into(), Value::Decimal(amount.unwrap_or_default()));
+        row.insert("amountUomId".into(), value(currency));
+        row.insert("lastUpdatedStamp".into(), response["last_updated_stamp"].clone());
+        Ok(Outcome::Write { key: vec![leg], row })
+    }
+}
+
+/// A capture its gateway made: Java's `PgoCapture`, or `PgoAuthAndCapture`, that succeeded.
+fn is_capture(response: &ValueMap) -> bool {
+    matches!(
+        text(response, "payment_operation_enum_id"),
+        "PgoCapture" | "PgoAuthAndCapture"
+    ) && text(response, "result_success") == "Y"
+}
+
 impl<M: Mapper> Mapper for Routed<M> {
     fn preflight(
         &mut self,
@@ -995,6 +1274,7 @@ impl<M: Mapper> Mapper for Routed<M> {
                 CREATE INDEX seller_payment ON d1_payment_application(payment_id)",
                 )
                 .map_err(super::db)?;
+            self.shared = self.shared_captures(mappings, source, limit)?;
         }
         Ok(())
     }
@@ -1048,31 +1328,37 @@ impl<M: Mapper> Mapper for Routed<M> {
             }
             return Ok(pending.unwrap_or(Outcome::Excluded("no_seller_application")));
         }
+        if matches!(
+            m.name.as_str(),
+            super::payments::CAPTURE_OUT | super::payments::CAPTURE_IN
+        ) {
+            return self.capture(m, source, j);
+        }
         let mut outcome = self.base.project(m, source, assigned, j)?;
         if let Outcome::Write { row, .. } = &mut outcome {
-            // A shared payment taken through a gateway moves once for each capture, and the captures are not imported.
-            // With none it has no movement yet; one that Java collected is reported, never given its whole amount.
-            if m.entity == super::payments::LEG
-                && self.plan.shares(source)
-                && !text(source, "payment_gateway_config_id").is_empty()
-            {
-                let untaken = [
-                    "PmntProposed",
-                    "PmntPromised",
-                    "PmntAuthorized",
-                    "PmntDeclined",
-                    "PmntCancelled",
-                    "PmntVoid",
-                ];
-                let taken = !untaken.contains(&text(source, "status_id"))
-                    || row.contains_key("acctgTransId")
-                    || row.contains_key("paymentMethodFileId")
-                    || row["reconcileStatusId"].as_str() != Some("PmtrNot");
-                return Ok(if taken {
-                    Outcome::Failed("shared_capture_not_imported")
-                } else {
-                    Outcome::Excluded("shared_payment_not_captured")
-                });
+            // A shared payment taken through a gateway moves once for each capture (`capture`), never at its whole
+            // amount. With none it has no movement yet; one that Java collected with no capture to show is reported.
+            if m.entity == super::payments::LEG && m.table.name == "payment" && self.plan.shares(source) {
+                if let Some(shared) = self.shared.get(text(source, "payment_id")) {
+                    match shared.check() {
+                        Ok(()) if !shared.captures.is_empty() => {
+                            return Ok(if settled(row) && shared.captures.len() > 1 {
+                                Outcome::Failed("capture_posting_ambiguous")
+                            } else {
+                                Outcome::Excluded("moves_per_capture")
+                            });
+                        }
+                        Err(Captures::Fail(reason)) => return Ok(Outcome::Failed(reason)),
+                        // a voided payment's captures moved nothing: it stays as Java had it
+                        Ok(()) | Err(Captures::Untaken) => {}
+                    }
+                    let taken = !UNTAKEN.contains(&text(source, "status_id")) || settled(row);
+                    return Ok(if taken {
+                        Outcome::Failed("shared_capture_missing")
+                    } else {
+                        Outcome::Excluded("shared_payment_not_captured")
+                    });
+                }
             }
             if row.contains_key("orderId") {
                 if let Err(reason) = self.plan.route(source, row, m.name == "payment") {

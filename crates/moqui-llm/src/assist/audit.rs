@@ -69,7 +69,20 @@ fn cut(text: &str) -> String {
     out
 }
 
-/// A row as a map, its JSON text fields pretty-printed and its long texts cut.
+/// The name a field of a row has in the answer: the keys named for their entity (K3) answer by the names the screens
+/// and callers have always read.
+fn answer_name(name: &str) -> &str {
+    match name {
+        "agentRunId" => "runId",
+        "agentApprovalId" => "approvalId",
+        "agentMessageId" => "messageId",
+        "agentArtifactId" => "artifactId",
+        "agentHandoffId" => "handoffId",
+        other => other,
+    }
+}
+
+/// A row as a map, its JSON text fields pretty-printed and its long texts cut; its keys by [`answer_name`].
 fn row_map(row: &EntityValue) -> Value {
     let mut out = indexmap::IndexMap::default();
     for (name, value) in row.fields() {
@@ -81,7 +94,7 @@ fn row_map(row: &EntityValue) -> Value {
             Value::String(text) => Value::string(cut(text)),
             other => other.clone(),
         };
-        out.insert(name.to_string(), value);
+        out.insert(answer_name(name).to_string(), value);
     }
     Value::Map(out)
 }
@@ -114,6 +127,10 @@ pub(crate) fn may_read(
     let Some(viewer) = viewer else {
         return Ok((false, false));
     };
+    // not to an agent on a model elsewhere, where the conversation keeps to local ones
+    if conversation_id.is_some_and(|id| run::wall::closed(facade, id)) {
+        return Ok((false, false));
+    }
     if target == Some(viewer.as_str()) {
         return Ok((true, false));
     }
@@ -130,7 +147,7 @@ pub(crate) fn may_read(
         log.set("conversationId", Value::string(conversation_id));
     }
     if let Some(run_id) = run_id {
-        log.set("runId", Value::string(run_id));
+        log.set("agentRunId", Value::string(run_id));
     }
     log.set("reason", Value::string(reason));
     log.set("auditDate", moqui_core::user::now_value());
@@ -141,8 +158,8 @@ pub(crate) fn may_read(
 /// One transcript line of a message: its text parts, its tool calls as `→ name(arguments)` and its tool results as
 /// `← name: text`, redacted.
 fn message_line(facade: &EntityFacade, message: &EntityValue, extra: &[String]) -> Result<Value, Error> {
-    let message_id = text_of(message, "messageId").unwrap_or_default();
-    let parts = list(facade, run::PART, "messageId", &message_id, &["partSeq"])?;
+    let message_id = text_of(message, "agentMessageId").unwrap_or_default();
+    let parts = list(facade, run::PART, "agentMessageId", &message_id, &["partSeq"])?;
     let mut lines = Vec::new();
     for part in &parts {
         let data = text_of(part, "dataJson").and_then(|text| serde_json::from_str::<Json>(&text).ok());
@@ -191,7 +208,7 @@ fn message_line(facade: &EntityFacade, message: &EntityValue, extra: &[String]) 
     );
     out.insert(
         "runId".to_string(),
-        text_of(message, "runId").map_or(Value::Null, Value::string),
+        text_of(message, "agentRunId").map_or(Value::Null, Value::string),
     );
     out.insert(
         "createdDate".to_string(),
@@ -204,7 +221,7 @@ fn message_line(facade: &EntityFacade, message: &EntityValue, extra: &[String]) 
 /// The fields of a run another user's admin without `AgentAudit` sees: no answer (`resultJson`), status reason or error
 /// text, which carry what the run said.
 const RUN_METADATA: &[&str] = &[
-    "runId",
+    "agentRunId",
     "conversationId",
     "agentId",
     "userId",
@@ -234,14 +251,17 @@ const CALL_METADATA: &[&str] = &[
     "statusId",
     "startedDate",
     "endedDate",
-    "approvalId",
+    "agentApprovalId",
 ];
 
-/// A map of `fields` of `row`.
+/// A map of `fields` of `row`, keyed by [`answer_name`].
 fn fields_of(row: &EntityValue, fields: &[&str]) -> Value {
     let mut map = indexmap::IndexMap::default();
     for field in fields {
-        map.insert((*field).to_string(), row.get(field).cloned().unwrap_or(Value::Null));
+        map.insert(
+            answer_name(field).to_string(),
+            row.get(field).cloned().unwrap_or(Value::Null),
+        );
     }
     Value::Map(map)
 }
@@ -266,7 +286,7 @@ fn conversation_view(facade: &EntityFacade, conversation_id: &str, reason: &str,
         run::RUN,
         "conversationId",
         conversation_id,
-        &["submittedDate", "runId"],
+        &["submittedDate", "agentRunId"],
     )?;
     if !shown {
         // who, which agent and how each run went, with no answer, reasons or error text
@@ -294,7 +314,7 @@ fn conversation_view(facade: &EntityFacade, conversation_id: &str, reason: &str,
 fn run_view(facade: &EntityFacade, run_id: &str, reason: &str, extra: &[String]) -> Out {
     let Some(row) = facade
         .find(run::RUN)?
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .disable_authz()
         .one()?
     else {
@@ -313,9 +333,29 @@ fn run_view(facade: &EntityFacade, run_id: &str, reason: &str, extra: &[String])
     let mut out = BTreeMap::new();
     out.insert("shown".to_string(), Value::Bool(shown));
     out.insert("audited".to_string(), Value::Bool(audited));
-    let steps = list(facade, "moqui.agent.AgentRunStep", "runId", run_id, &["stepSeq"])?;
+    let steps = list(facade, "moqui.agent.AgentRunStep", "agentRunId", run_id, &["stepSeq"])?;
     out.insert("stepList".to_string(), Value::List(steps.iter().map(row_map).collect()));
-    let calls = list(facade, run::TOOL_CALL, "runId", run_id, &["stepSeq", "startedDate"])?;
+    let spent = run::spend::by_model(facade, run_id)?;
+    let spent = spent.iter().map(|(model, spend)| {
+        let count = |value: u64| Value::I64(i64::try_from(value).unwrap_or(i64::MAX));
+        let fields = [
+            ("modelId".to_string(), Value::string(model)),
+            ("calls".to_string(), count(spend.calls)),
+            ("inputTokens".to_string(), count(spend.input)),
+            ("cachedInputTokens".to_string(), count(spend.cached)),
+            ("outputTokens".to_string(), count(spend.output)),
+            ("cost".to_string(), Value::Decimal(spend.cost)),
+        ];
+        Value::Map(fields.into_iter().collect())
+    });
+    out.insert("spendList".to_string(), Value::List(spent.collect()));
+    let calls = list(
+        facade,
+        run::TOOL_CALL,
+        "agentRunId",
+        run_id,
+        &["stepSeq", "startedDate"],
+    )?;
     if !shown {
         // what was called and how it ended, with no arguments or results
         let bare = calls.iter().map(|call| fields_of(call, CALL_METADATA)).collect();
@@ -343,12 +383,18 @@ fn run_view(facade: &EntityFacade, run_id: &str, reason: &str, extra: &[String])
         "toolCallList".to_string(),
         Value::List(calls.iter().map(redacted).collect()),
     );
-    let events = list(facade, "moqui.agent.AgentRunEvent", "runId", run_id, &["eventSeq"])?;
+    let events = list(facade, "moqui.agent.AgentRunEvent", "agentRunId", run_id, &["eventSeq"])?;
     out.insert(
         "eventList".to_string(),
         Value::List(events.iter().map(row_map).collect()),
     );
-    let approvals = list(facade, "moqui.agent.AgentApproval", "runId", run_id, &["createdDate"])?;
+    let approvals = list(
+        facade,
+        "moqui.agent.AgentApproval",
+        "agentRunId",
+        run_id,
+        &["createdDate"],
+    )?;
     out.insert(
         "approvalList".to_string(),
         Value::List(approvals.iter().map(row_map).collect()),
@@ -359,7 +405,7 @@ fn run_view(facade: &EntityFacade, run_id: &str, reason: &str, extra: &[String])
 fn approval_view(facade: &EntityFacade, approval_id: &str, reason: &str) -> Out {
     let Some(row) = facade
         .find("moqui.agent.AgentApproval")?
-        .eq("approvalId", Value::string(approval_id))
+        .eq("agentApprovalId", Value::string(approval_id))
         .disable_authz()
         .one()?
     else {
@@ -367,7 +413,7 @@ fn approval_view(facade: &EntityFacade, approval_id: &str, reason: &str) -> Out 
         return Ok(BTreeMap::new());
     };
     let target = text_of(&row, "userId");
-    let run_id = text_of(&row, "runId");
+    let run_id = text_of(&row, "agentRunId");
     let conversation_id = match &run_id {
         Some(run_id) => run::load_run(facade, run_id)?.map(|run| run.conversation_id),
         None => None,

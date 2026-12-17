@@ -252,7 +252,7 @@ fn changed_files(ec: &ExecutionContext, sync: &Json, definitions: &[Json]) -> Re
 
 fn sync_json(row: &moqui_core::entity::EntityValue) -> Json {
     json!({"syncId":field(row,"syncId"),"folder":field(row,"folder"),"repositoryId":field(row,"repositoryId"),"path":field(row,"path"),
-        "userId":field(row,"userId"),"storedByUserId":field(row,"storedByUserId"),"enabled":field(row,"enabled")!="N","lastPushDate":row.get("lastPushDate").map(moqui_lib::json::to_json),
+        "userId":field(row,"userId"),"storedByUserId":field(row,"storedByUserId"),"enabled":field(row,"disabled")!="Y","lastPushDate":row.get("lastPushDate").map(moqui_lib::json::to_json),
         "lastPullDate":row.get("lastPullDate").map(moqui_lib::json::to_json),"lastError":row.get("lastError").and_then(Value::as_str)})
 }
 fn read_sync(ec: &ExecutionContext, sync_id: &str) -> Result<Json, Error> {
@@ -454,6 +454,9 @@ pub(super) fn after_save(ec: &ExecutionContext, definition: &Json) {
         let Some(factory) = factory.upgrade() else {
             return;
         };
+        // the file is the save's, which a tool of this one document may make (definitions.rs), though it is written at the
+        // commit, when the save is over
+        let _own = moqui_core::entity::fence::own_save(&[("definitionId", text(&definition, "id", ""))]);
         for sync in &syncs {
             let sync_id = text(sync, "syncId", "");
             let result = as_sync_user(&factory, sync, |ec| {
@@ -660,11 +663,10 @@ pub fn store_sync(ec: &ExecutionContext, _service: &ServiceInfo<'_>, params: &Pa
     }
     // who stored it: each run asks again that they may still run it as its user (as_sync_user)
     row.set("storedByUserId", Value::string(&caller));
+    // the parameter is the interface's enabled; the row keeps disabled (empty is enabled)
     if let Some(enabled) = params.get("enabled").filter(|value| !value.is_null()) {
         let on = enabled == true || enabled == "Y" || enabled == "true";
-        row.set("enabled", Value::string(if on { "Y" } else { "N" }));
-    } else if creating {
-        row.set("enabled", Value::string("Y"));
+        row.set("disabled", if on { Value::Null } else { Value::string("Y") });
     }
     if creating {
         row.create(&facade)?;

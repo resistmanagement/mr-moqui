@@ -1397,10 +1397,25 @@ body.m-radius-round :is(.q-btn:not(.q-btn--round), .q-field--outlined .q-field__
 .m-assist-step-output { padding-left:18px; font-family:var(--m-font-mono); font-size:0.8em; }
 .m-assist-step-detail { font-family:var(--m-font-mono); font-size:0.8em; max-height:240px; overflow:auto; }
 .m-assist-note { padding:6px 8px; border-radius:6px; background:rgba(127,127,127,0.1); }
-.m-assist-changes { border-collapse:collapse; width:100%; font-size:0.9em; }
-.m-assist-changes td { padding:2px 6px 2px 0; vertical-align:top; }
+/* the rows of an approval, in the drawer and in a chat room: a short name has its values beside it, a long one (a file's
+   path) is a line of its own above them, so no value starts past the card's edge */
+.m-assist-changes, .m-assist-changes > tbody, .m-assist-card-rows, .m-assist-card-rows > tbody { display:block; width:100%; font-size:0.9em; }
+.m-assist-changes tr, .m-assist-card-rows tr { display:flex; flex-wrap:wrap; column-gap:6px; padding:2px 0; }
+.m-assist-changes td, .m-assist-card-rows th, .m-assist-card-rows td { padding:0; min-width:0; max-width:100%; overflow-wrap:anywhere; text-align:start; }
+.m-assist-changes td + td { flex:1 1 60%; }
 .m-assist-current { text-decoration:line-through; opacity:0.7; }
 .m-assist-proposed { font-weight:500; }
+/* a proposal of several lines, as what a file changes, keeps them and scrolls */
+.m-assist-changes .m-assist-proposed, .m-assist-card-rows .m-assist-proposed { display:inline-block; vertical-align:top; max-width:100%; max-height:200px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+/* a landing's card (m-assist-landing): its files, each opened by itself to its change */
+.m-assist-landing { overflow-wrap:anywhere; }
+.m-assist-landing summary { display:list-item; cursor:pointer; padding:4px 0; }
+.m-assist-landing-file { border-top:1px solid var(--m-border); }
+.m-assist-landing-why { display:block; padding-inline-start:1em; font-size:.85em; color:var(--m-text-muted); }
+.m-assist-landing-diff { max-height:50vh; overflow:auto; overscroll-behavior:contain; white-space:pre-wrap; font-family:var(--m-font-mono); font-size:.8em; line-height:1.5; }
+.m-assist-landing-diff [data-line=added] { background:color-mix(in srgb, var(--q-positive) 16%, transparent); }
+.m-assist-landing-diff [data-line=removed] { background:color-mix(in srgb, var(--q-negative) 16%, transparent); }
+.m-assist-landing-diff [data-line=place] { color:var(--m-text-muted); }
 .m-assist-composer .m-assist-textarea { max-height:200px; }
 .m-assist-mentions { max-height:220px; overflow-y:auto; }
 /* the mode under the composer and the plan's card (js/WebrootAssistModes.js): a color for each mode, beside its name and icon */
@@ -1455,6 +1470,19 @@ a.m-assist-plan-file { color:var(--m-link); }
 [data-assist-touched]::after { content:"Assist"; position:absolute; top:-9px; right:6px; padding:0 4px; font-size:10px; line-height:14px; border-radius:3px;
     color:#fff; background:var(--q-primary); pointer-events:none; z-index:1; }
 [data-assist-save] { box-shadow:0 0 0 3px color-mix(in srgb, var(--q-primary) 55%, transparent); }
+/* what the agent points at (js/WebrootAssistPage.js): a layer over the page that takes no clicks, with a ring and its words for
+   each element and one pointer, which moves */
+.m-assist-point { position:fixed; inset:0; overflow:hidden; pointer-events:none; z-index:7000; contain:strict; }
+.m-assist-point-ring { position:absolute; border:2px solid var(--q-primary); border-radius:6px; background:color-mix(in srgb, var(--q-primary) 12%, transparent);
+    box-shadow:0 0 0 2px var(--m-panel-bg, #fff); }
+.m-assist-point-tag { position:absolute; max-width:min(320px, calc(100vw - 8px)); padding:2px 8px; border-radius:4px; font-size:12px; line-height:18px; color:#fff;
+    background:var(--q-primary); box-shadow:0 1px 4px rgba(0,0,0,0.35); overflow-wrap:anywhere; }
+.m-assist-point-agent { font-weight:600; }
+.m-assist-point-agent:not(:last-child)::after { content:":"; margin-right:4px; }
+.m-assist-point-arrow { position:absolute; left:0; top:0; width:28px; height:28px; transition:transform 0.4s cubic-bezier(0.2, 0.7, 0.3, 1); }
+.m-assist-point-arrow svg { display:block; fill:var(--q-primary); stroke:#fff; stroke-width:1.5; stroke-linejoin:round; filter:drop-shadow(0 1px 2px rgba(0,0,0,0.5)); }
+@media (prefers-reduced-motion: reduce) { .m-assist-point-arrow { transition:none; } }
+@media print { .m-assist-point { display:none; } }
 
 /* The Assist canvas (js/WebrootAssistCanvas.js) over the page while the drawer stays docked */
 .m-assist-canvas { min-height:100%; }

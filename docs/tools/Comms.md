@@ -400,6 +400,9 @@ menus, queues and transfers are `org.moqui.call.IvrServices`, `CallQueueServices
     its text: a plain room's notification shows the message's start (unless message previews are off), an encrypted
     room's does not. A reminder of a message deleted since, or of a room you can no longer read, does not come, nor one
     of an account closed or without the app; a sign-in lock only makes it wait.
+- **Assist in Chat** ([Assist, Chat](../ai/Assist.md#chat); `org/moqui/chat/ChatTools.js`). Assist reads a room, searches,
+  says what is unread, and sends a text, an answer, a reaction or a pin once the user approved its card, which says who reads
+  it. Reading marks nothing read. Encrypted rooms, rooms with people from outside and disappearing messages are kept from it.
 - **Events** (plans/archive/Comms-Messaging.md §18.3 phase 19; `org.moqui.chat.ChatCalServices`). The composer's More menu (+)
   has Event: a title, all day or a start and end, the time zone (yours first), a place and details. The event is a card
   in the room: its date, the time in your zone (and the event's own when yours differs), the place (a tap searches
@@ -596,6 +599,16 @@ menus, queues and transfers are `org.moqui.call.IvrServices`, `CallQueueServices
   (`calls/captions@store`). An end-to-end encrypted call has no captions. In the terminal a call shows whether captions
   are on, who turned them on and which service hears them, with Turn on and Turn off; the lines show in the browser. See
   [WebRTC, Captions](../interfaces/WebRTC.md#captions).
+- **Assist and a shared screen.** With Assist listening in the call, a host can press the eye button to let it look at what
+  someone shares. Ask it about that by voice, or name it in the call's chat ("@Assist what is the error here?"), and it
+  gets one picture of the share, taken then. Everyone in the call reads whose screen it looked at, for whom and when. If
+  you share, **Assist may look at what I share when someone asks it** is under your share: turn it off at any time,
+  for the rest of the call. A notice stays until you press OK each time it looked at yours. The picture has all that
+  you show, in a window of this app too, so mind what is on it. It never looks at the screen of a guest or of a phone,
+  nor in an end-to-end encrypted call ([Assist, A shared screen](../ai/Assist.md#a-shared-screen)).
+- **Pictures for Assist in a chat.** Attach a picture to a message that names Assist, or reply to a message that has
+  one and name Assist, and it sees that picture. It takes no other picture of the room, and none from a disappearing,
+  view-once or encrypted message. Its answer names the pictures it was given.
 - **Transcripts.** A host can keep a transcript of a call: the Transcript button, Keep a transcript (a room's owner or
   moderator can have every call of the room keep one from its start: room settings, Keep a transcript of each call).
   Captions come on with it, and everyone in the call is told that its hosts keep it; where the server asks for it
@@ -725,6 +738,11 @@ to export the drawing as Excalidraw JSON, SVG or PNG.
 to revise its source. Replacing the diagram replaces hand edits to shapes inside that frame. The wireframe
 and flowchart shapes in **Library** and the editor’s fonts load from the server.
 
+Ask Assist to draw on the open board, such as a process from a text, or to change what is there ("make this green", with a shape
+selected). It asks once for the board. Everyone who has the board open sees its work at once, and **Take back** in its answer
+undoes a step
+([Assist, Whiteboards](../ai/Assist.md#whiteboards)).
+
 In a room, open **Room → Boards** to list or create boards. Room boards follow current membership. Archiving
 the room keeps its drawings available to read. In a call, **Whiteboard** opens a board on the stage. Viewers
 can follow the presenter’s viewport or pan independently and choose **Follow again**. Hosts can change who draws.
@@ -769,6 +787,10 @@ The design record is [Comms-Whiteboard](../../plans/archive/Comms-Whiteboard.md)
   refused (a production license key, a watermark without one) and draw.io (an iframe app, not a framework). Excalidraw's
   embeddables, AI, public library site, own collaboration UI and anything fetched from outside the server are off; an
   element that runs a page (`iframe`, `embeddable`, a magic frame, generated HTML) is refused by the server and the page.
+- **Text measured on the server.** What people draw is sized in their browser. What an agent draws is sized by the server,
+  with the widths of the board's fonts: `excalidraw/widths.json`, which `./moq build-js` reads from the font files
+  (`webroot/build/whiteboard/widths.mjs`). It has no kerning, so a text may come out up to 5% wide. The shapes are made by
+  `org/moqui/resource/WikiBoardDraw.js`.
 - **A board is a wiki page** of type `excalidraw` (`<Page>.excalidraw`, Excalidraw's scene JSON with images named by
   attachment), co-edited through `moqui-collab`'s board codec
   ([Revision-Management, Whiteboard revisions](../data/Revision-Management.md#whiteboard-revisions)). Only the background

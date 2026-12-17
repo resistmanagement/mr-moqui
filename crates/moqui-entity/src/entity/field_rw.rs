@@ -695,6 +695,18 @@ impl ConditionSeal<'_> {
                 self.never(&field, "match a pattern (not like) on")?;
                 Condition::NotLike(field, value)
             }
+            Condition::Contains(field, value) => {
+                self.never(&field, "search the text (contains) of")?;
+                Condition::Contains(field, value)
+            }
+            Condition::NotContains(field, value) => {
+                self.never(&field, "search the text (not contains) of")?;
+                Condition::NotContains(field, value)
+            }
+            Condition::Begins(field, value) => {
+                self.never(&field, "match the start (begins) of")?;
+                Condition::Begins(field, value)
+            }
             Condition::Between(field, low, high) => {
                 self.never(&field, "take a range (between) of")?;
                 Condition::Between(field, low, high)
@@ -707,9 +719,9 @@ impl ConditionSeal<'_> {
                 self.never(&field, "compare a list of values with (not in)")?;
                 Condition::NotIn(field, values)
             }
-            Condition::Matches(field, value) => {
-                self.never(&field, "search the text of")?;
-                Condition::Matches(field, value)
+            Condition::FullText(field, value) => {
+                self.never(&field, "search the full text of")?;
+                Condition::FullText(field, value)
             }
             Condition::CompareFields(left, op, right) => {
                 self.never(&left, "compare another field with")?;
@@ -757,6 +769,9 @@ fn compared_field(condition: &Condition) -> Option<&FieldRef> {
         | Condition::NotBetween(field, _, _)
         | Condition::Like(field, _)
         | Condition::NotLike(field, _)
+        | Condition::Contains(field, _)
+        | Condition::NotContains(field, _)
+        | Condition::Begins(field, _)
         | Condition::CompareFields(field, _, _) => Some(field),
         _ => None,
     }
@@ -867,7 +882,7 @@ fn is_hex_ciphertext(value: &str) -> bool {
     bytes.len().is_multiple_of(2) && bytes.iter().all(u8::is_ascii_hexdigit)
 }
 
-/// The audit log of a write (plans/Data-Model-Review.md F6, fault S8): one `EntityAuditLog` row a logged field, as Java
+/// The audit log of a write (plans/archive/Data-Model-Review.md F6, fault S8): one `EntityAuditLog` row a logged field, as Java
 /// writes them, and also for a delete (a row a field with a stored value, its value as the old one), which Java does
 /// not log. The rows of one write share a `changeId`, the first row's id, a `changeOperation` and one `changedDate`.
 fn audit_log(

@@ -29,6 +29,10 @@
 //! the notification message's send; so are an SFTP connection (system messages, backups, scripts), a mail server
 //! connection, the embedded database's backup and a program a script runs ([`Effect::Process`]).
 //!
+//! A service that acts outside the database says so in its definition (`outside-effect`), and is refused whole before it
+//! runs (`moqui_core::service::call`). `moqui-host`'s `fence_services` test reads every Rust service's definition, so one
+//! that says nothing must be in its list of those with no such effect or with a check of their own.
+//!
 //! A refusal is an error whose message starts with [`FENCE_ERROR`], and it is kept on the fence
 //! ([`FenceGuard::violations`]), so a caller learns of it even when the code under the fence caught the error. A fence
 //! is entered with [`enter`] and lifted for a stretch with [`lift`] (an approved write inside a fenced render); both
@@ -44,8 +48,23 @@
 //! it runs under the read fence with a permit for its own server's origin ([`enter_remote`], [`check_remote`]), so its
 //! one call goes out while every write and every other effect is still refused. A permit is no lift: it lets through
 //! nothing but a remote call to that origin, and a sim preview refuses that too.
+//!
+//! A thread kept in ([`keep_in`]: a tool call of an agent whose words may not leave this server) has every remote call
+//! refused, under a permit and a lift too, and with no fence at all. A model provider's call is none of them.
+//!
+//! A firm fence ([`enter_firm`]: a request marked as an act of Assist's in the user's page) is one that no lift or permit
+//! under it lets anything through, for what must write nothing whatever it calls: the lifts are there for an agent's own
+//! run, which keeps its records, and such a request is no run. Work it hands to a context of its own on another thread
+//! takes it along ([`firm_label`]).
+//!
+//! A change of a document people have open, which is in this server's memory and not yet a write, is an effect of its
+//! own ([`Effect::Live`], [`check_live`]), refused where the document's room is changed.
+//!
+//! A screen's tool that changes one document (`agent-tool.document`) runs in a fence that lets that through for its own
+//! document ([`enter_document`]), and the save of it where the code that saves it says so ([`own_save`]); every other
+//! write and effect is refused, so what the user allowed for a document cannot send, delete or write elsewhere.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 
 use moqui_lib::error::Error;
@@ -101,8 +120,11 @@ pub enum Effect {
     Resource,
     /// Publishing a notification (to sockets, the cluster, alerts).
     Notify,
-    /// Running a program of the host.
+    /// Running a program of the host, or changing what this server runs: its conf, a listener, a loaded component, a
+    /// model in memory.
     Process,
+    /// Changing a document people have open (a co-edited page, a sheet), in memory before anything is written.
+    Live,
 }
 
 impl Effect {
@@ -115,8 +137,39 @@ impl Effect {
             Effect::Sql => "SQL that may write",
             Effect::Resource => "a resource write",
             Effect::Notify => "a notification",
-            Effect::Process => "running a program",
+            Effect::Process => "running a program or changing what the server runs",
+            Effect::Live => "a change of an open document",
         }
+    }
+
+    /// Its name as a service's `outside-effect` gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Effect::AsyncCall => "async-call",
+            Effect::RemoteCall => "remote-call",
+            Effect::Print => "print",
+            Effect::Mail => "mail",
+            Effect::Sql => "sql",
+            Effect::Resource => "resource",
+            Effect::Notify => "notify",
+            Effect::Process => "process",
+            Effect::Live => "live",
+        }
+    }
+
+    /// The effect a service's `outside-effect` names.
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Effect::RemoteCall,
+            Effect::Print,
+            Effect::Mail,
+            Effect::Sql,
+            Effect::Resource,
+            Effect::Process,
+            Effect::Live,
+        ]
+        .into_iter()
+        .find(|effect| effect.name() == name)
     }
 }
 
@@ -140,17 +193,45 @@ impl Violation {
     }
 }
 
+/// The document a screen's tool changes: the parameter that names it (the id field's own name, `wikiPageId`,
+/// `definitionId`, `roomId`) and its value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Document {
+    pub field: String,
+    pub id: String,
+}
+
+impl Document {
+    pub fn new(field: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            field: field.into(),
+            id: id.into(),
+        }
+    }
+
+    /// Whether one of `names`, the ways a document is named, names this one.
+    fn is(&self, names: &[(&str, &str)]) -> bool {
+        !self.id.is_empty() && names.iter().any(|(field, id)| *field == self.field && *id == self.id)
+    }
+}
+
 /// What a frame of the fence stack is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     /// The read fence: no write, no side effect.
     Read,
+    /// A read fence that nothing above it lifts.
+    Firm,
     /// A lifted stretch of the read fence.
     Lifted,
     /// A sim preview: writes go to the overlay, no side effect; never lifted.
     Sim,
     /// A permit for a remote call to one origin, over the fence below it: it decides nothing else.
     Remote,
+    /// The fence of a tool that changes one document: as the read fence, but for live changes of that document.
+    Document,
+    /// The stretch of a [`Kind::Document`] fence that saves its document.
+    Saving,
 }
 
 struct Frame {
@@ -159,10 +240,25 @@ struct Frame {
     violations: Vec<Violation>,
     /// The origin a [`Kind::Remote`] frame lets calls go to.
     origin: Option<String>,
+    /// The document of a [`Kind::Document`] frame.
+    document: Option<Document>,
 }
 
 thread_local! {
     static FENCE: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
+    static LIVE_CHANGES: Cell<u64> = const { Cell::new(0) };
+    static KEPT_IN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Told by the code that changed an open document, or saved it in a transaction of its own, once it is done: no rollback
+/// takes that back, so what runs around it can say so when it then fails ([`live_changes`]).
+pub fn note_live_change() {
+    LIVE_CHANGES.with(|changes| changes.set(changes.get().wrapping_add(1)));
+}
+
+/// How many such changes this thread has made: a caller compares it before and after.
+pub fn live_changes() -> u64 {
+    LIVE_CHANGES.with(Cell::get)
 }
 
 /// Holds the fence until dropped. Not `Send`: the fence belongs to the thread that entered it.
@@ -205,10 +301,10 @@ impl Drop for LiftGuard {
 }
 
 fn push(kind: Kind, label: Option<String>) -> usize {
-    push_frame(kind, label, None)
+    push_frame(kind, label, None, None)
 }
 
-fn push_frame(kind: Kind, label: Option<String>, origin: Option<String>) -> usize {
+fn push_frame(kind: Kind, label: Option<String>, origin: Option<String>, document: Option<Document>) -> usize {
     FENCE.with(|stack| {
         let mut stack = stack.borrow_mut();
         stack.push(Frame {
@@ -216,6 +312,7 @@ fn push_frame(kind: Kind, label: Option<String>, origin: Option<String>) -> usiz
             label,
             violations: Vec::new(),
             origin,
+            document,
         });
         stack.len()
     })
@@ -237,6 +334,24 @@ pub fn enter(label: impl Into<String>) -> FenceGuard {
         depth: push(Kind::Read, Some(label.into())),
         _thread: PhantomData,
     }
+}
+
+/// Fence this thread until the guard drops, as [`enter`] does, but with no lift, no remote permit and none of the agent
+/// runtime's records let through.
+pub fn enter_firm(label: impl Into<String>) -> FenceGuard {
+    FenceGuard {
+        depth: push(Kind::Firm, Some(label.into())),
+        _thread: PhantomData,
+    }
+}
+
+/// The label of the firm fence of this thread, for a thread that goes on with its work to enter.
+pub fn firm_label() -> Option<String> {
+    FENCE.with(|stack| {
+        let stack = stack.borrow();
+        let firm = stack.iter().find(|frame| frame.kind == Kind::Firm)?;
+        Some(firm.label.clone().unwrap_or_default())
+    })
 }
 
 /// Fence this thread for a sim preview until the guard drops: entity writes go on (into the sim overlay the caller
@@ -261,19 +376,93 @@ pub fn lift() -> LiftGuard {
 /// tool's call goes out ([`check_remote`]); everything else stays as the fence below has it, and a sim refuses it too.
 pub fn enter_remote(label: impl Into<String>, origin: &str) -> LiftGuard {
     LiftGuard {
-        depth: push_frame(Kind::Remote, Some(label.into()), Some(origin.to_ascii_lowercase())),
+        depth: push_frame(
+            Kind::Remote,
+            Some(label.into()),
+            Some(origin.to_ascii_lowercase()),
+            None,
+        ),
         _thread: PhantomData,
     }
 }
 
-/// The frame that decides now: the read fence on top (a remote permit above it aside), else a sim preview anywhere
-/// below, with its index.
+/// Refuse every remote call of this thread until the guard drops, whatever is fenced, lifted or permitted
+/// ([`Effect::RemoteCall`]).
+pub fn keep_in() -> KeptIn {
+    KEPT_IN.with(|kept| kept.set(kept.get() + 1));
+    KeptIn { _thread: PhantomData }
+}
+
+/// Holds [`keep_in`] until dropped.
+#[must_use = "remote calls go out again when the guard drops"]
+pub struct KeptIn {
+    _thread: PhantomData<*const ()>,
+}
+
+impl Drop for KeptIn {
+    fn drop(&mut self) {
+        KEPT_IN.with(|kept| kept.set(kept.get().saturating_sub(1)));
+    }
+}
+
+fn kept_in() -> bool {
+    KEPT_IN.with(Cell::get) > 0
+}
+
+/// Fence this thread for a tool that changes `document` and nothing else, until the guard drops: the read fence, but a
+/// live change of that document goes on ([`check_live`]) and so does the save of it ([`own_save`]). Inside another
+/// fence it lets nothing more through: it is that fence again.
+pub fn enter_document(label: impl Into<String>, document: Document) -> FenceGuard {
+    let kind = match in_force() {
+        None => Kind::Document,
+        Some((_, Kind::Sim)) => Kind::Sim,
+        Some(_) => Kind::Read,
+    };
+    FenceGuard {
+        depth: push_frame(kind, Some(label.into()), None, Some(document)),
+        _thread: PhantomData,
+    }
+}
+
+/// Taken by the code that saves a document, for as long as it saves it. In the fence of a tool that changes the
+/// document of one of `names` (its id fields and their values) the save's writes go on, with what a save sets off here:
+/// resource writes, notices and the services' own async calls. Mail, calls to other servers, printing, SQL and programs
+/// are still refused, and so are the agent's own records. With no such fence, or another document's, None: nothing
+/// changes.
+pub fn own_save(names: &[(&str, &str)]) -> Option<LiftGuard> {
+    let (at, _) = in_force().filter(|(_, kind)| matches!(kind, Kind::Document | Kind::Saving))?;
+    is_own(at, names).then(|| LiftGuard {
+        depth: push(Kind::Saving, None),
+        _thread: PhantomData,
+    })
+}
+
+/// Whether the document of the fence at `at` is the one `names` name.
+fn is_own(at: usize, names: &[(&str, &str)]) -> bool {
+    FENCE.with(|stack| {
+        let stack = stack.borrow();
+        let document = stack.get(at).and_then(|frame| frame.document.as_ref());
+        document.is_some_and(|document| document.is(names))
+    })
+}
+
+/// The frame that decides now: a firm fence anywhere, else the read fence or a document's on top (a remote permit above
+/// it aside), else a sim preview anywhere below, with its index. A save of a document's own is decided by its stretch,
+/// with the index of the document's fence, which keeps what it refuses.
 fn in_force() -> Option<(usize, Kind)> {
     FENCE.with(|stack| {
         let stack = stack.borrow();
+        if let Some(firm) = stack.iter().position(|frame| frame.kind == Kind::Firm) {
+            return Some((firm, Kind::Firm));
+        }
         let last = stack.iter().rposition(|frame| frame.kind != Kind::Remote)?;
-        if stack[last].kind == Kind::Read {
-            return Some((last, Kind::Read));
+        match stack[last].kind {
+            kind @ (Kind::Read | Kind::Document) => return Some((last, kind)),
+            Kind::Saving => {
+                let fence = stack.iter().rposition(|frame| frame.kind == Kind::Document)?;
+                return Some((fence, Kind::Saving));
+            }
+            _ => {}
         }
         stack
             .iter()
@@ -297,6 +486,7 @@ pub fn label() -> Option<String> {
 /// not fence the thread's later work.
 pub fn clear() {
     FENCE.with(|stack| stack.borrow_mut().clear());
+    KEPT_IN.with(|kept| kept.set(0));
 }
 
 /// Whether an entity (its full name) is written under the fence.
@@ -319,7 +509,9 @@ pub fn allows_lock_scope(scope: &str) -> bool {
 pub fn check_lock(scope: &str) -> Result<(), Error> {
     let allowed = match in_force() {
         None => true,
-        Some((_, Kind::Read)) => allows_lock_scope(scope),
+        Some((_, Kind::Read | Kind::Document)) => allows_lock_scope(scope),
+        Some((_, Kind::Saving)) => true,
+        Some((_, Kind::Firm)) => false,
         Some((_, _)) => !super::cache::SIM_PRODUCTION_LOCK_SCOPES.contains(&scope),
     };
     if allowed {
@@ -344,7 +536,13 @@ pub fn is_fence_error(error: &Error) -> bool {
 pub fn check_write(full_name: &str, operation: &str) -> Result<(), Error> {
     let allowed = match in_force() {
         None => true,
-        Some((_, Kind::Read)) => allows_entity(full_name),
+        Some((_, Kind::Read | Kind::Document)) => allows_entity(full_name),
+        Some((_, Kind::Saving)) => {
+            allows_entity(full_name) || !(full_name.starts_with("moqui.agent.") || full_name.starts_with("moqui.llm."))
+        }
+        Some((_, Kind::Firm)) => {
+            allows_entity(full_name) && !full_name.starts_with("moqui.agent.") && !full_name.starts_with("moqui.llm.")
+        }
         // the overlay takes the write, but the agent's records and the sequence banks stay on production in a sim: a
         // preview leaves them (a bank refill is not an entity write, so it is not refused here)
         Some((_, _)) => {
@@ -369,15 +567,39 @@ pub fn check_write(full_name: &str, operation: &str) -> Result<(), Error> {
 /// Returns the refusal, which is also kept on the fence.
 pub fn check_effect(effect: Effect, target: &str) -> Result<(), Error> {
     match in_force() {
+        _ if effect == Effect::RemoteCall && kept_in() => {}
         None => return Ok(()),
         // sim mode skips an async call and the tx-commit rules itself
         Some((_, Kind::Sim)) if effect == Effect::AsyncCall => return Ok(()),
+        Some((_, Kind::Saving))
+            if matches!(
+                effect,
+                Effect::Live | Effect::Resource | Effect::Notify | Effect::AsyncCall
+            ) =>
+        {
+            return Ok(())
+        }
         Some(_) => {}
     }
     refuse(Violation::Effect {
         effect,
         target: target.to_string(),
     })
+}
+
+/// Refuse a change of an open document when fenced, unless the fence is of a tool that changes this one
+/// ([`enter_document`]). `names` are the ways the document is named, each an id field and its value
+/// (`("wikiPageId", "100000")`), the plainest first.
+///
+/// # Errors
+///
+/// Returns the refusal, which is also kept on the fence.
+pub fn check_live(names: &[(&str, &str)]) -> Result<(), Error> {
+    if matches!(in_force(), Some((at, Kind::Document)) if is_own(at, names)) {
+        return Ok(());
+    }
+    let target = names.first().map(|(field, id)| format!("{field} {id}"));
+    check_effect(Effect::Live, target.as_deref().unwrap_or_default())
 }
 
 /// Refuse a remote call to `origin` (`scheme://host:port`) when fenced, unless a permit for that origin
@@ -388,11 +610,12 @@ pub fn check_effect(effect: Effect, target: &str) -> Result<(), Error> {
 /// Returns the refusal, which is also kept on the fence.
 pub fn check_remote(origin: &str, target: &str) -> Result<(), Error> {
     let Some((at, kind)) = in_force() else {
-        return Ok(());
+        return check_effect(Effect::RemoteCall, target);
     };
     let origin = origin.to_ascii_lowercase();
     // a render inside a sim preview is a read fence over the sim: the permit never lifts the sim
     let permitted = kind == Kind::Read
+        && !kept_in()
         && FENCE.with(|stack| {
             let stack = stack.borrow();
             !stack.iter().any(|frame| frame.kind == Kind::Sim)
@@ -474,10 +697,12 @@ pub fn check_sql(sql: &str) -> Result<(), Error> {
 }
 
 fn refuse(violation: Violation) -> Result<(), Error> {
-    let Some((at, kind)) = in_force() else {
-        return Ok(());
-    };
     let described = violation.describe();
+    let Some((at, kind)) = in_force() else {
+        let message = format!("{FENCE_ERROR} {described} is not allowed here, where nothing may go to another system");
+        tracing::warn!("{message}");
+        return Err(Error::new(message));
+    };
     let label = FENCE.with(|stack| {
         let mut stack = stack.borrow_mut();
         let frame = stack.get_mut(at)?;
@@ -487,6 +712,9 @@ fn refuse(violation: Violation) -> Result<(), Error> {
     let label = label.unwrap_or_default();
     let message = match kind {
         Kind::Sim => format!("{FENCE_ERROR} {described} is not run in {label}, which writes only to the sim"),
+        Kind::Document | Kind::Saving => {
+            format!("{FENCE_ERROR} {described} is not allowed in {label}, which may change only its own document")
+        }
         _ => format!("{FENCE_ERROR} {described} is not allowed in {label}, which may only read"),
     };
     tracing::warn!("{message}");

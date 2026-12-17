@@ -1149,7 +1149,7 @@ fn run_as_person_refuses_a_user_with_no_os_account_and_an_administrator_names_on
     let (listed, _) = terminal_service(&gate, "john.doe", "find#TerminalOsAccounts", &[]);
     assert!(listed["accounts"].as_array().unwrap().is_empty(), "{listed}");
 
-    // the mapping is the account's, by its id (plans/Data-Model-Review.md, fault S1): an administrator renames the
+    // the mapping is the account's, by its id (plans/archive/Data-Model-Review.md, fault S1): an administrator renames the
     // account, which keeps its OS account, and gives the old username to a new account, which does not get it
     let (_, errors) = terminal_service(
         &gate,
@@ -1952,7 +1952,7 @@ fn approvals_of(factory: &moqui_core::context::ExecutionContextFactory, run_id: 
         .unwrap()
         .find("moqui.agent.AgentApproval")
         .unwrap()
-        .eq("runId", moqui_lib::object::Value::string(run_id))
+        .eq("agentRunId", moqui_lib::object::Value::string(run_id))
         .disable_authz()
         .list()
         .unwrap()
@@ -1999,8 +1999,8 @@ pub(crate) fn tool_gate(name: &str) -> crate::common::Gate {
     let security = include_str!("../../../../runtime/components/dev/dev-aide/data/DevAideSecurityData.xml").replace(
         "</entity-facade-xml>",
         &format!(
-            r#"{agent}    <moqui.llm.LlmEndpoint endpointId="{TOOL_ENDPOINT}" protocol="fake" description="Terminal tool fake" isLocal="Y"/>
-    <moqui.llm.LlmModel modelId="{TOOL_ENDPOINT}" endpointId="{TOOL_ENDPOINT}" providerModel="fake-1" tier="fast" contextWindow="32768"/>
+            r#"{agent}    <moqui.llm.LlmEndpoint llmEndpointId="{TOOL_ENDPOINT}" protocol="fake" description="Terminal tool fake" isLocal="Y"/>
+    <moqui.llm.LlmModel modelId="{TOOL_ENDPOINT}" llmEndpointId="{TOOL_ENDPOINT}" providerModel="fake-1" tier="fast" contextWindow="32768"/>
     <moqui.llm.LlmFeatureBinding featureId="assist" modelId="{TOOL_ENDPOINT}" reasoningLevel="none"/>
 </entity-facade-xml>"#
         ),
@@ -2028,18 +2028,19 @@ pub(crate) fn tool_gate(name: &str) -> crate::common::Gate {
 /// In Auto-approve a session's first read is judged and covers its later reads, and each line typed is judged by itself:
 /// one let through covers no other, keys that only move need no judging, and a push asks whatever was approved.
 #[cfg(feature = "devtools")]
-fn each_line_is_judged_in_auto(
-    factory: &std::sync::Arc<moqui_core::context::ExecutionContextFactory>,
-    session: &str,
-) {
+fn each_line_is_judged_in_auto(factory: &std::sync::Arc<moqui_core::context::ExecutionContextFactory>, session: &str) {
     use serde_json::json;
     // with no model bound to judge, the agent's own does: its replies are the same script's
     let judged = |decision: &str| {
-        let answer = json!({"effect": "e", "rule": "none", "consent": "implied", "decision": decision, "reason": "So."});
+        let answer =
+            json!({"effect": "e", "rule": "none", "consent": "implied", "decision": decision, "reason": "So."});
         moqui_llm::provider::fake::Reply::text(&answer.to_string())
     };
     let send = |id: &str, text: &str, keys: &str| {
-        terminal_call(id, json!({"action": "send", "sessionId": session, "text": text, "keys": keys}))
+        terminal_call(
+            id,
+            json!({"action": "send", "sessionId": session, "text": text, "keys": keys}),
+        )
     };
     moqui_llm::provider::fake::clear(TOOL_ENDPOINT);
     moqui_llm::provider::fake::script(
@@ -2082,6 +2083,112 @@ fn each_line_is_judged_in_auto(
     assert_eq!(card.target_name, format!("terminal-type:{session}"));
     assert_eq!(card.verdict.unwrap()["rule"], "always asks");
     assert_eq!(approvals_of(factory, &started.run_id), 6, "each but the second read");
+    a_line_is_judged_with_the_worktrees_files(factory, session);
+}
+
+/// A line typed by a conversation that has a worktree may run what is in it, so its judge is told which files nobody judged,
+/// those that steer a build apart.
+#[cfg(feature = "devtools")]
+fn a_line_is_judged_with_the_worktrees_files(
+    factory: &std::sync::Arc<moqui_core::context::ExecutionContextFactory>,
+    session: &str,
+) {
+    use moqui_lib::object::Value;
+    use moqui_llm::provider::fake::{self, Reply};
+    use serde_json::json;
+    let runtime = std::fs::canonicalize(factory.runtime_dir()).unwrap();
+    let (main, worktree) = (runtime.join("judged-main"), runtime.join("worktrees/judged"));
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .status();
+        assert!(done.unwrap().success(), "git {args:?}");
+    };
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::create_dir_all(runtime.join("worktrees")).unwrap();
+    std::fs::write(main.join("a.rs"), "a").unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "Start"]);
+    git(
+        &main,
+        &["worktree", "add", "-q", "-b", "own", worktree.to_str().unwrap()],
+    );
+    std::fs::write(worktree.join("a.rs"), "changed").unwrap();
+    std::fs::write(worktree.join("build.rs"), "fn main() {}").unwrap();
+
+    let say = |conversation: Option<String>, replies: Vec<Reply>| {
+        fake::clear(TOOL_ENDPOINT);
+        fake::script(TOOL_ENDPOINT, replies);
+        let request = moqui_llm::run::StartRequest {
+            user_id: "EX_JOHN_DOE".to_string(),
+            agent_id: "dev".to_string(),
+            conversation_id: conversation,
+            text: "Check that it builds".to_string(),
+            mode: Some(moqui_llm::approval::mode::Mode::Auto),
+            said: Some(json!(true)),
+            ..Default::default()
+        };
+        let started = moqui_llm::run::start_run(factory, &request).unwrap();
+        moqui_llm::run::wait_for(factory, &started.run_id, Duration::from_secs(30)).unwrap();
+        started.run_id
+    };
+    let facade = factory.entity().unwrap();
+    let first = say(None, vec![Reply::text("Hello.")]);
+    let conversation = moqui_llm::run::load_run(&facade, &first)
+        .unwrap()
+        .unwrap()
+        .conversation_id;
+    let root = |id: &str, fields: &[(&str, &str)]| {
+        let mut row = facade.make_value("moqui.dev.DevAideRoot").unwrap();
+        row.set("rootId", Value::string(id));
+        for (field, value) in fields {
+            row.set(*field, Value::string(*value));
+        }
+        moqui_core::context::ExecutionContext::with_current(|ec| {
+            let _authz = ec.disable_authz();
+            row.create(&facade).unwrap();
+        });
+    };
+    let main = main.display().to_string();
+    root("JUDGED", &[("location", &main), ("label", "judged")]);
+    let worktree = worktree.display().to_string();
+    let own = [
+        ("location", worktree.as_str()),
+        ("worktreeOf", &main),
+        ("conversationId", &conversation),
+        ("worktreeUserId", "EX_JOHN_DOE"),
+    ];
+    root("JUDGED_WT", &own);
+    let line = json!({"action": "send", "sessionId": session, "text": "cargo check", "keys": "Enter"});
+    say(
+        Some(conversation.clone()),
+        vec![terminal_call("w1", line.clone()), Reply::text("no answer, so it asks")],
+    );
+    let asked = fake::requests(TOOL_ENDPOINT).pop().unwrap();
+    assert!(asked["system"]
+        .as_str()
+        .unwrap()
+        .contains("nobody has judged those files"));
+    let act = asked["messages"][0]["text"].as_str().unwrap();
+    for told in [
+        r#""decideSecurityOrRunHere":["build.rs"]"#,
+        r#""changedFiles":["a.rs","build.rs"]"#,
+    ] {
+        assert!(act.contains(told), "{told}: {act}");
+    }
+    // what cannot be read is said, and is no worktree with nothing changed
+    std::fs::remove_dir_all(&worktree).unwrap();
+    say(
+        Some(conversation),
+        vec![terminal_call("w2", line), Reply::text("no answer, so it asks")],
+    );
+    let asked = fake::requests(TOOL_ENDPOINT).pop().unwrap();
+    let act = asked["messages"][0]["text"].as_str().unwrap();
+    assert!(act.contains("nobody judged could not be read"), "{act}");
 }
 
 /// The dev tools' `terminal` tool (plans/archive/Terminal-Fancy2.md §4.3, D4): a run's first read of a session asks once, with

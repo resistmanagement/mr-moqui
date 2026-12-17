@@ -537,7 +537,23 @@ interface ServiceCallSync extends ServiceCallOptions<ServiceCallSync> {
 interface ServiceCallSyncNamed<S extends string> extends ServiceCallOptions<ServiceCallSyncNamed<S>> {
     parameters(parameters: MoquiIn<S>): ServiceCallSyncNamed<S>;
     parameter<K extends keyof MoquiIn<S> & string>(name: K, value: MoquiIn<S>[K]): ServiceCallSyncNamed<S>;
+    /** An optional call: in a transaction of its own, its errors taken back; `call()` answers `{out, failure}`. */
+    optional(flag?: boolean): ServiceCallOptional<S>;
     call(): MoquiOut<S>;
+}
+
+/** Why an optional call gave no results: `code` is a refusal's `CODE: ` prefix, `reason` text a page may show. */
+interface ServiceCallFailure {
+    kind: "refusal" | "unauthorized" | "authenticationRequired" | "fault" | "skipped";
+    code: string | null;
+    reason: string | null;
+}
+
+interface ServiceCallOptional<S extends string> extends ServiceCallOptions<ServiceCallOptional<S>> {
+    parameters(parameters: MoquiIn<S>): ServiceCallOptional<S>;
+    parameter<K extends keyof MoquiIn<S> & string>(name: K, value: MoquiIn<S>[K]): ServiceCallOptional<S>;
+    /** The results when it worked (`failure` null), else `out` null and why. */
+    call(): {out: MoquiOut<S> | null; failure: ServiceCallFailure | null};
 }
 
 interface ServiceCallAsync extends ServiceCallOptions<ServiceCallAsync> {
@@ -650,6 +666,8 @@ interface MoquiEntityFacade {
         makeCondition(field: string, operator: string, value: unknown, orNull?: boolean, ignoreCase?: boolean): EntityCondition;
         /** A SQL fragment used as written, as in a view entity's aliases; null for empty text. */
         makeConditionWhere(sql: string): EntityCondition | null;
+        /** A search by word: every word of `text` (the first 10) in one of the fields, ignoring case and taken as typed (`contains`); null when the text has no word. */
+        makeContains(fields: string | string[], text: string | null): EntityCondition | null;
         /** A map in the list is its entries compared with `mapOperator` (equals) and joined by `mapJoinOperator` (and). */
         makeCondition(conditions: (EntityCondition | MoquiMap)[], joinOperator?: string, mapOperator?: string, mapJoinOperator?: string): EntityCondition;
         /** The entries compared with `operator` (equals) and joined by `joinOperator` (and). */
@@ -810,9 +828,11 @@ interface MoquiResourceFacade {
     makePdfPreview(source: string, target: string, maxSize?: number | null): { width: number; height: number; pages: number; contentType: string } | null;
     /** The first rows of a sheet (the first when sheetName is empty), from the first used row and column; null when it is not a spreadsheet. */
     readSheetPreview(location: string, sheetName?: string | null, maxRows?: number | null, maxCols?: number | null): { sheetNames: string[]; sheetName: string; rows: unknown[][]; truncated: boolean } | null;
+    /** One sheet of an xlsx, xlsb or ods as a CSV's rows of text, with each row's row in the sheet: each cell its saved value (a formula never calculated), a date ISO; an xls, or a sheet past a limit, is refused; null when it is not a spreadsheet. */
+    readSheet(source: string | Uint8Array | { readAllBytes(): Uint8Array }, options?: { sheetName?: string | null; sheetIndex?: number | null; maxBytes?: number | null; maxRows?: number | null; maxColumns?: number | null; maxCellLength?: number | null; maxChars?: number | null } | null): { sheetNames: string[]; sheetName: string; rows: string[][]; rowNumbers: number[] } | null;
     /** Read-only SQL on a SQLite file (a location, bytes, an uploaded file or a stream) and its optional write-ahead log, in native code; a statement that writes is refused. */
     readSqlite(source: string | Uint8Array | { readAllBytes(): Uint8Array }, options?: { wal?: string | Uint8Array | { readAllBytes(): Uint8Array } | null; queries?: Record<string, string | { sql: string; params?: unknown[] }>; maxRows?: number | null; maxBytes?: number | null; timeoutSeconds?: number | null } | null): { tables: { name: string; type: string; sql: string | null }[]; userVersion: number; results: Record<string, Record<string, unknown>[]> };
-    /** The text of a PDF, spreadsheet or text file (maxChars, 100000), kept under runtime://tmp/file-text by cacheKey; "" when it has none; null with cacheOnly when not extracted yet. */
+    /** The text of a PDF, spreadsheet or text file (maxChars, 100000), kept under runtime://tmp/file-text by cacheKey; "" when it has none; null with cacheOnly when not extracted yet; a spreadsheet not read for want of a slot throws and keeps nothing. */
     extractText(location: string, cacheKey: string, maxChars?: number | null, cacheOnly?: boolean | null): string | null;
     /** A zip of the files at the entries' locations, each under its path, deflated or with stored true as it is; an entry that cannot be read is in failures. */
     writeZip(target: string, entries: { path: string; location: string; stored?: boolean | null }[]): { count: number; size: number; failures: { path: string; error: string }[] };
@@ -911,6 +931,8 @@ interface MoquiMessageFacade {
     /** Clear the errors, the messages and the public messages. */
     clearAll(): void;
     addValidationError(form: string | null, field: string | null, serviceName: string | null, message: string): void;
+    /** A validation error a screen adds on purpose for a value of its request it could not read; only report errors let the screen keep its widgets. */
+    addReportError(message: string, field?: string | null): void;
     /** The error texts, a validation error's message among them; empty when there are none. */
     readonly errors: string[];
     getErrors(): string[];
@@ -1054,6 +1076,10 @@ interface MoquiUserFacade {
     internalLoginUser(username: string, secondFactorVerified?: boolean): boolean;
     /** Bounded delegation (SEC-ADM-05): why the current user may not act as or on the account `userId` (a privileged group they are not in, a sealed permission they lack, held by a current group of the account), or null when they may. */
     heldBeyond(userId: string): string | null;
+    /** Whether the session's user turned the permission off for agents (Assist settings) and this session is narrowed so: hasPermission is false for it then. False outside a narrowing and for a permission that restricts. */
+    isPermissionWithheld(userPermissionId: string): boolean;
+    /** The artifact groups the session's user turned off for agents (Assist settings), in id order, when this session is narrowed so; empty otherwise. Their allow and always-allow records do not count for the user, so code that reads ArtifactAuthz records itself leaves them out. */
+    withheldArtifactGroupIds(): string[];
     /** Logs out and marks the account hasLoggedOut, which ends its sessions in every browser. */
     logoutUser(): boolean;
     /** Ends this context's login only, writing nothing to the account: the end of a job's internalLoginUser. */
@@ -1318,6 +1344,27 @@ interface MoquiScreenFacade {
     /** The host call under `makeTest().render()`. */
     testRender(options: MoquiScreenRenderOptions & { method?: string; baseScreenPath?: string }): { output: string | null; errorMessages: string[]; renderTime: number; status: number | null };
 }
+
+/** A tool a screen defines for agents, as `agentTools` of a spec lists it. */
+interface MoquiAgentTool {
+    name: string; title: string; description: string;
+    authzAction: string;
+    /** It only reads: it runs at once, in the read fence. */
+    readOnly: boolean;
+    /** The parameter with the id of the one document it changes. */
+    document: string | null;
+    hasPreview: boolean;
+    /** A call of it can be undone (`take-back`). */
+    hasTakeBack: boolean;
+    /** The JSON schema of what a call gives, without the parameters the page has. */
+    inputSchema: Record<string, unknown>;
+}
+/** In a spec (`moqui test`): what the screen at a path from the webroot, its query the page's parameters, offers agents. */
+declare function agentTools(path: string): {
+    location: string; title: string; skill: { text: string; skill: string | null } | null; tools: MoquiAgentTool[]; size: number };
+/** In a spec: the answer of a screen's tool for agents run as the current user, or with `preview` what it would change;
+ * with `inverse` {value, inverse, messages}, and with `takeBack` the call undone by that inverse. */
+declare function agentTool(path: string, name: string, parameters?: MoquiMap | null, options?: { preview?: boolean; inverse?: boolean; takeBack?: unknown }): unknown;
 
 /** `ec.transaction`: the transaction of the default entity group, as Java's `TransactionFacade`. */
 interface MoquiTransactionFacade {
@@ -1637,7 +1684,11 @@ interface MoquiServerEc {
      */
     readonly artifactExecution: {
         isPermitted(name: string, artifactType?: string, action?: string): boolean;
-        /** The same question of the user's own authorization records: nothing is inherited from the frames on the stack. */
+        /**
+         * The same question of the user's own authorization records: nothing is inherited from the frames on the stack. It is
+         * asked with authorization required even where a caller disabled it, so a deny or no record is false there too; a call
+         * with no user is allowed only by the records of every user (`ALL_USERS`).
+         */
         isPermittedOwn(name: string, artifactType?: string, action?: string): boolean;
         /** Entity ECA rules do not run for this execution context's writes. Returns whether they were already disabled. */
         disableEntityEca(): boolean;
@@ -1700,6 +1751,22 @@ interface MoquiServerEc {
     readonly llm: MoquiLlmFacade;
     /** A vault value, only from the lease the code runs under (plans/archive/Vault-Instances.md §3.7). */
     readonly vault: MoquiVaultFacade;
+    /** The verdict of a message's Authentication-Results on its From. */
+    readonly mail: MoquiMailFacade;
+}
+
+/**
+ * `ec.mail`: the one reader of a received message's Authentication-Results (RFC 8601), quoted strings and comments
+ * read as the RFC has them.
+ */
+interface MoquiMailFacade {
+    /**
+     * `"pass"`, `"fail"` or null for the From address `from`. `headers` is the raw header block, or the
+     * Authentication-Results values topmost first; `trusted` an authserv-id or a list. `"fail"` when any field's first
+     * DMARC result is fail for the From domain (its header.from that domain, or none named); `"pass"` only from the topmost field, of a trusted authserv-id, whose first DMARC result
+     * passed for the From domain or whose first DKIM result passed for that very domain (strict alignment).
+     */
+    authVerdict(headers: string | string[] | null, from: string | null, trusted?: string | string[] | null): "pass" | "fail" | null;
 }
 
 /**
@@ -1759,9 +1826,17 @@ interface MoquiLlmFacade {
     summarize(text: string, options?: { maxWords?: number; allowInTransaction?: boolean | "Y" }): string;
     /** The label of `text` among `labels` (the `classify` AI task). */
     classify(text: string, labels: string[], options?: { allowInTransaction?: boolean | "Y" }): string;
-    /** The values of `fields` (name to description) found in `text` (the `extract` AI task). */
+    /**
+     * The values of `fields` (name to description) found in `text`, or in `file` (the `extract` AI task): an image or a
+     * PDF, as the `driveId` and `path` of a file in Files that the current user may see, an uploaded file, or bytes.
+     * `pages` are the PDF's pages to read (`"2"`, `"1-3"`; five at most).
+     */
     extract(
-        text: string, fields: { [name: string]: string }, options?: { allowInTransaction?: boolean | "Y" },
+        text: string | null, fields: { [name: string]: string },
+        options?: {
+            file?: { driveId: string; path: string } | Uint8Array | MoquiUploadedFile; pages?: string | number;
+            allowInTransaction?: boolean | "Y";
+        },
     ): MoquiMap;
     /** Starts a background agent run of `agentId` with `text` as the current user (needs AgentUse and AgentAdmin); its run id. */
     startRun(agentId: string, text: string): string;
@@ -2398,10 +2473,41 @@ interface MoquiMlQwen4 {
     readonly context_length: number;
     /** The contexts its plan left room for on the device. */
     readonly contexts: number;
-    /** The bytes of its weights borrowed from a map of the body (its experts in RAM), which admission counts held. */
-    readonly mapped_bytes: number;
+    /**
+     * What it holds now: the bytes of its weights borrowed from a map of the body (its experts in RAM), its bytes on each
+     * GPU, what `make_room` could free there (`movable`), what its steps need free beside that (`steps`) and what must be
+     * free for `move_back` to bring a layer (`back`, 0 with none to), and how many layers' experts are in RAM for want of
+     * room on their GPU.
+     */
+    held(): {
+        mapped_bytes: number;
+        gpus: { device: string; bytes: number; movable: number; steps: number; back: number }[];
+        aside: { layers: number; of: number };
+    };
+    /** Moves layers' experts to RAM until `bytes` of the GPU are free; how many moved. */
+    make_room(device: string, bytes: number): number;
+    /** Brings one such layer back where that leaves `keep` bytes more than its steps need; whether one came. */
+    move_back(device: string, keep: number): boolean;
     /** Whether it has its multi-token prediction block. */
     readonly mtp: boolean;
+    /** Where its vision tower is, in words, or null without one. */
+    readonly vision: string | null;
+    /** The token a prompt has once for each of an image's, or null where the body takes no images. */
+    readonly image_token: number | null;
+    /**
+     * An image from its embeddings `(rows * cols, width)`, one row for each of its tokens, and its identity: `hash`, 64
+     * hexadecimal digits that no other image has.
+     */
+    image(embeds: MoquiTensor, options: { rows: number; cols: number; hash: string }): MoquiMlQwen4Image;
+    /**
+     * An image of a PNG, JPEG, GIF or WebP file, named and sized now and encoded by the vision tower (the option
+     * `vision`, its file) when a prompt that has it is run or queued. Throws `image refused: ...` for one it does not read.
+     */
+    encode(bytes: Uint8Array): MoquiMlQwen4Image;
+    /** About the seconds an image of `tokens` takes to encode where the tower runs on the CPU; null on a GPU. */
+    vision_seconds(tokens: number): number | null;
+    /** Whether `value` is a `Qwen4Image`: an object that only looks like one is not. */
+    is_image(value: unknown): boolean;
     /** A value of the body's GGUF metadata. */
     meta(key: string): unknown;
     /** The body's tokenizer. */
@@ -2418,6 +2524,24 @@ interface MoquiMlQwen4 {
     ): number[][];
 }
 
+/** An image as Qwen4's decoder takes it. */
+interface MoquiMlQwen4Image {
+    /** Its identity: two images of a size have the same tokens, so nothing is found by the tokens alone. */
+    readonly hash: string;
+    readonly rows: number;
+    readonly cols: number;
+    /** The image tokens it takes in a prompt: `rows * cols`. */
+    readonly tokens: number;
+    /** A turn of about `ms` at encoding it (all of it with none given): whether it is encoded. */
+    run(ms?: number): boolean;
+}
+
+/** Where a prompt's images are: each one's first token, its place in the prompt's ids. */
+type MoquiMlQwen4ImageSpans = { start: number; image: MoquiMlQwen4Image }[];
+
+/** An image a context holds: its place in the context's tokens, its size in tokens and its identity. */
+type MoquiMlQwen4HeldImage = { start: number; rows: number; cols: number; hash: string };
+
 /** A sequence of a Qwen4 model: the tokens run, and the one decided after them. */
 interface MoquiMlQwen4Context {
     /** The tokens run. */
@@ -2430,10 +2554,26 @@ interface MoquiMlQwen4Context {
     readonly stats: { steps: number; drafted: number; accepted: number };
     /** The queued prompt's tokens not run yet. */
     readonly queued: number;
-    /** Runs tokens after the context's (what is queued first). */
-    prefill(ids: ArrayLike<number>): void;
-    /** Queues tokens after the context's: a prompt its steps run a piece at a time. */
-    queue(ids: ArrayLike<number>): void;
+    /** The images among `tokens`; with them, what the context holds. */
+    readonly images: MoquiMlQwen4HeldImage[];
+    /** Whether its prompt was dropped inside an image: nothing goes on from it. */
+    readonly inside_image: boolean;
+    /**
+     * Runs tokens after the context's (what is queued first), `images` among them. Refuses an image token that is no
+     * image's, and an image whose tokens are not there.
+     */
+    prefill(ids: ArrayLike<number>, images?: MoquiMlQwen4ImageSpans): void;
+    /** Queues tokens after the context's, as `prefill` takes them: a prompt its steps run a piece at a time. */
+    queue(ids: ArrayLike<number>, images?: MoquiMlQwen4ImageSpans): void;
+    /** Throws what `queue` would of a whole prompt, before its first piece is queued. */
+    check(ids: ArrayLike<number>, images?: MoquiMlQwen4ImageSpans): void;
+    /**
+     * How many of its `tokens` the prompt `ids` with `images` starts with, images and all, never a part of one. The
+     * prompt goes on from the context when that is all of them.
+     */
+    common(ids: ArrayLike<number>, images?: MoquiMlQwen4ImageSpans): number;
+    /** Lets go of its states and its hold on the caches; it takes no token after. */
+    dispose(): void;
     /** Drops the queued tokens (a call stopped in its prompt). */
     drop_queued(): void;
     /** Decides the next tokens: one, or the kept drafts and the token after them. */
@@ -2453,6 +2593,10 @@ interface MoquiMlQwen4Context {
 /** A Qwen4 context parked in host memory. */
 interface MoquiMlQwen4Parked {
     readonly tokens: number[];
+    /** The images among them. */
+    readonly images: MoquiMlQwen4HeldImage[];
+    /** As its context's `common`. */
+    common(ids: ArrayLike<number>, images?: MoquiMlQwen4ImageSpans): number;
     readonly pending: number | null;
     readonly length: number;
     /** Host bytes of its own: its states, pending pairs and logits. */

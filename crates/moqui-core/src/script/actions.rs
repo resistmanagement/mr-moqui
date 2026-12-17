@@ -115,6 +115,27 @@ impl PreparedActions {
     }
 }
 
+impl PreparedActions {
+    /// [`Self::run`], and what a `return` of the text's scripts gave: null when none did. Not for a text a trace or a
+    /// preview of proposed text may run.
+    pub fn run_value(&self, actions: &str) -> Result<moqui_lib::object::Value, Error> {
+        if actions.as_bytes().contains(&0) {
+            return Err(Error::new("script source contains a null byte"));
+        }
+        let script = match self.0.get() {
+            Some(prepared) => prepared.script.clone(),
+            None => {
+                let prepared = generated(actions)?;
+                self.0.get_or_init(|| prepared).script.clone()
+            }
+        };
+        let _profile = crate::telemetry::profile::span("phase", "actions");
+        let _unchecked = super::runtime::WidgetWrap::set(false);
+        super::runtime::eval_script_text_value(&script)
+            .map_err(|err| with_source_line(err, script.text(), script.file_name()))
+    }
+}
+
 fn file_name_of(source: Option<&moqui_lib::error::SourceLocation>) -> Option<String> {
     source.and_then(|source| {
         source
@@ -441,8 +462,57 @@ fn reject(node: &MNode) -> Result<(), Error> {
     if node.has_name("service-call") && node.attribute_is("async", "distribute") {
         return Err(Error::new("async=\"distribute\" is not a host method"));
     }
+    // An async call has no results to give: its out-map was dropped and the next line read null (Big-Reviews1 4.5).
+    if node.has_name("service-call")
+        && node.has_attribute("async")
+        && !node.attribute_is("async", "false")
+        && node.attribute("out-map").is_some_and(|text| !text.is_empty())
+    {
+        return Err(Error::new(format!(
+            "service-call {}: an async call has no out-map, it gives no results",
+            node.attribute("name").unwrap_or_default()
+        )));
+    }
+    if node.has_name("service-call") {
+        reject_optional(node)?;
+    }
     for child in node.child_iter() {
         reject(&child)?;
+    }
+    Ok(())
+}
+
+/// An optional call (`optional="true"`, Big-Reviews1 4.6) runs in a transaction of its own and takes back its errors, so
+/// it goes with no `ignore-error`, no async run, no multi call and no transaction but a new one; `failure-field` is its
+/// alone.
+fn reject_optional(node: &MNode) -> Result<(), Error> {
+    let name = node.attribute("name").unwrap_or_default();
+    let refused = |why: &str| Err(Error::new(format!("service-call {name}: {why}")));
+    if !node.attribute_is("optional", "true") {
+        if node.attribute("failure-field").is_some_and(|text| !text.is_empty()) {
+            return refused("failure-field is for an optional call (optional=\"true\")");
+        }
+        return Ok(());
+    }
+    if node.attribute_is("ignore-error", "true") {
+        return refused("an optional call takes back its own errors, so it has no ignore-error");
+    }
+    if node.has_attribute("async") && !node.attribute_is("async", "false") {
+        return refused("an optional call gives its results or its failure, so it is not async");
+    }
+    // a multi call's rows run in the caller's transaction, which a failing row marks for rollback
+    if node
+        .attribute("multi")
+        .is_some_and(|multi| !multi.is_empty() && multi != "false")
+    {
+        return refused("an optional call runs in a transaction of its own, so it is not a multi call");
+    }
+    if let Some(tx) = node.attribute("transaction").filter(|text| !text.is_empty()) {
+        if tx != "force-new" && tx != "force-cache" {
+            return refused(
+                "an optional call runs in a transaction of its own: transaction is force-new or force-cache",
+            );
+        }
     }
     Ok(())
 }

@@ -64,7 +64,7 @@ fn guarded_noting(
             if let Some(len) = written {
                 web::truncate_output(len);
             }
-            write_failure(state, &text);
+            write_error_text(state, &text);
             Ok(())
         }
         other => other,
@@ -85,12 +85,14 @@ fn failure_text(label: &str, err: &Error) -> String {
     }
 }
 
-/// Write the text of a failed render as the output kind needs it (see [`guarded`]).
-fn write_failure(state: &RenderState, text: &str) {
-    let body = match state.output_kind {
-        OutputKind::Vue => encode_html(text).replace('{', "&#123;"),
-        OutputKind::Json => json_error_array(text),
-        OutputKind::Text | OutputKind::Html => encode_html(text),
+/// Write an error's text in place of what it stopped, as the output kind needs it (see [`guarded`]): an `error` node in
+/// a JSON document, else [`encode_html`]. The text may quote what the request sent, and a Vue page is a template the
+/// client compiles: the encoding writes a brace as a character reference, so `{{ }}` is not an expression to run.
+fn write_error_text(state: &RenderState, text: &str) {
+    let body = if state.output_kind == OutputKind::Json {
+        json_error_array(text)
+    } else {
+        encode_html(text)
     };
     write(state, &body);
 }
@@ -132,7 +134,7 @@ pub fn check_widget_condition(state: &RenderState, element: &NodeLit) -> Result<
             if state.output_kind == OutputKind::Json {
                 return Ok(Held::Failed(text));
             }
-            write_failure(state, &text);
+            write_error_text(state, &text);
             Ok(Held::No)
         }
     }
@@ -213,7 +215,7 @@ fn render_def(state: &RenderState, runner: &dyn Runner, def: &Arc<ScreenDef>, is
     // A screen stopped before the render (a required parameter missing) runs no actions and shows why. A subscreen on
     // the path is skipped before it gets here (render_next_screen); this is the first screen rendered.
     if state.override_def.borrow().is_none() && state.stopped.borrow().contains(&def.location) {
-        let errors = ExecutionContext::with_current(|ec| ec.message().errors().join("\n")).unwrap_or_default();
+        let errors = ExecutionContext::with_current(|ec| ec.message().errors().to_vec()).unwrap_or_default();
         write_errors(state, &errors);
         return Ok(());
     }
@@ -575,25 +577,102 @@ fn render_single(
     let Some(unit) = runner.generate(&request)? else {
         return Ok(());
     };
-    let errors = ExecutionContext::with_current(|ec| ec.message().errors().join("\n")).unwrap_or_default();
+    let shown = state.errors_shown.get();
+    let (errors, only_report, unshown, last, skipped) = ExecutionContext::with_current(|ec| {
+        let messages = ec.message();
+        let (unshown, last) = messages.errors_added_after(shown);
+        (
+            messages.errors().to_vec(),
+            messages.only_report_errors(),
+            unshown,
+            last,
+            messages.skipped_calls(),
+        )
+    })
+    .unwrap_or_default();
     if holds && !errors.is_empty() {
-        // Rendering widgets after an error in the actions would only add more errors.
-        write_errors(state, &errors);
+        // Report errors alone (ec.message.addReportError: a find field's date that does not read, added by a screen that
+        // knows its widgets are safe to show with it) keep the widgets below their box, so the user corrects the field in
+        // place. Any other error replaces them, a validation error of a find or of a service's parameters too: after it a
+        // service-call or a script's hasError check may have left the rest of the actions out, a guard among them, so
+        // the widgets could show what it hides. Not either when a service call was skipped since the render started; the
+        // count of skips is not taken back by a clearErrors, pushErrors or popErrors, so none hides one (only an optional call
+        // that failed takes back its own skips, as it gives its caller none of its results). A path screen a guard refused
+        // is stopped before its sections (render_def), and while one stands no section keeps its widgets. A csv, text or
+        // xlsx document has no place for the box above its rows, so there the errors are written alone, as before.
+        let boxed = matches!(state.output_kind, OutputKind::Html | OutputKind::Vue | OutputKind::Json);
+        // the errors are the request's: a box shows only those added after the last one a box above showed, whatever
+        // was cleared between
+        state.errors_shown.set(last);
+        let unskipped = skipped == state.skipped_calls_at_start;
+        if only_report && unskipped && boxed && state.stopped.borrow().is_empty() {
+            let start = web::output_body_len().unwrap_or(0);
+            if state.output_kind != OutputKind::Json {
+                write_errors(state, &unshown);
+            }
+            runner.run(&unit)?;
+            if state.output_kind == OutputKind::Json && !unshown.is_empty() {
+                prepend_json_error(start, &unshown.join("\n"));
+            }
+            return Ok(());
+        }
+        write_errors(state, &unshown);
         return Ok(());
     }
     runner.run(&unit)
 }
 
-/// The errors written in place of a screen's or section's widgets.
-fn write_errors(state: &RenderState, errors: &str) {
+/// The errors written in place of a screen's or section's widgets, or above them: in html and qvt a warning box with a
+/// line for each, in a JSON render an `error` node, else the text. Each is written by [`write_error_text`], so the text,
+/// which may quote what the request sent, is encoded for the output.
+fn write_errors(state: &RenderState, errors: &[String]) {
     if errors.is_empty() {
         return;
     }
-    if state.output_kind == OutputKind::Json {
-        write(state, &json_error_array(errors));
-    } else {
-        write(state, &encode_html(errors));
+    let (open, close) = match state.output_kind {
+        OutputKind::Html => (
+            "<div class=\"alert m-screen-errors\" data-type=\"warning\" role=\"alert\">",
+            "</div>\n",
+        ),
+        OutputKind::Vue => (
+            "<m-container-box type=\"warning\" class=\"m-screen-errors\" role=\"alert\"><m-box-body>",
+            "</m-box-body></m-container-box>\n",
+        ),
+        OutputKind::Json | OutputKind::Text => {
+            write_error_text(state, &errors.join("\n"));
+            return;
+        }
+    };
+    write(state, open);
+    for error in errors {
+        write(state, "<div>");
+        write_error_text(state, error);
+        write(state, "</div>");
     }
+    write(state, close);
+}
+
+/// In a JSON render, the array a section wrote from `start` with an `error` node of `text` first, so the client shows
+/// the errors above the widgets they are about.
+fn prepend_json_error(start: usize, text: &str) {
+    let error = json_error_array(text);
+    let tail = web::with_body(|body| body.get(start..).map(<[u8]>::to_vec).unwrap_or_default());
+    let trimmed = tail.trim_ascii();
+    let inner = trimmed
+        .strip_prefix(b"[")
+        .and_then(|rest| rest.strip_suffix(b"]"))
+        .map(<[u8]>::trim_ascii);
+    let mut next = error.into_bytes();
+    if let Some(inner) = inner.filter(|inner| !inner.is_empty()) {
+        next.pop();
+        next.push(b',');
+        next.extend_from_slice(inner);
+        next.push(b']');
+    } else if inner.is_none() && !trimmed.is_empty() {
+        // not one array: the error is written before it, as the section wrote nothing a client could read anyway
+        next.extend_from_slice(&tail);
+    }
+    web::rewrite_tail(start, &next);
 }
 
 /// Whether `def` is the screen the request names, not one chosen as a default subscreen or included.
@@ -614,7 +693,8 @@ fn write_not_offered(state: &RenderState, def: &ScreenDef) {
         let encoded = serde_json::to_string(&strip_controls(&text)).unwrap_or_else(|_| "\"\"".to_string());
         write(state, &format!(r#"[{{"t":"text","text":{encoded}}}]"#));
     } else {
-        write(state, &format!("<p class=\"text-grey\">{}</p>", encode_html(&text)));
+        let encoded = encode_html(&text);
+        write(state, &format!("<p class=\"text-grey\">{encoded}</p>"));
     }
 }
 
@@ -657,11 +737,7 @@ fn render_next_screen(state: &RenderState, runner: &dyn Runner) -> Result<(), Er
             "Tried to render subscreen in screen [{}] but there is no subscreens.@default-item, and no more valid subscreen names in the screen path [{:?}]",
             def.location, state.url_info.full_path
         );
-        if state.output_kind == OutputKind::Json {
-            write(state, &json_error_array(&message));
-        } else {
-            write(state, &encode_html(&message));
-        }
+        write_error_text(state, &message);
         return Ok(());
     }
     let next = Arc::clone(&defs[index + 1]);

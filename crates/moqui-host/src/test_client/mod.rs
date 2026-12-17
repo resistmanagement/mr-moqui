@@ -123,6 +123,9 @@ pub struct ClientArgs {
     pub headed: bool,
     /// `--offline`: run only specs with `server: false`, and do not check or start a server.
     pub offline: bool,
+    /// `--with-parent`: end when standard input closes, which the process that started this one holds (Dev Assist's
+    /// `run_specs`).
+    pub with_parent: bool,
     /// `--video`: record each spec's pages into `<out>/video/<Spec>.webm`, with `<Spec>.timeline.json`.
     pub video: bool,
     /// A request's limit when its own `timeout` does not set one, in seconds: 60 when not given (`moqui test-load
@@ -251,6 +254,7 @@ pub fn parse_client_args(args: &[String]) -> Result<ClientArgs, Error> {
             "--chromium" => parsed.chromium = Some(value("--chromium")?),
             "--headed" => parsed.headed = true,
             "--offline" => parsed.offline = true,
+            "--with-parent" => parsed.with_parent = true,
             "--video" => parsed.video = true,
             other if other.starts_with("--") => {
                 return Err(Error::new(format!(
@@ -297,7 +301,58 @@ pub fn dispatch_test_client(args: &[String]) -> Result<(), Error> {
     };
     // Console only: no log file is attached, so `runtime/log/moqui.log` is never opened.
     crate::logging::install_with_console(Some(console));
+    stop_on_signals(parsed.with_parent, parsed.out.clone());
     run(&parsed, &mut |line| println!("{line}"))
+}
+
+/// Ctrl-C or SIGTERM ends the run and its browsers, each in a process group of its own that the signal does not reach, and
+/// removes the directories where its servers say they are ready. A server that `--serve` started stops when this process is
+/// gone. With `with_parent` the end of the process that started this one ends it too, and the files in `out`, which that one
+/// would have read, go.
+fn stop_on_signals(with_parent: bool, out: Option<PathBuf>) {
+    async fn signaled() -> std::io::Result<i32> {
+        #[cfg(unix)]
+        {
+            let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+            tokio::select! {
+                pressed = tokio::signal::ctrl_c() => pressed.map(|()| 130),
+                _ = terminate.recv() => Ok(143),
+            }
+        }
+        #[cfg(not(unix))]
+        tokio::signal::ctrl_c().await.map(|()| 130)
+    }
+    fn leave(status: i32) -> ! {
+        // first: once its browser is gone the run ends on its own, maybe before this is done
+        serve::remove_ready_dirs();
+        cdp::kill_open();
+        std::process::exit(status);
+    }
+    if with_parent {
+        crate::test_cmd::when_parent_is_gone(move || {
+            serve::remove_ready_dirs();
+            cdp::kill_open();
+            if let Some(out) = out {
+                let _ = std::fs::remove_dir_all(out);
+            }
+            leave(143)
+        });
+    }
+    let watched = std::thread::Builder::new()
+        .name("moqui-test-client-signals".to_string())
+        .spawn(|| {
+            let ended = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .and_then(|runtime| runtime.block_on(signaled()));
+            match ended {
+                Ok(status) => leave(status),
+                Err(err) => tracing::warn!("Not watching for signals, an interrupted run may leave its browser: {err}"),
+            }
+        });
+    if let Err(err) = watched {
+        tracing::warn!("Not watching for signals, an interrupted run may leave its browser: {err}");
+    }
 }
 
 /// Run the client specs `args` selects, each line of the report to `print`. Logging is the caller's.
@@ -398,6 +453,7 @@ pub fn run(args: &ClientArgs, print: &mut dyn FnMut(&str)) -> Result<(), Error> 
 
 /// The HTTP client of a run: redirects are the session's to follow, and `insecure` accepts any certificate.
 fn http_client(insecure: bool) -> Result<reqwest::blocking::Client, Error> {
+    // no outbound address guard (moqui_lib::http): the operator's own command, to the server they name on their machine
     moqui_lib::dev_ca::builder(insecure)?
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("moqui-test-client/", env!("CARGO_PKG_VERSION")))
@@ -1178,9 +1234,12 @@ impl ClientHost {
         let server = Server::parse(server, true)
             .map_err(|err| err.to_string())?
             .with_ssh(ssh.map(|(host, port)| SshTarget { host, port }));
+        // inside the server (the load runner): beside in_server's target rule, never a link-local or metadata address
         let client = moqui_lib::dev_ca::builder(insecure)
             .map_err(|e| e.to_string())?
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .dns_resolver(Arc::new(moqui_lib::http::NotLinkLocal))
             .user_agent(load::LOAD_AGENT)
             .build()
             .map_err(|err| format!("HTTP client: {err}"))?;
@@ -1222,9 +1281,16 @@ impl ClientHost {
         }))
     }
 
-    /// A load run in a server checks each URL its users reach; `moqui test-client` checks none.
+    /// A load run in a server checks each URL its users reach, and never reaches a link-local or metadata address
+    /// written out (its resolver refuses one by name); `moqui test-client` checks none.
     fn allow(&self, url: &str) -> Result<(), String> {
         match &self.in_server {
+            Some(_) if reqwest::Url::parse(url).is_ok_and(|parsed| moqui_lib::http::link_local_literal(&parsed)) => {
+                Err(format!(
+                    "{} is a link-local address, which a load run never reaches",
+                    moqui_lib::http::redacted(url)
+                ))
+            }
             Some(in_server) => in_server.allow(url),
             None => Ok(()),
         }
@@ -1976,6 +2042,47 @@ impl SpecHost for ClientHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A load run in the server never reaches a link-local or metadata address written out, whatever its target rule
+    /// allows (Big-Reviews1 R:A4).
+    #[test]
+    fn a_load_run_in_the_server_reaches_no_link_local_address() {
+        struct AllowAll;
+        impl InServer for AllowAll {
+            fn allow(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn allow_ssh(&self, _host: &str, _port: u16) -> Result<(), String> {
+                Ok(())
+            }
+            fn service_call(&self, _args: &Value) -> Result<Value, String> {
+                Ok(Value::Null)
+            }
+            fn thread_start(&self) -> Option<String> {
+                None
+            }
+            fn check_call(&self, _name: &str, _args: &Value) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let host = ClientHost::for_server_run(
+            "http://10.0.0.5:8080",
+            None,
+            BTreeMap::new(),
+            false,
+            PathBuf::new(),
+            Arc::new(AllowAll),
+        )
+        .unwrap();
+        for url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]/",
+            "http://[fe80::1]:8080/",
+        ] {
+            assert!(host.allow(url).is_err_and(|err| err.contains("link-local")), "{url}");
+        }
+        assert_eq!(host.allow("http://10.0.0.5:8080/qapps"), Ok(()));
+    }
 
     #[test]
     fn each_spec_has_its_own_loopback_requester_address() {

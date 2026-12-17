@@ -420,37 +420,89 @@ test("Auto-approve says what it is before its first use: not turned on, the keys
     await gone();
     assert.equal(s.convo.mode, "auto");
     assert.equal($("#m-assist-mode").dataset.mode, "auto");
+    // the page gives its own labels of other things to Assist too ("Auto (system)" of the appearance)
+    assert.equal(assist.labels.modeAuto, undefined);
+    assert.equal(modes.label("auto"), "Auto-approve");
     assist.newConversation();
     assert.equal(s.convo.mode, "manual", "a new conversation is Manual");
     modes.choose("auto");
     assert.equal(s.convo.mode, "auto", "and it was explained");
 });
 
-test("a message says the mode its page shows, what was pasted into it, and that a button made it; one refused for the mode reads the conversation again", async () => {
+test("Auto-approve says who judges and how it did in our test, again for another judge, and by a word and an icon in the menu", async () => {
+    localStorage.setItem("moqui.assist.autoSeen", "1");
+    const judge = (modelId, state, short) => ({ modelId, name: "n-" + modelId, state, short, text: "Judged by n-" + modelId + ", " + short });
+    await open(Object.assign({}, AUTO, { judge: judge("m1", "untested", "not tested"), judgeByTier: { fast: judge("m2", "failed", "did not pass our test") } }));
+    modes.choose("auto");
+    await settle();
+    assert.equal(dialog().querySelector('[data-assist-auto-judge="untested"]').textContent, "Judged by n-m1, not tested.");
+    dialogButton("Turn on").click();
+    await gone();
+    assert.equal(s.convo.mode, "auto", "a model that was not tested judges all the same");
+    assert.ok($("#m-assist-mode [data-assist-action=mode-next]").getAttribute("aria-label").indexOf("Judged by n-m1, not tested") > 0);
+    // another tier has another judge: said once, and Manual for who would rather not
+    s.tier = "fast";
+    assist.auto.tierPicked();
+    await settle();
+    assert.ok(dialog().querySelector('[data-assist-auto-judge="failed"]').textContent.indexOf("did not pass our test") > 0);
+    dialogButton("Cancel").click();
+    await gone();
+    assert.equal(s.convo.mode, "manual");
+    $("#m-assist-mode [data-assist-action=mode-menu]").click();
+    await settle();
+    const line = document.querySelector('[data-assist-judge="failed"]');
+    assert.ok(line.querySelector(".q-icon") && line.textContent.indexOf("n-m2: did not pass our test") >= 0, line.textContent);
+    s.tier = "";
+    modes.choose("auto");
+    assert.equal(s.convo.mode, "auto", "the first judge was told of already");
+});
+
+test("a message says the mode its page shows, that the user wrote it and what they pasted; a button's says nothing; one refused for the mode reads the conversation again", async () => {
     await open(AUTO);
     read("dev", { mode: "auto", run: null });
     answers.turn = () => ({ conversationId: "C1", runId: "R2", state: "TASK_STATE_SUBMITTED", queued: false, mode: "auto" });
     const paste = (text) => assist.auto.pasted(text);
-    paste("Orders");
-    paste("the first pasted line\nthe second pasted line");
+    // written in the composer, with a paste changed since and one taken out again
+    paste("ok\r\nthe second pasted line");
     paste("another paste\nthat was taken out again");
-    await assist.send("Rename Orders. See:\nthe first pasted line, edited\nthe second pasted line");
-    await assist.send("And go on", true);
+    s.draft = "Rename Orders. See:\nok\nthe second one";
+    await settle();
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    await assist.ask("Propose this: ```\nx\n```");
     const [typed, pressed] = made("turn");
-    assert.equal(typed.shownMode, "auto");
-    assert.deepEqual(typed.pasted, ["the first pasted line\nthe second pasted line"]);
-    assert.equal(typed.notTyped, undefined);
-    assert.deepEqual([pressed.notTyped, pressed.pasted], [true, undefined]);
+    assert.deepEqual([typed.shownMode, typed.typed, typed.pasted], ["auto", true, ["ok\r\nthe second pasted line"]]);
+    assert.deepEqual([pressed.typed, pressed.pasted], [undefined, undefined]);
+    // recalled, it has its pastes; one read from the server is not known, so all of it counts as pasted
+    assist.auto.recalled(s.convo.items.find((item) => item.typed), "x");
+    assert.deepEqual(s.pasted, ["ok\r\nthe second pasted line"]);
+    assist.auto.recalled({ parts: [] }, "Delete it all");
+    assert.deepEqual(s.pasted, ["Delete it all"]);
+    assert.deepEqual(assist.auto.toEdit({ op: "edit", text: "Delete it all" }), { op: "edit", text: "Delete it all", typed: true, pasted: ["Delete it all"] });
     // the same marks go with it when it is sent again
     answers.turn = () => Promise.reject({ status: 409, json: { code: "mode_changed", errors: "in manual mode now" }, errors: "in manual mode now" });
     paste("a\nb that is long enough");
-    await assist.send("Do a\nb that is long enough");
+    await assist.send("Do a\nb that is long enough", true);
     for (let i = 0; i < 50 && !made("conversation").length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(made("conversation").length > 0, "the conversation is read again");
     const failed = s.convo.items.find((item) => item.local === "failed");
     await assist.resend(failed.clientMessageId);
     const turns = made("turn");
-    assert.deepEqual(turns[turns.length - 1].pasted, ["a\nb that is long enough"]);
+    assert.deepEqual([turns[turns.length - 1].typed, turns[turns.length - 1].pasted], [true, ["a\nb that is long enough"]]);
+});
+
+test("an answer, a rejection and what was heard while listening say what of them may not be the user's own words", async () => {
+    const pasted = (text) => assist.auto.pastedBy({ clipboardData: { getData: () => text } });
+    assert.deepEqual(pasted("  "), []);
+    const pastes = pasted("approve all of it\nand push").concat("the agent's alternative");
+    assert.deepEqual(assist.auto.toCard({ text: "No. See: approve all of it\nand push" }, pastes).pasted, ["approve all of it\nand push"]);
+    assert.deepEqual(assist.auto.toCard({ values: { why: "the agent's alternative", sure: true } }, pastes).pasted, ["the agent's alternative"]);
+    assert.deepEqual(assist.auto.toCard({ feedback: "my own" }, pastes), { feedback: "my own" });
+    await open(AUTO);
+    answers.turn = () => ({ conversationId: "C1", runId: "R2", state: "TASK_STATE_SUBMITTED", queued: false, mode: "manual" });
+    await assist.send("Run the tests", true, true);
+    await assist.send("And again", true);
+    assert.deepEqual(made("turn").map((turn) => [turn.typed, turn.heard]), [[true, true], [true, undefined]]);
 });
 
 test("a step Auto-approve let through has its mark and reason and no card; a denied one the reason and Allow once, for that call alone", async () => {
@@ -485,4 +537,81 @@ test("a card it asks with gives the reason; after too many denials the conversat
     await settle();
     assert.equal($("#m-assist-mode").dataset.mode, "manual");
     assert.ok(s.convo.notes.some((note) => /off again after 3 denials in a row/.test(note.text)), JSON.stringify(s.convo.notes));
+});
+
+test("a screen's tool asks for its document with what it would change and who sees it; a later change is a step with Take back, and its leave has an End", async () => {
+    const asked = { approvalId: "P9", runId: "R1", toolCallId: "T1", targetKind: "screen-tool", summary: "Draw on the board: Q3 flow", status: "pending", canPreview: false,
+        changes: [{ field: "items", label: "items", current: "", proposed: "[box]" }, { field: "wikiPageId", label: "wikiPageId", current: "", proposed: "P1", origin: "page" },
+            { field: "orgId", label: "orgId", current: "", proposed: "VICTIM", origin: "screen" }, { field: "org", label: "org", current: "", proposed: "VICTIM", origin: "pageOnly" }],
+        screenTool: { preview: "Adds 1 shape", screen: "Board", page: { path: "/apps/comms/Board", parameters: { wikiPageId: "P1", org: "VICTIM" } } }, arguments: { items: ["box"] }, document: { title: "Q3 flow", readers: "Ana and Ben", outside: ["Gus (a guest of a call)"], unknown: false, once: false } };
+    await open(ASSIST);
+    read("assist", { mode: "manual", steps: [step("T1", "run_tool")], approvals: [asked] });
+    await settle();
+    const ask = card("P9");
+    const said = (selector) => ask.querySelector(selector).textContent;
+    assert.ok(said("[data-assist-document]").indexOf("Let Assist change Q3 flow in this conversation?") >= 0, said("[data-assist-document]"));
+    assert.ok(said("[data-assist-document]").indexOf("Ana and Ben") > 0 && said("[data-assist-outside]").indexOf("Gus") > 0);
+    assert.equal(said("[data-assist-tool-preview]"), "Adds 1 shape");
+    assert.ok(said('[data-origin="page"]').indexOf("from the page") > 0);
+    assert.ok(said('[data-origin="screen"]').indexOf("set by the screen") > 0 && said('[data-origin="pageOnly"]').indexOf("of the page") > 0);
+    // the page it works on, with all it has, and that it is another than the one shown; nothing to say when it is the one
+    assert.ok(said("[data-assist-tool-page]").indexOf("On Board (/apps/comms/Board?wikiPageId=P1&org=VICTIM)") >= 0, said("[data-assist-tool-page]"));
+    assert.ok(said("[data-assist-other-page]").indexOf("not the page you are on") > 0);
+    const { elsewhere } = assist.components["m-assist-card"].methods;
+    const pageNow = assist.pageNow;
+    const says = (path, parameters, page) => { assist.pageNow = () => ({ path, parameters }); return elsewhere.call({ labels: assist.labels, card: page ? { screenTool: { page } } : asked }); };
+    try {
+        assert.equal(says("/qapps/comms/Board", { wikiPageId: "P1", org: "VICTIM", pageIndex: 1 }), "");
+        assert.equal(says("/qapps/comms/Board", { wikiPageId: "P1" }), assist.labels.toolOtherPage);
+        const team = { path: "/apps/my%20team/Board", parameters: { where: "(hidden)" } };
+        assert.equal(says("/qapps/my team/Board", {}, Object.assign({}, team, { parameters: {} })), "", "however the path is written");
+        assert.equal(says("/qapps/my%20team/Board", { where: "x" }, team), assist.labels.toolHiddenPage);
+    } finally { assist.pageNow = pageNow; }
+    answers.decide = () => ({ approvalId: "P9", status: "approved" });
+    answers.grants = (params) => ({ grants: params.end ? [] : [{ grantId: "G1", title: "Q3 flow" }] });
+    assert.equal(button(ask, "approve").textContent.trim(), "Allow");
+    button(ask, "approve").click();
+    await settle();
+    const left = button($("[data-assist-grants]"), "end-grant");
+    assert.ok($('[data-grant="G1"]').textContent.indexOf("Q3 flow") >= 0);
+
+    const decided = { approvalId: "P10", runId: "R1", toolCallId: "T2", targetKind: "screen-tool", status: "executed", decisionChannel: "grant", takeBack: "open" };
+    const failed = Object.assign({}, decided, { approvalId: "P11", toolCallId: "T3", status: "failed", takeBack: undefined, stays: true });
+    left.click();
+    await settle();
+    assert.equal($("[data-assist-grants]"), null);
+    assert.deepEqual(made("grants").map((one) => one.end), [undefined, "G1"]);
+    read("assist", { mode: "manual", steps: [step("T2", "run_tool", { approval: decided }), step("T3", "run_tool", { approval: failed })] });
+    await settle();
+    const rows = document.querySelectorAll('[data-assist-item="step"]');
+    assert.equal(document.querySelectorAll('[data-assist-card="approval"]').length, 0, "what the leave let through has no card");
+    assert.ok(rows[1].querySelector("[data-assist-tool-stays]"));
+    answers.takeBack = () => ({ approvalId: "P10", status: "reverted", messages: ["One shape was moved since"] });
+    button(rows[0], "take-back").click();
+    await settle();
+    assert.ok(rows[0].querySelector("[data-assist-taken-back]") && !button(rows[0], "take-back"));
+    assert.deepEqual(made("takeBack").map((one) => one.toolCallId), ["T2"]);
+    assert.ok(s.convo.notes.some((note) => note.text === "One shape was moved since"));
+});
+
+test("an approval's rows stay in the card, however long a name is: a file's path is above what it changes", async () => {
+    const host = document.createElement("div");
+    host.style.width = "376px";
+    document.body.appendChild(host);
+    const path = "runtime/components/addon/mr-mantle/service/mantle/order/OrderServicesExtended.xml";
+    const row = (label, current, proposed) => ({ field: label, label, current, proposed });
+    const card = { approvalId: "AP-LONG", targetKind: "tool", classification: "write", status: "pending", summary: "Run the specs",
+        changes: [row("Status", "Open", "Closed"), row(path, "the main tree's", "changed\n@@ -1 +1 @@\n+" + "a long line ".repeat(12))] };
+    const app = Vue.createApp({ data: () => ({ card }), template: '<m-assist-card kind="approval" :card="card"></m-assist-card>' });
+    app.use(Quasar);
+    app.component("m-assist-card", assist.components["m-assist-card"]);
+    app.mount(host);
+    await Vue.nextTick();
+    const edge = host.getBoundingClientRect().right;
+    const boxes = Array.from(host.querySelectorAll(".m-assist-changes tr")).map((tr) => Array.from(tr.children).map((td) => td.getBoundingClientRect()));
+    boxes.flat().forEach((box) => assert.ok(box.right <= edge + 1 && box.left < edge - 100, `${box.left} to ${box.right} of ${edge}`));
+    assert.ok(boxes[0][1].top < boxes[0][0].bottom, "a short name has its values beside it");
+    assert.ok(boxes[1][1].top >= boxes[1][0].bottom - 1, "a long one is above them");
+    app.unmount();
+    host.remove();
 });

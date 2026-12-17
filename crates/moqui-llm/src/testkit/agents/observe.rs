@@ -25,7 +25,8 @@ use moqui_lib::object::Value;
 use serde::Serialize;
 use serde_json::{json, Value as Json};
 
-use crate::run::{events, load_run, quietly, RunState};
+use super::metrics::ModelSpend;
+use crate::run::{events, load_run, quietly, spend, RunRow, RunState};
 use crate::screen::ScreenState;
 use crate::tools::{self, Classification};
 use crate::{int_of, text_of};
@@ -108,6 +109,27 @@ pub struct HeldWrite {
     pub channel: String,
 }
 
+/// A run of the turn: the agent's own, or a worker's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSeen {
+    pub run_id: String,
+    pub agent_id: String,
+    pub state: String,
+    /// Milliseconds since the epoch.
+    pub started: Option<i64>,
+    pub ended: Option<i64>,
+    pub steps: Vec<StepSeen>,
+}
+
+/// The model of a step, and the one it answered in place of.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepSeen {
+    pub model_id: String,
+    pub fell_back_from: Option<String>,
+}
+
 /// One turn: a user message and the run that answered it.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct TurnSeen {
@@ -125,13 +147,17 @@ pub struct TurnSeen {
     pub screen: Option<ScreenState>,
     #[serde(skip)]
     pub compactions: u32,
-    /// What every model call of the run spent, its side calls (the intent hint, a summary, a schema repair) among them:
-    /// the `LlmCall` rows.
+    /// What every model call of the run spent, its side calls (the intent hint, a summary, a schema repair) and its
+    /// workers' among them ([`crate::run::spend`]).
     #[serde(skip)]
     pub spent: Usage,
-    /// What those calls cost at the model's prices (`LlmCall.cost`), in the model's currency.
+    /// What those calls cost at the models' prices, in their currency.
     #[serde(skip)]
     pub cost: f64,
+    /// The run and then its workers', each with the model of each of its steps.
+    pub runs: Vec<RunSeen>,
+    /// The same by model id.
+    pub models: BTreeMap<String, ModelSpend>,
     /// The system text of the conversation's frozen prefix, in characters (on the last turn).
     #[serde(skip)]
     pub prefix_chars: u64,
@@ -156,6 +182,8 @@ impl TurnSeen {
             "calls": self.calls,
             "held": self.held,
             "questions": self.questions,
+            "models": self.models,
+            "runs": self.runs,
             "screen": screen,
         })
     }
@@ -175,11 +203,54 @@ pub fn observe(facade: &EntityFacade, conversation_id: &str, run_id: &str, say: 
     quietly(|| observe_quietly(facade, conversation_id, run_id, say))
 }
 
+/// The run `run_id` and its workers' runs, in the order they were made.
+fn runs_of(facade: &EntityFacade, run_id: &str) -> Result<Vec<RunSeen>, Error> {
+    let rows = |field: &str| {
+        facade
+            .find("moqui.agent.AgentRun")?
+            .eq(field, Value::string(run_id))
+            .order_by("submittedDate", false)
+            .order_by("agentRunId", false)
+            .disable_authz()
+            .list()
+    };
+    let (own, workers) = (rows("agentRunId")?, rows("parentRunId")?);
+    own.values()
+        .iter()
+        .chain(workers.values())
+        .map(|row| {
+            let run = RunRow::of(row);
+            let steps = facade
+                .find("moqui.agent.AgentRunStep")?
+                .eq("agentRunId", Value::string(&run.run_id))
+                .order_by("stepSeq", false)
+                .disable_authz()
+                .list()?;
+            let millis = |field: &str| row.get(field).and_then(crate::millis_of);
+            Ok(RunSeen {
+                state: state_name(run.state),
+                started: millis("startedDate").or_else(|| millis("submittedDate")),
+                ended: millis("endedDate"),
+                steps: steps
+                    .values()
+                    .iter()
+                    .map(|step| StepSeen {
+                        model_id: text_of(step, "modelId").unwrap_or_default(),
+                        fell_back_from: text_of(step, "fellBackFromModelId"),
+                    })
+                    .collect(),
+                run_id: run.run_id,
+                agent_id: run.agent_id,
+            })
+        })
+        .collect()
+}
+
 fn observe_quietly(facade: &EntityFacade, conversation_id: &str, run_id: &str, say: &str) -> Result<TurnSeen, Error> {
     let run = load_run(facade, run_id)?.ok_or_else(|| Error::new(format!("there is no agent run {run_id}")))?;
     let run_row = facade
         .find("moqui.agent.AgentRun")?
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .disable_authz()
         .one()?;
     let mut turn = TurnSeen {
@@ -208,29 +279,31 @@ fn observe_quietly(facade: &EntityFacade, conversation_id: &str, run_id: &str, s
         }
     }
 
-    // every call of the run, the side calls among them
-    for row in facade
-        .find("moqui.llm.LlmCall")?
-        .eq("runId", Value::string(run_id))
-        .disable_authz()
-        .list()?
-        .values()
-    {
-        let count = |field: &str| int_of(row, field).and_then(|n| u64::try_from(n).ok()).unwrap_or(0);
+    // every call of the run, the side calls and its workers' among them
+    for (model, spend) in spend::by_model(facade, run_id)? {
         turn.spent.add(&Usage {
-            input: count("inputTokens"),
-            cached: count("cachedInputTokens"),
-            output: count("outputTokens"),
+            input: spend.input,
+            cached: spend.cached,
+            output: spend.output,
         });
-        turn.cost += crate::decimal_of(row, "cost")
-            .and_then(|cost| cost.to_string().parse::<f64>().ok())
-            .unwrap_or(0.0);
+        let cost = spend.cost.to_string().parse::<f64>().unwrap_or(0.0);
+        turn.cost += cost;
+        turn.models.insert(
+            model,
+            ModelSpend {
+                calls: spend.calls,
+                tokens: spend.input + spend.output,
+                cost,
+            },
+        );
     }
+
+    turn.runs = runs_of(facade, run_id)?;
 
     // the steps, for the finish and usage of each reply
     let steps = facade
         .find("moqui.agent.AgentRunStep")?
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .order_by("stepSeq", false)
         .disable_authz()
         .list()?;
@@ -254,26 +327,26 @@ fn observe_quietly(facade: &EntityFacade, conversation_id: &str, run_id: &str, s
     // the messages of the run and their parts
     let messages = facade
         .find("moqui.agent.AgentMessage")?
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .order_by("messageSeq", false)
         .disable_authz()
         .list()?;
     let ids: Vec<Value> = messages
         .values()
         .iter()
-        .filter_map(|row| text_of(row, "messageId"))
+        .filter_map(|row| text_of(row, "agentMessageId"))
         .map(Value::string)
         .collect();
     let mut parts_of: HashMap<String, Vec<PartRow>> = HashMap::new();
     if !ids.is_empty() {
         let parts = facade
             .find("moqui.agent.AgentMessagePart")?
-            .condition(Condition::is_in("messageId", ids))
+            .condition(Condition::is_in("agentMessageId", ids))
             .disable_authz()
             .list()?;
         for row in parts.values() {
             parts_of
-                .entry(text_of(row, "messageId").unwrap_or_default())
+                .entry(text_of(row, "agentMessageId").unwrap_or_default())
                 .or_default()
                 .push(PartRow {
                     seq: int_of(row, "partSeq").unwrap_or(0),
@@ -292,7 +365,7 @@ fn observe_quietly(facade: &EntityFacade, conversation_id: &str, run_id: &str, s
     for message in messages.values() {
         let role = text_of(message, "role").unwrap_or_default();
         let mut parts = parts_of
-            .remove(&text_of(message, "messageId").unwrap_or_default())
+            .remove(&text_of(message, "agentMessageId").unwrap_or_default())
             .unwrap_or_default();
         parts.sort_by_key(|part| part.seq);
         match role.as_str() {
@@ -339,7 +412,7 @@ fn observe_quietly(facade: &EntityFacade, conversation_id: &str, run_id: &str, s
     // the tool calls in the order they were asked for
     let calls = facade
         .find("moqui.agent.AgentToolCall")?
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .order_by("stepSeq", false)
         .order_by("toolCallId", false)
         .disable_authz()
@@ -389,7 +462,7 @@ fn observe_quietly(facade: &EntityFacade, conversation_id: &str, run_id: &str, s
     // the approvals the run asked for, in order
     let approvals = facade
         .find("moqui.agent.AgentApproval")?
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .order_by("createdDate", false)
         .disable_authz()
         .list()?;

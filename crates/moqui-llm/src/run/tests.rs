@@ -33,6 +33,14 @@ use moqui_core::entity::EntityFacade;
 #[path = "waits_tests.rs"]
 mod waits_tests;
 
+/// The runs that ask the user's page ([`crate::tools::page`]).
+#[path = "page_tests.rs"]
+mod page_tests;
+
+/// What the model is told of a screen's tools ([`super::screen_note`]).
+#[path = "screen_note_tests.rs"]
+mod screen_note_tests;
+
 const USER: &str = "run.tester";
 const WAIT: Duration = Duration::from_secs(15);
 
@@ -138,7 +146,14 @@ fn history_parts(bed: &Bed, conversation_id: &str, kind: &str) -> Vec<Json> {
     };
     rows(MESSAGE, "conversationId", conversation_id, "messageSeq")
         .iter()
-        .flat_map(|message| rows(PART, "messageId", &text_of(message, "messageId").unwrap(), "partSeq"))
+        .flat_map(|message| {
+            rows(
+                PART,
+                "agentMessageId",
+                &text_of(message, "agentMessageId").unwrap(),
+                "partSeq",
+            )
+        })
         .map(|part| crate::assist::read::part_json(&part, &HashMap::new(), &HashMap::new(), &[]))
         .filter(|part| part["kind"] == kind)
         .collect()
@@ -152,7 +167,7 @@ fn run_row(bed: &Bed, run_id: &str) -> moqui_core::entity::EntityValue {
     bed.facade
         .find(RUN)
         .unwrap()
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .one()
         .unwrap()
         .unwrap()
@@ -162,7 +177,7 @@ fn call_statuses(bed: &Bed, run_id: &str) -> Vec<(String, String)> {
     bed.facade
         .find(TOOL_CALL)
         .unwrap()
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .order_by("toolCallId", false)
         .list()
         .unwrap()
@@ -266,7 +281,7 @@ fn a_run_streams_its_answer_as_numbered_events_and_completes() {
         .facade
         .find("moqui.agent.AgentRunStep")
         .unwrap()
-        .eq("runId", Value::string(&started.run_id))
+        .eq("agentRunId", Value::string(&started.run_id))
         .one()
         .unwrap()
         .unwrap();
@@ -278,7 +293,7 @@ fn a_run_streams_its_answer_as_numbered_events_and_completes() {
         .one()
         .unwrap()
         .unwrap();
-    assert_eq!(text_of(&call, "runId").as_deref(), Some(started.run_id.as_str()));
+    assert_eq!(text_of(&call, "agentRunId").as_deref(), Some(started.run_id.as_str()));
     // the same request again is the same run
     let again = start_run(
         &bed.factory,
@@ -551,6 +566,21 @@ fn an_empty_reply_is_nudged_once_and_an_overflow_goes_to_the_compaction_hook() {
         .all(|body| body["system"] == sent[0]["system"] && body["tools"] == sent[0]["tools"]));
 }
 
+/// Wait until the run streamed `text`, which comes in pieces.
+fn streams(bed: &Bed, run_id: &str, text: &str) {
+    let (hub, deadline) = (engine(&bed.factory).hub(), Instant::now() + WAIT);
+    let (mut cursor, mut streamed) = (None, String::new());
+    while streamed != text {
+        assert!(Instant::now() < deadline, "it streams {streamed:?}");
+        for event in hub.wait(run_id, cursor, Duration::from_millis(100)) {
+            cursor = Some(event.index);
+            if event.event_type == "text.delta" {
+                streamed.push_str(event.payload["text"].as_str().unwrap_or_default());
+            }
+        }
+    }
+}
+
 #[test]
 fn a_cancel_mid_stream_stops_the_run_and_keeps_the_partial_answer() {
     let bed = bed("cancel");
@@ -565,7 +595,7 @@ fn a_cancel_mid_stream_stops_the_run_and_keeps_the_partial_answer() {
         ])],
     );
     let started = start_run(&bed.factory, &request("Talk slowly")).unwrap();
-    std::thread::sleep(Duration::from_millis(400));
+    streams(&bed, &started.run_id, "Partial answer");
     let asked = Instant::now();
     cancel_run(&bed.factory, &started.run_id, Some(USER)).unwrap();
     assert_eq!(
@@ -592,12 +622,12 @@ fn a_cancel_from_another_node_reaches_the_run_through_the_lease_renewal() {
         ])],
     );
     let started = start_run(&bed.factory, &request("Take your time")).unwrap();
-    std::thread::sleep(Duration::from_millis(400));
+    streams(&bed, &started.run_id, "Working on it");
     // another node sets the flag in the database; this node's token knows nothing yet
     bed.facade
         .find(RUN)
         .unwrap()
-        .eq("runId", Value::string(&started.run_id))
+        .eq("agentRunId", Value::string(&started.run_id))
         .update_all([("cancelRequested".to_string(), Value::string("Y"))])
         .unwrap();
     let renewal = lease::renew(&bed.factory).unwrap();
@@ -714,7 +744,7 @@ fn a_call_over_the_quota_says_which_limit_and_leaves_the_conversation_usable() {
         &bed.facade,
         MESSAGE,
         &[
-            ("messageId", "quota-stop-empty"),
+            ("agentMessageId", "quota-stop-empty"),
             ("conversationId", &started.conversation_id),
             ("messageSeq", "4"),
             ("role", "assistant"),
@@ -1007,7 +1037,7 @@ fn stranded(bed: &Bed, attempt: &str, keys: [&str; 3]) -> (String, [String; 3]) 
         facade,
         RUN,
         &[
-            ("runId", &run_id),
+            ("agentRunId", &run_id),
             ("conversationId", &conversation_id),
             ("agentId", "assist"),
             ("userId", USER),
@@ -1024,7 +1054,7 @@ fn stranded(bed: &Bed, attempt: &str, keys: [&str; 3]) -> (String, [String; 3]) 
     let mut run = facade
         .find(RUN)
         .unwrap()
-        .eq("runId", Value::string(&run_id))
+        .eq("agentRunId", Value::string(&run_id))
         .one()
         .unwrap()
         .unwrap();
@@ -1058,7 +1088,7 @@ fn stranded(bed: &Bed, attempt: &str, keys: [&str; 3]) -> (String, [String; 3]) 
             &[
                 ("toolCallId", &id),
                 ("providerCallId", &format!("p{index}")),
-                ("runId", &run_id),
+                ("agentRunId", &run_id),
                 ("stepSeq", "1"),
                 ("toolName", name),
                 ("argumentsJson", &arguments.to_string()),
@@ -1099,7 +1129,7 @@ fn a_stale_run_is_taken_over_and_a_write_left_running_is_an_unknown_outcome() {
         &bed.facade,
         RUN,
         &[
-            ("runId", "run-held"),
+            ("agentRunId", "run-held"),
             ("userId", USER),
             ("agentId", "assist"),
             ("statusId", "AgrWorking"),
@@ -1185,7 +1215,11 @@ fn a_run_past_its_attempts_fails_and_a_lease_is_held_by_one_node() {
     row(
         &bed.facade,
         RUN,
-        &[("runId", "run-lease"), ("userId", USER), ("statusId", "AgrWorking")],
+        &[
+            ("agentRunId", "run-lease"),
+            ("userId", USER),
+            ("statusId", "AgrWorking"),
+        ],
     );
     assert!(lease::claim(&bed.facade, "run-lease", "node-a", 60_000).unwrap());
     assert!(
@@ -1311,7 +1345,7 @@ fn a_write_needs_the_lease_and_a_lost_node_cannot_end_the_run() {
         &bed.facade,
         RUN,
         &[
-            ("runId", "run-hold"),
+            ("agentRunId", "run-hold"),
             ("userId", USER),
             ("statusId", "AgrWorking"),
             ("leaseOwner", "node-b"),
@@ -1363,7 +1397,7 @@ fn a_step_of_an_older_holding_writes_nothing_once_the_run_is_claimed_again() {
     row(
         &bed.facade,
         RUN,
-        &[("runId", "run-gen"), ("userId", USER), ("statusId", "AgrWorking")],
+        &[("agentRunId", "run-gen"), ("userId", USER), ("statusId", "AgrWorking")],
     );
     assert_eq!(
         lease::claim_generation(&bed.facade, "run-gen", "node-a", 60_000).unwrap(),
@@ -1409,7 +1443,7 @@ fn a_step_of_an_older_holding_writes_nothing_once_the_run_is_claimed_again() {
         QUESTION,
         &[
             ("questionId", "q-gen"),
-            ("runId", &run_id),
+            ("agentRunId", &run_id),
             ("userId", USER),
             ("statusId", "AgqOpen"),
         ],
@@ -1571,7 +1605,7 @@ fn a_pause_past_its_expiry_fails_the_run_at_the_sweep() {
         QUESTION,
         &[
             ("questionId", "q-old"),
-            ("runId", "run-paused"),
+            ("agentRunId", "run-paused"),
             ("statusId", "AgqOpen"),
         ],
     );
@@ -1579,7 +1613,7 @@ fn a_pause_past_its_expiry_fails_the_run_at_the_sweep() {
         &bed.facade,
         RUN,
         &[
-            ("runId", "run-paused"),
+            ("agentRunId", "run-paused"),
             ("userId", USER),
             ("statusId", "AgrInputRequired"),
             ("pauseKindEnumId", "AgpsQuestion"),
@@ -1590,7 +1624,7 @@ fn a_pause_past_its_expiry_fails_the_run_at_the_sweep() {
         &bed.facade,
         RUN,
         &[
-            ("runId", "run-waiting"),
+            ("agentRunId", "run-waiting"),
             ("userId", USER),
             ("statusId", "AgrInputRequired"),
         ],
@@ -1646,11 +1680,15 @@ fn a_watch_hides_nothing_from_another_stream_and_a_follower_fills_a_gap_from_the
     row(
         &bed.facade,
         RUN,
-        &[("runId", "run-moved"), ("userId", USER), ("statusId", "AgrWorking")],
+        &[
+            ("agentRunId", "run-moved"),
+            ("userId", USER),
+            ("statusId", "AgrWorking"),
+        ],
     );
     for seq in 1..=6 {
         let mut event = bed.facade.make_value(events::RUN_EVENT).unwrap();
-        event.set("runId", Value::string("run-moved"));
+        event.set("agentRunId", Value::string("run-moved"));
         event.set("eventSeq", Value::I64(seq));
         event.set("eventType", Value::string("status"));
         event.set("payloadJson", Value::string(json!({"n": seq}).to_string()));
@@ -1700,6 +1738,14 @@ fn an_event_wakes_only_its_own_runs_followers_and_they_read_only_what_is_new() {
     }
     let end_of = |run_id: &str| hub.wait(run_id, None, Duration::ZERO).last().map(|event| event.index);
     let before = hub.stats();
+    // each read of a ring, and each wait as it begins, takes the hub's lock once
+    let taken = |times: u64| {
+        let deadline = Instant::now() + WAIT;
+        while hub.stats().locks - before.locks < times {
+            assert!(Instant::now() < deadline, "the waiters do not come");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
     let waiters: Vec<_> = quiet
         .iter()
         .map(|run_id| {
@@ -1707,6 +1753,7 @@ fn an_event_wakes_only_its_own_runs_followers_and_they_read_only_what_is_new() {
             std::thread::spawn(move || hub.wait(&run_id, cursor, Duration::from_millis(600)).len())
         })
         .collect();
+    taken(2 * 40);
     let follower = {
         let (hub, cursor) = (Arc::clone(&hub), end_of("run-busy"));
         std::thread::spawn(move || {
@@ -1721,7 +1768,7 @@ fn an_event_wakes_only_its_own_runs_followers_and_they_read_only_what_is_new() {
             got
         })
     };
-    std::thread::sleep(Duration::from_millis(50));
+    taken(2 * 40 + 2);
     let after_reads = hub.stats();
     for n in 0..100 {
         hub.push_live("run-busy", "text.delta", json!({"n": n}));
@@ -1839,12 +1886,12 @@ fn a_follower_behind_a_wrapped_ring_fills_the_gap_from_the_database() {
     row(
         &bed.facade,
         RUN,
-        &[("runId", "run-wrap"), ("userId", USER), ("statusId", "AgrWorking")],
+        &[("agentRunId", "run-wrap"), ("userId", USER), ("statusId", "AgrWorking")],
     );
     let total = i64::try_from(hub::RING).unwrap() + 10;
     for seq in 1..=10 {
         let mut event = bed.facade.make_value(events::RUN_EVENT).unwrap();
-        event.set("runId", Value::string("run-wrap"));
+        event.set("agentRunId", Value::string("run-wrap"));
         event.set("eventSeq", Value::I64(seq));
         event.set("eventType", Value::string("status"));
         event.set("payloadJson", Value::string(json!({"n": seq}).to_string()));
@@ -1886,7 +1933,7 @@ fn step_usage(bed: &Bed, run_id: &str) -> Vec<(u64, u64, bool)> {
     bed.facade
         .find("moqui.agent.AgentRunStep")
         .unwrap()
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .order_by("stepSeq", false)
         .list()
         .unwrap()
@@ -2440,7 +2487,7 @@ fn assert_run_counts_every_call(bed: &Bed, run_id: &str, calls: usize) {
         .facade
         .find("moqui.llm.LlmCall")
         .unwrap()
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .list()
         .unwrap();
     assert_eq!(rows.values().len(), calls);
@@ -2522,7 +2569,7 @@ fn external_harness_runs_are_never_claimed_or_recovered_by_the_native_engine() {
         &bed.facade,
         RUN,
         &[
-            ("runId", "external-run"),
+            ("agentRunId", "external-run"),
             ("userId", USER),
             ("statusId", "AgrWorking"),
             ("externalHarnessId", "steward-t3"),
@@ -2532,7 +2579,7 @@ fn external_harness_runs_are_never_claimed_or_recovered_by_the_native_engine() {
         .facade
         .find(RUN)
         .unwrap()
-        .eq("runId", Value::string("external-run"))
+        .eq("agentRunId", Value::string("external-run"))
         .one()
         .unwrap()
         .unwrap();
@@ -2582,7 +2629,7 @@ fn lifetime(bed: &Bed, key: &str, old: usize) -> String {
             let mut message = facade
                 .find(MESSAGE)
                 .unwrap()
-                .eq("messageId", Value::string(&id))
+                .eq("agentMessageId", Value::string(&id))
                 .one()
                 .unwrap()
                 .unwrap();
@@ -2687,7 +2734,7 @@ fn an_external_runs_reported_turns_are_priced_rolled_up_once_and_its_budget_requ
     let bed = bed("external-usage");
     for (run_id, harness) in [("external-usage", Some("steward-t3")), ("native-usage", None)] {
         let mut fields = vec![
-            ("runId", run_id),
+            ("agentRunId", run_id),
             ("userId", USER),
             ("statusId", "AgrWorking"),
             ("maxCost", "0.01"),
@@ -2860,7 +2907,7 @@ fn a_steps_internal_error_text_is_not_stored_or_sent() {
         let _authz = bed.ctx.disable_authz();
         let mut run = bed.facade.make_value(RUN).unwrap();
         for (field, value) in [
-            ("runId", "INTERNAL_RUN"),
+            ("agentRunId", "INTERNAL_RUN"),
             ("conversationId", "INTERNAL_CONV"),
             ("agentId", "assist"),
             ("userId", "NO_SUCH_USER_7QX"),
@@ -2883,7 +2930,7 @@ fn a_steps_internal_error_text_is_not_stored_or_sent() {
         .facade
         .find("moqui.agent.AgentRunEvent")
         .unwrap()
-        .eq("runId", Value::string("INTERNAL_RUN"))
+        .eq("agentRunId", Value::string("INTERNAL_RUN"))
         .disable_authz()
         .list()
         .unwrap();

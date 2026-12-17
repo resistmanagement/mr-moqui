@@ -594,3 +594,103 @@ fn a_field_priority_is_a_form_list_fields_positive_integer() {
         file.unknown_attributes
     );
 }
+
+/// Big-Reviews1 A2-4: a read-only transition (`read-only="true"`, or `method="get"`, which implies it) whose single
+/// service writes by its verb is a failure, and so is an anchor link to a transition of the file with actions that is
+/// not read-only (answered 400 with its parameters on the URL). The service is a `service-call` or a script's
+/// `ec.service.sync().name("literal")`, and an `entity-create`, `-update` or `-delete` is a write too. A read-only read,
+/// a hidden-form-link to a write, an anchor to a read-only or redirect-only transition, a transition with two calls and
+/// a service named at run time are not.
+#[test]
+fn a_read_only_write_and_an_anchor_to_a_write_are_failures() {
+    let text = r#"<screen>
+<transition name="getWrite" method="get"><service-call name="a.b.Services.update#Thing"/><default-response type="none"/></transition>
+<transition name="markedWrite" read-only="true"><actions><service-call name="create#a.b.Thing"/></actions><default-response type="none"/></transition>
+<transition name="read" read-only="true"><service-call name="a.b.Services.get#Thing"/><default-response type="none"/></transition>
+<transition name="two" read-only="true"><actions><service-call name="a.b.Services.get#Thing"/><service-call name="a.b.Services.send#Thing"/></actions><default-response type="none"/></transition>
+<transition name="write"><actions><service-call name="a.b.Services.check#Thing"/></actions><default-response url="."/></transition>
+<transition name="go"><default-response url="."/></transition>
+<widgets>
+    <link url="write" link-type="anchor-button" text="Check"/>
+    <link url="write" link-type="hidden-form-link" text="Check"/>
+    <link url="read" link-type="anchor" text="Read"/>
+    <link url="go" link-type="anchor" text="Go"/>
+    <link url="write" text="Auto"/>
+</widgets>
+<transition name="scriptWrite" method="get"><actions><script>ec.service.sync().name("a.b.Services.delete#Thing").parameters({}).call()</script></actions><default-response type="none"/></transition>
+<transition name="entityWrite" read-only="true"><actions><entity-make-value entity-name="a.b.Thing" value-field="made"/><entity-create value-field="made"/></actions><default-response type="none"/></transition>
+<transition name="scriptRead" method="get"><actions><script>ec.service.sync().name('a.b.Services.get#Thing').call()</script></actions><default-response type="none"/></transition>
+<transition name="scriptUnknown" method="get"><actions><script>ec.service.sync().name(serviceName).call()</script></actions><default-response type="none"/></transition>
+</screen>"#;
+    let file = super::lint_screen_text(std::path::Path::new("Reads.xml"), text)
+        .unwrap()
+        .unwrap();
+    let lines: Vec<u32> = file.transition_reads.iter().map(|(line, _)| *line).collect();
+    // a script's literal service and an entity write count as a write; a read and a name built at run time do not
+    assert_eq!(lines, [2, 3, 15, 16, 9], "{:?}", file.transition_reads);
+    assert!(
+        file.transition_reads[2].1.contains("delete#Thing writes"),
+        "{:?}",
+        file.transition_reads
+    );
+    assert!(
+        file.transition_reads[3].1.contains("entity-create made writes"),
+        "{:?}",
+        file.transition_reads
+    );
+    assert!(
+        file.transition_reads[0].1.contains("update#Thing writes"),
+        "{:?}",
+        file.transition_reads
+    );
+    assert!(
+        file.transition_reads[4].1.contains("hidden-form-link"),
+        "{:?}",
+        file.transition_reads
+    );
+}
+
+/// Big-Reviews1 1.10: ten People lists set their page keys under the service's name (`payslipsPageMaxIndex`) while the list
+/// shown is another (`slipRows`), so the page bar, which reads the list's own keys, was never drawn. That shape fails; keys
+/// named for the list, an entity-find of the list, a file that sets no page keys at all, or one whose service results go
+/// onto the context do not.
+#[test]
+fn page_keys_set_for_another_name_than_the_paged_list_fail() {
+    let lint = |actions: &str| {
+        let text = format!(
+            r#"<screen><actions>{actions}</actions><widgets>
+    <form-list name="SlipList" list="slipRows" skip-form="true" paginate="true">
+        <field name="a"><default-field><display/></default-field></field></form-list>
+    <form-list name="Other" list="other" skip-form="true" paginate="false">
+        <field name="a"><default-field><display/></default-field></field></form-list>
+</widgets></screen>"#
+        );
+        super::lint_screen_text(std::path::Path::new("PageKeys.xml"), &text)
+            .unwrap()
+            .unwrap()
+            .page_keys
+    };
+    let found = lint(
+        r#"<script>slipRows = Array.from(found?.payslips || [])
+            payslipsCount = found?.payslipsCount || 0
+            payslipsPageMaxIndex = found?.payslipsPageMaxIndex || 0</script>"#,
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, 4);
+    assert!(
+        found[0].1.contains("SlipList") && found[0].1.contains("payslipsPageMaxIndex"),
+        "{found:?}"
+    );
+    for fine in [
+        r#"<script>slipRows = Array.from(found?.payslips || [])
+            slipRowsCount = found?.payslipsCount || 0
+            slipRowsPageMaxIndex = found?.payslipsPageMaxIndex || 0</script>"#,
+        r#"<set field="slipRowsPageMaxIndex" from="found.max"/><set field="otherPageMaxIndex" from="0"/>"#,
+        r#"<entity-find entity-name="moqui.test.TestEntity" list="slipRows"/><script>xPageMaxIndex = 1</script>"#,
+        r#"<script>slipRows = found.rows</script>"#,
+        r#"<service-call name="a.b.find#Slips" out-map="context"/><script>xPageMaxIndex = 1</script>"#,
+        r#"<script>ec.context.put('slipRowsCount', 2); xPageMaxIndex = 1</script>"#,
+    ] {
+        assert!(lint(fine).is_empty(), "{fine}: {:?}", lint(fine));
+    }
+}

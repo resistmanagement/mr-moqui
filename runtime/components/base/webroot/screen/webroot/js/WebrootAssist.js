@@ -77,20 +77,33 @@
             letAssistSave: "Let {name} save it", returnEdited: "{name} saves what it proposed; Save the form yourself to keep your edits.", saveAnyway: "{name} saves its values",
             working: "Working", waitingApproval: "Waiting for your approval", waitingAnswer: "Waiting for your answer", waitingHandoff: "Waiting for your save", waitingWorker: "Waiting for a worker agent", waitingCommand: "Waiting for the command to end",
             thought: "Thought", step: "step", steps: "steps", tokens: "tokens", seconds: "s", cost: "cost", conflict: "changed since this was proposed",
-            reviewAgain: "Review again", show: "Show", opened: "{name} opened", filled: "{name} filled", noConversations: "No conversations",
+            reviewAgain: "Review again", show: "Show", opened: "{name} opened", filled: "{name} filled", heldUnsaved: "{name} went on, and your page stays here: it has changes you have not saved",
+            editUnsaved: "This page has changes you have not saved. Save or clear them, then choose Edit in screen again.", noConversations: "No conversations",
             searchConversations: "Search conversations", archive: "Archive", restore: "Restore", archived: "Archived", waiting: "Waiting for you", running: "Running", failed: "Failed", recentlyDone: "Recently done",
             open: "Open", answer: "Answer", continueRun: "Continue", stopRun: "Stop", copy: "Copy", image: "Image", unavailable: "Assist is not available",
             empty: "Ask about this page, or tell {name} what to do.", earlier: "Earlier messages", recommended: "recommended", other: "Other",
             commands: "Commands", help: "/new starts a conversation, /tier fast|balanced|thorough picks the tier, /skill <name> asks for a skill, /help shows this.",
             adminHelp: "Admin: /prompt, /tools, /skills, /context, /usage.", tier: "Thinking", agent: "Agent", menu: "More", expired: "Expired",
             approved: "Approved", rejected: "Rejected", executed: "Done", executing: "Running", unknownOutcome: "Outcome unknown", reverted: "Reverted", handedOff: "Handed to you", decided: "Decided",
+            toolAsk: "Let {name} change {title} in this conversation?", toolAskOnce: "Let {name} change {title} this once?", toolAllow: "Allow",
+            toolReaders: "Who sees it", toolOutside: "Outside", toolUnknown: "Who else sees it could not be told, so each change asks.",
+            landingInto: "lands on", landingCommits: "Commits", landingSigned: "the merge commit is signed as git is set up", landingUnsigned: "the merge commit is not signed", landingMessage: "Message of the merge commit",
+            landingSpecs: "Specs that ran on exactly what lands", landingLive: "What goes live", landingGit: "Git runs on this machine with the merge, in", landingOthers: "Changes that are not committed stay as they are, and no spec ran with them, in",
+            landingDecides: "Decides security, or what runs", landingRuns: "Runs on this machine once landed", landingRest: "Other files", landingMore: "Show the other files", landingNotWhole: "Files that are not shown whole here", landingWhole: "All of it, in", landingNotRun: "Hooks that are not run, as the merge commit is made beside the tree, in", landingOlder: "older commits are not listed", landingNoPush: "Nothing is pushed.", landingFiles: "Files",
+            toolPage: "On", toolOtherPage: "This is not the page you are on.", toolHiddenPage: "A value of its page is hidden, so it cannot be told whether it is the page you are on.", toolPreview: "What it would change, as the tool says",
+            fromDefault: "default", fromPage: "from the page", fromReplaceable: "from the page, unless the screen sets another", fromScreen: "set by the screen",
+            fromDefaultOrScreen: "default, unless the screen sets another", fromMaybeScreen: "not given; the screen may set it", fromPageOnly: "of the page, which the screen may go by",
+            toolStays: "It failed after its change was made, and that stays. Look at it before you ask for it again.",
+            takeBack: "Take back", takeBackNote: "Undoes what this step changed, but for what someone changed since", takenBack: "You took it back",
+            toolGrants: "{name} may change without asking", toolGrantEnd: "End",
             errorTitle: "Something went wrong", nothingWaiting: "Nothing waiting", up: "Helpful", down: "Not helpful",
             canvas: "Canvas", backToPage: "Back to the page", showCanvas: "Show canvas", closeCanvas: "Close the canvas", loading: "Loading",
             adjust: "Ask {name} to change this canvas", adjustSend: "Adjust", canvasProblems: "The canvas reported", canvasUpdating: "Updating the canvas",
             canvasFailed: "The canvas could not be loaded", canvasWriteCanceled: "Not saved: the write was not confirmed",
             canvasWriteTitle: "Save with {transition}?", canvasWriteNone: "No parameters",
             externalTitle: "Open this link?", externalNote: "The answer's link carries data in its address, which goes to {host}:", externalOpen: "Open",
-            attach: "Attach a file", remove: "Remove", attachTooMany: "At most {n} files", attachTooBig: "{name} is larger than {size}",
+            attach: "Attach", attachFile: "Attach a file", shareTab: "Share this tab with Assist", shareTabNote: "One picture, which you see first",
+            shareTabNone: "This browser cannot share a tab", remove: "Remove", attachTooMany: "At most {n} files", attachTooBig: "{name} is larger than {size}",
             attachType: "{name}: this kind of file cannot be attached", attachFailed: "{name} was not attached", uploading: "Uploading",
             waitUploads: "Wait for the files to upload", dictate: "Dictate", stopDictation: "Stop dictation", transcribing: "Transcribing",
             listen: "Listen for {name}", stopListening: "Stop listening", listeningFor: "Listening for \u201c{name}\u201d", listenGoOn: "Listening: go on",
@@ -115,6 +128,8 @@
             settingsName: "Your assistant's name", settingsNameNote: "What you call your assistant. Its replies use it from your next conversation.",
             contextShort: "this model's window is less than the {n} tokens this assistant needs",
             settingsTurns: "Turns allowed", settingsTurnsDefault: "Default ({n})",
+            settingsScreens: "How Assist sees screens", settingsScreensText: "Text", settingsScreensPage: "Page", settingsScreensAuto: "Automatic",
+            settingsScreensNote: "Text is a rendering of its own and takes the fewest tokens. Page is the page you have open, as you see it. Automatic is Text, and Page where a screen has no text form.",
             settingsTurnsNote: "The steps a request may take before Assist asks whether to go on. More lets it finish larger tasks, and can cost more.",
             settingsNote: "Applies to Assist in the browser and the terminal from the next message, and to a run at work from its next step, as a change of its mode does. Tools turned off leave the tool list at the next conversation. An authorization turned off is that one grant: what another of your grants opens (such as the same screens in another app) stays open. MCP, A2A and chat agents keep your full access.",
             settingsGeneral: "General", settingsTools: "Tools", settingsPermissions: "Permissions", settingsAuthorizations: "Authorizations",
@@ -140,12 +155,12 @@
             return id;
         },
         // Whether a field of a gathered form is opted out of AI (design-people PE-21): every field of a form in an ai-opt-out section
-        // or screen (aiOffAll), else a name in its aiOff list, or that name with a multi row's _<n>.
+        // or screen (aiOffAll), else a name in its aiOff list, or that name with a multi row's _<n> or a find's _op, _from and the like.
         isAiOff(form, name) {
             if (!form || !name) return false;
             if (form.aiOffAll) return true;
             const text = String(name);
-            return (form.aiOff || []).some((off) => text === off || (text.startsWith(off + "_") && /^\d+$/.test(text.slice(off.length + 1))));
+            return (form.aiOff || []).some((off) => text === off || (text.startsWith(off + "_") && /^(\d+|op|not|ic|from|thru|period|poffset|pdate)$/.test(text.slice(off.length + 1))));
         },
         // Whether the page shows a screen opted out of AI: the drawer then does not dictate.
         pageAiOff(doc) {
@@ -455,13 +470,13 @@
         // ---- the store: a conversation and its run events ----
 
         isPaused(state) { return PAUSED.indexOf(state) >= 0; },
-        // a run paused for its user; one that waits for a command (wait) goes on by itself, and its stream with it
-        waitsForUser(run) { return !!run && assist.isPaused(run.state) && run.pauseKind !== "AgpsWait" && run.pauseKind !== "wait"; },
+        // a run paused for its user; one that waits for a command (wait) or this page (page) goes on by itself, and its stream with it
+        waitsForUser(run) { return !!run && assist.isPaused(run.state) && ["AgpsWait", "wait", "AgpsPage", "page", "AgpsWorker", "worker"].indexOf(run.pauseKind) < 0; },
         isEnded(state) { return ENDED.indexOf(state) >= 0; },
         emptyState() {
             return { conversationId: null, title: "", agentId: null, items: [], results: {}, output: {}, runs: {}, activeRunId: null, seq: {}, floor: {},
-                approvals: {}, questions: {}, handoffs: {}, queued: [], live: {}, references: {}, notes: [], chips: [],
-                follow: { clientId: null, contextVersion: 0, following: false }, contextVersion: 0, hasEarlier: false, status: "",
+                approvals: {}, questions: {}, handoffs: {}, grants: [], queued: [], live: {}, references: {}, notes: [], chips: [],
+                follow: { clientId: null, contextVersion: 0, following: false }, followHeld: false, contextVersion: 0, hasEarlier: false, status: "",
                 canvas: null, canvasDraft: null, context: null, memory: null, summarizeNext: false,
                 // the mode chosen, those there are, what the server was told, and the conversation's plan (js/WebrootAssistModes.js)
                 mode: "manual", modes: null, modeTold: "manual", modeUnsent: false, modePosting: false, modeSeq: 0, runMode: {}, plan: null, plans: {},
@@ -532,6 +547,7 @@
             if (conversation.summarizeNext !== undefined) state.summarizeNext = !!conversation.summarizeNext;
             if (conversation.context !== undefined) state.context = conversation.context || null;
             else if (data.context !== undefined) state.context = data.context || null;
+            if (data.grants !== undefined) state.grants = data.grants || [];
             if (data.memory) state.memory = assist.memoryOf(data.memory);
             else if (conversation.memoryCreate !== undefined) state.memory = assist.memoryOf(Object.assign({}, state.memory, { conversation: conversation.memoryCreate, effective: null }));
             const items = (Array.isArray(data.items) ? data.items : []).map((item) => ({ messageId: item.messageId ? String(item.messageId) : null,
@@ -661,7 +677,9 @@
             const run = assist.runOf(state, id);
             const type = event.type;
             switch (type) {
-                // a worker of this run asks the user something (plans/archive/LLM-A2A-Assist2.md AS30): its card is read with the conversation
+                // a worker of this run started, ended or asks the user something: its card is read with the conversation
+                case "worker.started":
+                case "worker.ended":
                 case "worker.waiting":
                     effects.push({ kind: "refresh" });
                     break;
@@ -816,6 +834,12 @@
                         decisionChannel: p.channel || null, targetKind: p.targetKind || null, targetName: p.targetName || null };
                     break;
                 }
+                // a call of a screen's tool that kept what undoes it
+                case "approval.takeBack": {
+                    const card = state.approvals[p.approvalId];
+                    if (card) card.takeBack = p.takeBack || null;
+                    break;
+                }
                 case "question.asked": {
                     if (!p.questionId) break;
                     state.questions[p.questionId] = Object.assign({ runId: id, status: "open" }, state.questions[p.questionId], p,
@@ -866,6 +890,8 @@
                     else if (seq !== null && seq > (Number(state.floor[id]) || 0)) assist.addChip(state, event);
                     break;
                 }
+                // what the agent asks of the user's page: for the tab that was asked (js/WebrootAssistPage.js)
+                case "page.request": if (assist.page && assist.page.mine(state, id, event, ctx)) effects.push({ kind: "follow", runId: id, event }); break;
                 default: break;
             }
             if (assist.modes) effects.push(...assist.modes.apply(state, id, event));
@@ -931,6 +957,7 @@
                 if (run.pauseKind === "AgpsApproval" || run.pauseKind === "approval" || run.state === "TASK_STATE_AUTH_REQUIRED") return labels.waitingApproval;
                 if (run.pauseKind === "AgpsHandoff" || run.pauseKind === "handoff") return labels.waitingHandoff;
                 if (run.pauseKind === "AgpsWorker" || run.pauseKind === "worker") return labels.waitingWorker;
+                if (run.pauseKind === "AgpsPage" || run.pauseKind === "page") return labels.working;
                 if (!assist.waitsForUser(run)) return labels.waitingCommand;
                 return labels.waitingAnswer;
             }
@@ -1049,6 +1076,8 @@
             applies(state, runId, event, ctx) {
                 const p = event && event.payload;
                 if (!p || !ctx || !ctx.followOn || !ctx.clientId) return false;
+                // the page stayed where the user has unsaved input (applyFollow): what the agent does elsewhere is not for it
+                if (state.followHeld && event.type !== "ui.navigate") return false;
                 if (p.clientId !== ctx.clientId) return false;
                 if (Number(p.contextVersion) !== Number(state.contextVersion)) return false;
                 const seq = event.seq === null || event.seq === undefined ? null : Number(event.seq);
@@ -1101,7 +1130,7 @@
                 if (!found.inReach) return { ok: false, reason: "reach" };
                 if (found.aiOffAll) return { ok: false, reason: "aiOff" };
                 if (!field) return { ok: true, form: found, index: found.index, field: "" };
-                if (assist.isSecret(field, secretFields) || assist.isSecret(t.field, secretFields)) return { ok: false, reason: "secret" };
+                if (assist.isSecret(field, secretFields) || assist.isSecret(t.field, secretFields) || (found.secret || []).indexOf(field) >= 0) return { ok: false, reason: "secret" };
                 if (assist.isAiOff(found, field) || assist.isAiOff(found, t.field)) return { ok: false, reason: "aiOff" };
                 const type = (found.types || {})[field];
                 if (type && CLOSED_TYPES.indexOf(String(type).toLowerCase()) >= 0) return { ok: false, reason: "closed" };
@@ -1124,7 +1153,7 @@
                     const original = form.original || {};
                     Object.keys(now).forEach((name) => {
                         if (dirty.length >= caps.maxFormValues) return;
-                        if (META_FIELDS.indexOf(name) >= 0 || assist.isSecret(name, secretFields) || assist.isAiOff(form, name)) return;
+                        if (META_FIELDS.indexOf(name) >= 0 || assist.isSecret(name, secretFields) || (form.secret || []).indexOf(name) >= 0 || assist.isAiOff(form, name)) return;
                         const type = (form.types || {})[name];
                         if (type && CLOSED_TYPES.indexOf(String(type).toLowerCase()) >= 0) return;
                         const text = assist.valueText(now[name]);
@@ -1147,8 +1176,24 @@
             if (Array.isArray(value)) return value.every((item) => item === null || ["string", "number", "boolean"].indexOf(typeof item) >= 0) ? value.join(",") : null;
             return null;
         },
+        // What the components of the page show (the state of each m-screen-context, vms, a later one's over an earlier's): up to 20
+        // values by name, as text. Left out: one in a place kept from AI (why(el) says so), a secret name, the name of an
+        // ai-opt-out field (kept {aiOff}) and a value that is not text, a number, a boolean or a list of them.
+        screenState(vms, why, kept, secretFields) {
+            const state = {};
+            (vms || []).forEach((vm) => {
+                if (!vm || !vm.state || typeof vm.state !== "object" || !vm.$el || !vm.$el.isConnected || why(vm.$el)) return;
+                Object.keys(vm.state).forEach((name) => {
+                    if (assist.isSecret(name, secretFields) || assist.isAiOff(kept, name)) return;
+                    const text = assist.valueText(vm.state[name]);
+                    if (text === null || text === "") delete state[name];
+                    else if (name in state || Object.keys(state).length < 20) state[name] = text.slice(0, 200);
+                });
+            });
+            return state;
+        },
         // The page state a turn and context carry (docs/ai/Assist.md "The page state"), from the root's screenContext and what the
-        // page adds: {title, forms (follow.unsaved), dialogs, canvas}.
+        // page adds: {title, forms (follow.unsaved), dialogs, state (screenState), canvas}.
         pageState(context, extra) {
             const ctx = context || {};
             const more = extra || {};
@@ -1170,6 +1215,7 @@
                 if (typeof form.rows === "number") info.rows = form.rows;
                 return info;
             });
+            if (more.state && Object.keys(more.state).length) state.state = more.state;
             if (more.canvas) state.canvas = more.canvas;
             if (typeof assist.editorState === "function") {
                 try { const editor = assist.editorState(); if (editor && editor.path) state.editor = editor; } catch (err) { console.info("the editor state was not read", err); }
@@ -1280,6 +1326,7 @@
             const i = input || {};
             const params = { text: i.text, clientMessageId: i.clientMessageId, clientId: i.clientId, conversationId: i.conversationId || null,
                 contextVersion: i.contextVersion, state: i.state || {} };
+            if (assist.page) params.pageView = assist.page.version;
             if (!i.conversationId && i.agentId) params.agentId = i.agentId;
             if (i.tier) params.tier = i.tier;
             // a web page handed over: the server gives it to the agent as untrusted content from the web
@@ -1635,7 +1682,7 @@
         webContext: null,
         memoryPane: { memories: [], lessons: [], loading: false, error: "" }, skillsPane: { list: [], loading: false, error: "" }, skillEditor: null,
         // the Settings dialog: its tab, the lists GET settings answered, each list's filter, and the error of the last change
-        settings: { open: false, tab: "tools", loading: false, error: "", nameError: "", turnsError: "", data: null, filter: { tools: "", permissions: "", authorizations: "" },
+        settings: { open: false, tab: "tools", loading: false, error: "", nameError: "", turnsError: "", screensError: "", data: null, filter: { tools: "", permissions: "", authorizations: "" },
             seq: 0, posting: 0, raced: false },
         // the page's modal dialogs open (m-dialog counts them): Assist stays usable beside them (issue 206, beside())
         pageModals: 0 });
@@ -1953,10 +2000,10 @@
             S().webContext = { url, title: String(d.title || "").slice(0, 300), text: String(d.text || "").slice(0, 65536) };
             assist.openDrawer(true);
         },
-        // the palette's Ask: open the drawer and send the text
-        ask(text) {
+        // the palette's Ask, and a button's: open the drawer and send the text; `typed` when the user wrote it
+        ask(text, typed) {
             assist.openDrawer(true);
-            if (String(text || "").trim()) assist.send(String(text));
+            if (String(text || "").trim()) assist.send(String(text), typed);
         },
         newConversation() {
             assist.closeStream();
@@ -2141,13 +2188,14 @@
 
         // ---- sending ----
 
-        // The composer's text: a / command, else a turn (queued on the server while the run works). `notTyped` for one a button
-        // made, which is not the user's own words.
-        send(text, notTyped) {
+        // A message: a / command, else a turn (queued on the server while the run works). `typed` only for what the user wrote
+        // (the composer): a button's text is not their words, and says nothing of itself. `heard` while it listened for its
+        // name, where another person may have spoken.
+        send(text, typed, heard) {
             const value = String(text || "").trim();
             if (!value) return Promise.resolve(null);
             const command = assist.parseCommand(value, { admin: assist.isAdmin() });
-            if (command) return Promise.resolve(assist.runCommand(command));
+            if (command) return Promise.resolve(assist.runCommand(Object.assign(command, { typed: !!typed })));
             const limits = assist.limits();
             if (value.length > limits.maxMessageChars) { S().error = "At most " + limits.maxMessageChars + " characters"; return Promise.resolve(null); }
             if (S().attachments.some((file) => file.status === "uploading")) { S().error = assist.labels.waitUploads; return Promise.resolve(null); }
@@ -2157,12 +2205,13 @@
             S().webContext = null;
             const clientMessageId = assist.newId("m-");
             assist.addOutgoing(S().convo, clientMessageId, value, files);
-            if (notTyped) S().convo.items[S().convo.items.length - 1].notTyped = true;
+            if (typed) Object.assign(S().convo.items[S().convo.items.length - 1], { typed: true }, heard ? { heard: true } : {});
             return assist.sendTurn(clientMessageId, value, files.map((file) => file.attachmentId), web);
         },
         sendTurn(clientMessageId, text, attachmentIds, webContext) {
             const convo = S().convo;
             S().error = "";
+            convo.followHeld = false;
             const params = assist.turnParams({ text, clientMessageId, clientId: assist.clientId, conversationId: convo.conversationId,
                 contextVersion: convo.contextVersion, state: assist.currentPageState(), agentId: S().agentId, tier: S().tier, attachments: attachmentIds,
                 webContext });
@@ -2210,7 +2259,7 @@
             const go = (path) => { assist.vm.setUrl(path); };
             switch (command.name) {
                 case "new": assist.newConversation(); break;
-                case "tier": S().tier = command.arg; note(assist.labels.tier + ": " + command.arg); break;
+                case "tier": S().tier = command.arg; if (assist.auto) assist.auto.tierPicked(); note(assist.labels.tier + ": " + command.arg); break;
                 case "help": note(assist.labels.help + (assist.modes ? assist.modes.help() : "") + (assist.isAdmin() ? " " + assist.labels.adminHelp : "")); break;
                 case "skill": {
                     // an @name loads the skill on the server, after the message (a synthetic skill call)
@@ -2218,6 +2267,7 @@
                     const text = "@" + parts[0].replace(/^@/, "") + (parts.length > 1 ? " " + parts.slice(1).join(" ") : "");
                     const clientMessageId = assist.newId("m-");
                     assist.addOutgoing(convo, clientMessageId, text);
+                    if (command.typed) convo.items[convo.items.length - 1].typed = true;
                     return assist.sendTurn(clientMessageId, text);
                 }
                 case "prompt": go("/qapps/system/Llm/PromptPreview"); break;
@@ -2247,6 +2297,7 @@
             const params = { conversationId: convo.conversationId, clientMessageId: assist.newId("m-"), clientId: assist.clientId, contextVersion: convo.contextVersion,
                 shownMode: convo.mode, state: assist.currentPageState() };
             if (S().tier) params.tier = S().tier;
+            if (assist.page) params.pageView = assist.page.version;
             return assist.call("retry", params, "POST").then((json) => {
                 assist.turnAnswered(convo, params.clientMessageId, json, assist.ctx());
                 assist.refresh();
@@ -2283,6 +2334,8 @@
         },
         // a decision: approve (with edited arguments), reject with feedback, or edit (Edit in screen: this tab follows the hand-off)
         decide(card, decision, extra) {
+            // the form opens in this page, which holds what the user has not saved: they save or clear that first
+            if (decision === "edit" && assist.page && assist.page.unsaved().length) { S().error = assist.labels.editUnsaved; return Promise.resolve(null); }
             const params = Object.assign({ approvalId: card.approvalId, decision }, extra);
             if (decision === "edit") { params.clientId = assist.clientId; params.contextVersion = S().convo.contextVersion; }
             return assist.busy("approval:" + card.approvalId, assist.call("decide", params, "POST").then((json) => {
@@ -2293,12 +2346,31 @@
                     assist.takeFollow(S().convo, json.follow || { clientId: assist.clientId, contextVersion: S().convo.contextVersion });
                     if (!S().followOn) assist.setFollowOn(true);
                 }
+                if (decision === "approve" && card.document && !card.document.once) assist.grants();
                 assist.resume();
                 return json;
             }, (err) => {
                 S().error = err.errors;
                 if (err.status === 409 || err.status === 404) assist.refresh();
             }));
+        },
+        // the documents the agent may change here without asking, read again; with `end`, the id of one, it ends first
+        grants(end) {
+            const convo = S().convo;
+            if (!convo.conversationId) return Promise.resolve(null);
+            const params = Object.assign({ conversationId: convo.conversationId }, end ? { end } : {});
+            return assist.busy("grant:" + (end || ""), assist.call("grants", params, end ? "POST" : "GET").then((json) => { convo.grants = json.grants || []; return json; },
+                (err) => { S().error = err.errors; if (err.status === 404) assist.refresh(); return null; }));
+        },
+        // undo a call of a screen's tool, once; what the tool says it left is a note
+        takeBack(approval) {
+            const convo = S().convo;
+            return assist.busy("takeBack:" + approval.approvalId, assist.call("takeBack", { toolCallId: approval.toolCallId }, "POST").then((json) => {
+                approval.takeBack = "done";
+                approval.status = json.status || approval.status;
+                (json.messages || []).forEach((text, index) => convo.notes.push({ key: "note:back:" + approval.approvalId + ":" + index, text }));
+                return json;
+            }, (err) => { S().error = err.errors; if (err.status === 409) assist.refresh(); return null; }));
         },
         preview(card) {
             return assist.busy("preview:" + card.approvalId, assist.call("preview", { approvalId: card.approvalId }, "POST").then((json) => {
@@ -2502,6 +2574,8 @@
             const ours = (payload.conversationId && String(payload.conversationId) === convo.conversationId) || (payload.runId && convo.runs[String(payload.runId)]);
             // another tab chose a mode: the conversation is read, whatever this tab streams
             if (ours && payload.event === "mode.chosen" && assist.modes) { if (assist.modes.heard(convo, payload.mode)) assist.refresh(); return; }
+            // another tab ended a leave, or took a call back
+            if (ours && (payload.event === "grants.changed" || payload.event === "approval.takenBack")) { assist.refresh(); return; }
             if (ours && !(assist.stream && assist.stream.runId === String(payload.runId))) assist.refresh();
         },
         onVisibility() {
@@ -2587,20 +2661,35 @@
 
         // ---- the page ----
 
+        // the page shown now as it is, for the user's own eyes: nothing is left out as for the agent
+        pageNow() {
+            const context = (assist.vm && assist.vm.screenContext) || {};
+            return { path: context.path || "", parameters: context.parameters || {} };
+        },
         // the page state of now (docs/ai/Assist.md "The page state")
         currentPageState() {
             const vm = assist.vm;
             if (!vm) return {};
             const forms = assist.gatherForms();
-            return assist.pageState(vm.screenContext, { title: vm.ScreenTitle, forms: assist.follow.unsaved(forms, assist.secretFields(), assist.limits()),
-                dialogs: assist.openDialogs() });
+            // what is found by is as confidential as what is shown: a parameter or a filter of a field kept from AI stays here
+            const kept = { aiOff: assist.page ? assist.page.offNames() : [] };
+            const open = (values) => Object.fromEntries(Object.entries(values || {}).filter(([name]) => !assist.isAiOff(kept, name)));
+            const reader = assist.page ? assist.page.reader() : null;
+            const context = Object.assign({}, vm.screenContext);
+            context.parameters = open(context.parameters);
+            if (Array.isArray(context.filters)) context.filters = context.filters.map((filter) => Object.assign({}, filter, { parameters: open(filter.parameters) }))
+                .filter((filter) => Object.keys(filter.parameters).length);
+            return assist.pageState(context, { title: vm.ScreenTitle, forms: assist.follow.unsaved(forms, assist.secretFields(), assist.limits()),
+                dialogs: assist.openDialogs(), state: reader ? assist.screenState(moqui.screenStates, reader.why, kept, assist.secretFields()) : {} });
         },
         // The registered forms of the page and its open dialogs, in DOM order, as follow.locate and follow.unsaved read them.
         gatherForms() {
             const vm = assist.vm;
             const doc = root.document;
             if (!vm || !doc) return [];
-            const reach = (vm.assistReach || []).map((id) => doc.getElementById(id)).filter((el) => el);
+            // Whether a form may go to AI is told as for the outline of the page, by one function (js/WebrootAssistPage.js): its
+            // place, a dialog's own place too. Without that nothing is in reach.
+            const reader = assist.page ? assist.page.reader() : null;
             const out = [];
             (moqui.screenForms || []).forEach((form) => {
                 const el = form.$refs && form.$refs.qForm ? form.$refs.qForm.$el : form.$el;
@@ -2612,23 +2701,25 @@
                 if (!name) return;
                 const dialogEl = el.closest(".q-dialog");
                 const types = {};
+                const secret = [];
                 el.querySelectorAll("input[name], textarea[name], select[name]").forEach((input) => {
                     const fieldName = input.getAttribute("name");
+                    if (fieldName && reader && assist.page.secret(input) && secret.indexOf(fieldName) < 0) secret.push(fieldName);
                     if (fieldName && !types[fieldName]) types[fieldName] = String(input.type || input.tagName || "").toLowerCase();
                 });
                 const fields = Object.keys(form.fields || {});
                 Object.keys(types).forEach((fieldName) => { if (fields.indexOf(fieldName) < 0) fields.push(fieldName); });
                 // ai-opt-out (the macros' data-ai-opt-out): a form in an opted-out section or screen, and the opted-out fields' names
-                const aiOffAll = !!el.closest("[data-ai-opt-out]");
+                const why = reader ? reader.why(el) : "not known";
+                const aiOffAll = !!why;
                 const aiOff = [];
                 el.querySelectorAll("[data-ai-field]").forEach((box) => {
                     const fieldName = box.getAttribute("data-ai-field");
                     if (fieldName && aiOff.indexOf(fieldName) < 0) aiOff.push(fieldName);
                 });
-                // never Assist's own content, wherever it is (data-assist-self, below)
-                const inReach = !el.closest(SELF) && (reach.some((area) => area.contains(el)) ||
-                    (!!dialogEl && !dialogEl.querySelector("#m-palette, #m-keys-help")));
-                out.push({ name, id: el.id || String(attrs.id || name), dialog: dialogEl ? assist.dialogIdOf(dialogEl) : null, inReach, fields, types, aiOff, aiOffAll,
+                // never Assist's own content, wherever it is (data-assist-self)
+                const inReach = !why || /kept from AI$/.test(why);
+                out.push({ name, id: el.id || String(attrs.id || name), dialog: dialogEl ? assist.dialogIdOf(dialogEl) : null, inReach, fields, types, secret, aiOff, aiOffAll,
                     multi: !!(form.fields && form.fields._isMulti === "true"), kind: type === "mFormLink" ? "link" : type === "mFormList" ? "list" : "form",
                     values: form.fields || {}, original: form.fieldsOriginal || {}, action: form.action || attrs.action || "", vm: form, el });
             });
@@ -2656,6 +2747,7 @@
             if (assist.agentNavAt && Date.now() - assist.agentNavAt < 1500 && assist.lastInputAt < assist.agentNavAt) return;
             const convo = S().convo;
             if (!convo.conversationId) return;
+            convo.followHeld = false;
             assist.nextContextVersion(convo);
             assist.followQueue = [];
             const path = String(url || "").split("?")[0];
@@ -2702,7 +2794,9 @@
             const next = assist.followQueue.shift();
             if (!next) return;
             assist.followBusy = true;
-            assist.settled().then(() => {
+            // the page tool waits for the page itself (js/WebrootAssistPage.js)
+            (next.event.type === "page.request" ? Promise.resolve() : assist.settled()).then(() => {
+                if (next.event.type === "page.request") return assist.page.answer(next.runId, next.event);
                 // the user may have moved meanwhile: the event must still be this page's
                 if (!assist.follow.applies(S().convo, next.runId, next.event, assist.ctx())) return null;
                 return assist.applyFollow(next.event);
@@ -2720,6 +2814,17 @@
             if (event.type === "ui.navigate") {
                 const checked = assist.safePath(p.path, p.parameters, { linkBase: vm.linkBasePath || "/qapps" });
                 if (!checked.ok) { console.warn("Assist navigation refused: " + checked.error, p.path); return null; }
+                // what the user typed and did not save is never thrown away: the page stays, and a chip leads there
+                const held = !event.agreed && !!assist.page && assist.page.unsaved().length > 0;
+                S().convo.followHeld = held;
+                if (held) {
+                    assist.addChip(S().convo, event);
+                    S().announce = labels.heldUnsaved;
+                    // a hand-off's form is not filled then: the run is told so and goes on, rather than wait for a save
+                    const handoff = p.handoffId ? S().convo.handoffs[p.handoffId] : null;
+                    if (handoff) { S().error = assist.labels.editUnsaved; assist.abandonHandoff(handoff, "their page holds other changes they have not saved, so the form was not opened or filled"); }
+                    return null;
+                }
                 assist.agentNav = true;
                 assist.agentNavAt = Date.now();
                 try { vm.setUrl(checked.url); } finally { assist.agentNav = false; }
@@ -2739,6 +2844,7 @@
                 const target = found.form;
                 if (event.type === "ui.fill" && found.field) {
                     target.vm.fields[found.field] = p.value === null || p.value === undefined ? "" : String(p.value);
+                    if (assist.page) assist.page.filled(target.vm, found.field);
                     S().announce = labels.filled + ": " + (p.label || p.field);
                 }
                 assist.markField(target.el, found.field, event.type);
@@ -2838,6 +2944,7 @@
             const choice = assist.promptChoice(prompt, S().draft);
             if (choice.send) return assist.send(choice.text);
             S().draft = choice.draft;
+            if (assist.auto) assist.auto.pasted(choice.text || choice.draft);
             assist.focusComposer();
             return Promise.resolve(null);
         },
@@ -3009,7 +3116,7 @@
                 listen.state = "waiting";
                 clearTimeout(assist.followTimer);
                 assist.listenAnswer = { askedAt: Date.now() };
-                assist.send(request);
+                assist.send(request, true, true);
             }, () => { listen.state = was === "following" && Date.now() < listen.followUntil ? "following" : "waiting"; })
                 .finally(() => { assist.listenBusy = false; });
         },
@@ -3179,7 +3286,7 @@
         // a queued message's Edit (op edit, text) or Cancel; one the run folded in already (409) reads the conversation again
         changeQueued(inputId, op, text) {
             const convo = S().convo;
-            return assist.busy("queued:" + inputId, assist.call("queued", assist.queuedParams(inputId, op, text), "POST").then((json) => {
+            return assist.busy("queued:" + inputId, assist.call("queued", assist.auto ? assist.auto.toEdit(assist.queuedParams(inputId, op, text)) : assist.queuedParams(inputId, op, text), "POST").then((json) => {
                 assist.queuedAnswered(convo, inputId, json);
                 return json;
             }, (err) => {
@@ -3315,6 +3422,13 @@
                 if (turns && limits) limits.maxSteps = turns.value || turns.default;
                 return true;
             }, (err) => { settings.turnsError = err.errors; return false; }));
+        },
+        // the General tab: how Assist sees screens (POST settings kind=screens: text, page or auto)
+        setScreens(value) {
+            const settings = S().settings;
+            settings.screensError = "";
+            const params = { kind: "screens", value: String(value || ""), agentId: settings.data ? settings.data.agentId : S().agentId };
+            return assist.busy("settings", assist.call("settings", params, "POST").then((json) => { settings.data = json; return true; }, (err) => { settings.screensError = err.errors; return false; }));
         },
         // the settings answer's name ({value, default}) as the assist agent's in the bootstrap
         applyName(name) {
@@ -3537,7 +3651,7 @@
                     .then((json) => { convo.summarizeNext = !!json.summarizeNext; }, (err) => { st().error = err.errors; });
             },
             showApproval() { if (this.toApproval && this.$refs.thread) this.$refs.thread.firstApproval(); },
-            setTier(tier) { st().tier = tier; },
+            setTier(tier) { st().tier = tier; if (assist.auto) assist.auto.tierPicked(); },
             setAgent(agentId) { if (agentId !== st().agentId) { st().agentId = agentId; assist.newConversation(); } },
             // a page action: its agent in a new conversation on this page, with its suggested prompts
             runPageAction(action) {
@@ -3767,10 +3881,11 @@
                 Object.keys(this.convo.approvals).forEach((key) => { const card = this.convo.approvals[key]; if (card.toolCallId) out[card.toolCallId] = card; });
                 return out;
             },
-            // what Plan approved itself (a plan's file), and what Auto-approve did, has no card: its step says it
+            // what Plan approved itself (a plan's file), what the user's leave for a document let through, and what Auto-approve did, has no card:
+            // its step says it
             cardsByCall() {
                 const out = {};
-                Object.keys(this.approvalsByCall).forEach((key) => { const card = this.approvalsByCall[key]; if (card.decisionChannel !== "mode" && !(card.auto && card.decisionChannel === "auto") && !card.once) out[key] = card; });
+                Object.keys(this.approvalsByCall).forEach((key) => { const card = this.approvalsByCall[key]; if (card.decisionChannel !== "mode" && card.decisionChannel !== "grant" && !(card.auto && card.decisionChannel === "auto") && !card.once) out[key] = card; });
                 return out;
             },
             loose() {
@@ -3875,6 +3990,7 @@
             runCode(action, row) { const block = this.codeOf(row); if (block) action.run(block.code, block.language, row); },
             saveSkill(row) { assist.draftSkill(row.runId); },
             busyQueued(row) { return !!st().busy["queued:" + row.inputId]; },
+            pasteQueued(event) { if (assist.auto && event.clipboardData) assist.auto.pasted(event.clipboardData.getData("text/plain")); },
             editQueued(row) { this.editing = row.key; this.editText = row.text; },
             saveQueued(row) {
                 const text = this.editText;
@@ -3935,6 +4051,7 @@
                                 '<q-btn flat dense no-caps size="xs" icon="sym_o_content_copy" :label="labels.copy" @click="copy(row.arguments + \'\\n\' + row.result)"></q-btn>' +
                             '</div>' +
                             '<m-assist-step-mode v-if="modesOn" :tool-call-id="row.toolCallId" :approval="approvalsByCall[row.toolCallId]"></m-assist-step-mode>' +
+                            '<m-assist-step-tool v-if="approvalsByCall[row.toolCallId]" :approval="approvalsByCall[row.toolCallId]"></m-assist-step-tool>' +
                         '</div>' +
                         '<m-assist-card v-if="cardsByCall[row.toolCallId]" kind="approval" :card="cardsByCall[row.toolCallId]"></m-assist-card>' +
                     '</template>' +
@@ -3945,7 +4062,7 @@
                     '</div>' +
                     '<div v-else-if="row.kind === \'queued\'" class="m-assist-user m-assist-queued q-mb-sm" data-assist-item="queued" :data-input-id="row.inputId">' +
                         '<div v-if="editing === row.key" class="m-assist-queued-edit">' +
-                            '<q-input v-model="editText" type="textarea" autogrow dense outlined autofocus data-assist-queued-text @keydown.enter.exact.prevent="saveQueued(row)" @keydown.esc.prevent.stop="editing = null"></q-input>' +
+                            '<q-input v-model="editText" type="textarea" autogrow dense outlined autofocus data-assist-queued-text @paste="pasteQueued" @keydown.enter.exact.prevent="saveQueued(row)" @keydown.esc.prevent.stop="editing = null"></q-input>' +
                             '<div class="row justify-end q-gutter-xs q-mt-xs"><q-btn flat dense no-caps size="sm" :label="labels.cancel" @click="editing = null"></q-btn>' +
                                 '<q-btn unelevated dense no-caps size="sm" color="primary" :label="labels.save" :loading="busyQueued(row)" :disable="!editText.trim()" data-assist-action="queued-save" @click="saveQueued(row)"></q-btn></div>' +
                         '</div>' +
@@ -4053,7 +4170,7 @@
             }
         },
         methods: {
-            t(text) { return moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text; },
+            t(text) { return moqui.t(text); },
             changed(index, value) {
                 this.values[index] = value;
                 // the edited titles written into the change set's arguments: the first title="old" of the file's changes
@@ -4095,10 +4212,69 @@
     };
     assist.approvalRenderers.file = "m-assist-change-set";
 
+    // The card body of a landing (approval kind "landing", docs/tools/Dev-AIDE.md Dev Assist): the branches of the conversation's
+    // worktrees merged into their main trees. What decides comes first: where each lands, the specs that ran on exactly it, what is
+    // live at once, what git runs; then each file, those that decide security before those that run here and the rest, opened by
+    // itself. The server cuts what is long and says what it cut. Decided, it is the branches and the files.
+    components["m-assist-landing"] = {
+        name: "mAssistLanding",
+        props: { card: Object, pending: Boolean },
+        data() { return { opened: {}, all: {} }; },
+        computed: {
+            labels() { return labelsOf(this); },
+            landing() { return this.card.landing || {}; },
+            repositories() { return this.landing.repositories || []; },
+            specs() { return Object.assign({ runs: [], notes: [], counts: "" }, this.landing.specs); },
+            files() { return (this.landing.files || []).map((file, at) => Object.assign({ at }, file)); },
+            // each part with its files: all of those with a mark, and of the others the first, with how many there are more
+            groups() {
+                const group = (key, label) => {
+                    const all = this.files.filter((file) => (file.mark || "rest") === key);
+                    const files = key !== "rest" || this.all[key] ? all : all.slice(0, 20);
+                    return { key, label, files, count: all.length, more: all.length - files.length };
+                };
+                return [group("decides", this.labels.landingDecides), group("runs", this.labels.landingRuns), group("rest", this.labels.landingRest)].filter((one) => one.count);
+            },
+            several() { return this.repositories.length > 1; }
+        },
+        methods: {
+            open(file, event) { if (event.target.open) this.opened[file.at] = true; },
+            lines(file) { return String(file.diff || "").replace(/\n$/, "").split("\n").map((text) => ({ text: text || " ", kind: { "+": "added", "-": "removed", "@": "place" }[text.charAt(0)] || null })); }
+        },
+        template:
+            '<div class="m-assist-landing" data-assist-landing>' +
+                '<div v-for="one in repositories" :key="one.label" class="q-mb-xs" data-assist-landing-into><div><span class="text-weight-medium">{{one.label}}</span>: {{one.branch}} <span class="m-muted">{{labels.landingInto}}</span> {{one.into}}</div>' +
+                    '<details class="text-caption"><summary>{{labels.landingCommits}}: {{one.commitCount}}; {{one.signed ? labels.landingSigned : labels.landingUnsigned}}</summary>' +
+                        '<div v-for="commit in one.commits" :key="commit.id" data-assist-landing-commit><span class="m-muted">{{commit.id}} {{commit.author}}:</span> {{commit.subject}}</div>' +
+                        '<div v-if="one.olderCommits">{{one.olderCommits}} {{labels.landingOlder}}</div>' +
+                        '<div class="q-mt-xs"><span class="m-muted">{{labels.landingMessage}}:</span><div class="m-assist-pre">{{one.message}}</div></div></details>' +
+                    '<div v-if="one.notWhole" class="text-warning" data-assist-landing-whole>{{labels.landingNotWhole}}: {{one.notWhole}}. {{labels.landingWhole}} {{one.label}}: <code>{{one.diffCommand}}</code></div></div>' +
+                '<template v-if="pending">' +
+                    '<div class="q-mt-sm" data-assist-landing-specs><div class="text-caption text-weight-medium">{{labels.landingSpecs}}: {{specs.counts}}</div>' +
+                        '<div v-for="(run, at) in specs.runs" :key="at" :class="run.passed ? \'text-positive\' : \'text-negative\'"><q-icon :name="run.passed ? \'sym_o_check_circle\' : \'sym_o_cancel\'" size="xs" aria-hidden="true"></q-icon> {{run.line}}</div>' +
+                        '<div v-for="note in specs.notes" :key="note" class="text-warning"><q-icon name="sym_o_warning" size="xs" aria-hidden="true"></q-icon> {{note}}</div></div>' +
+                    '<div v-if="(landing.live || []).length" class="q-mt-sm" data-assist-landing-live><div class="text-caption text-weight-medium">{{labels.landingLive}}</div><div v-for="line in landing.live" :key="line">{{line}}</div></div>' +
+                    '<template v-for="one in repositories" :key="one.label">' +
+                        '<div v-if="(one.gitRuns || []).length" class="q-mt-sm text-warning" data-assist-landing-git>{{labels.landingGit}} {{one.label}}: {{one.gitRuns.join(", ")}}</div>' +
+                        '<div v-if="(one.notRun || []).length" class="q-mt-sm" data-assist-landing-not-run>{{labels.landingNotRun}} {{one.label}}: {{one.notRun.join(", ")}}</div>' +
+                        '<details v-if="one.otherCount" class="q-mt-sm" data-assist-landing-others><summary class="text-warning">{{labels.landingOthers}} {{one.label}}: {{one.otherCount}}</summary>' +
+                            '<div v-for="path in one.others" :key="path" class="text-caption">{{path}}</div><div v-if="one.otherCount > one.others.length" class="text-caption">…</div></details></template>' +
+                '</template>' +
+                '<div v-for="group in groups" :key="group.key" class="q-mt-sm" :data-assist-landing-group="group.key"><div class="text-caption text-weight-medium" :class="group.key === \'decides\' ? \'text-warning\' : null">{{group.label}}: {{group.count}}</div>' +
+                    '<details v-for="file in group.files" :key="file.at" class="m-assist-landing-file" :data-assist-landing-file="file.path" @toggle="open(file, $event)">' +
+                        '<summary><span v-if="several" class="m-muted">{{file.repository}}: </span>{{file.path}} <span class="m-muted">{{file.change}} {{file.lines}}</span><span v-if="file.cut" class="text-warning" data-assist-landing-cut>{{"; " + file.cut}}</span><span v-if="file.why" class="m-assist-landing-why">{{file.why}}</span></summary>' +
+                        '<template v-if="opened[file.at]"><div v-if="file.diff" class="m-assist-landing-diff" tabindex="0" role="region" :aria-label="file.path"><div v-for="(line, at) in lines(file)" :key="at" :data-line="line.kind">{{line.text}}</div></div></template></details>' +
+                    '<q-btn v-if="group.more" flat dense no-caps size="sm" icon="sym_o_unfold_more" :label="labels.landingMore + \': \' + group.more" data-assist-action="landing-all" @click="all[group.key] = true"></q-btn></div>' +
+                '<div v-if="landing.moreFiles" class="text-warning q-mt-xs" data-assist-landing-more>{{landing.moreFiles}}</div>' +
+                '<div v-if="pending" class="text-caption m-muted q-mt-sm">{{labels.landingNoPush}}</div>' +
+            '</div>'
+    };
+    assist.approvalRenderers.landing = "m-assist-landing";
+
     components["m-assist-card"] = {
         name: "mAssistCard",
         props: { kind: String, card: Object },
-        data() { return { rejecting: false, feedback: "", editing: false, argsText: "", argsError: "", picked: [], values: {}, free: "", customArgs: null, confirmReturn: false,
+        data() { return { rejecting: false, feedback: "", editing: false, argsText: "", argsError: "", picked: [], values: {}, free: "", pastes: [], customArgs: null, confirmReturn: false,
             acting: false, actionError: "" }; },
         computed: {
             labels() { return labelsOf(this); },
@@ -4118,7 +4294,12 @@
                 return { label: this.statusLabel, color: s === "executed" || s === "approved" ? "positive" : s === "rejected" || s === "failed" || s === "conflict" ? "negative" : "grey" };
             },
             icon() { return this.own ? this.own.icon : this.card.classification === "destructive" ? "sym_o_warning" : "sym_o_approval"; },
-            approveLabel() { return this.card.targetKind === "file" ? this.labels.acceptAll : this.editing ? this.labels.approveEdited : this.labels.approve; },
+            // a screen's tool that changes one document: approving it is for the conversation, but where that cannot be
+            documentAsk() {
+                const doc = this.card.document;
+                return doc ? this.labels[doc.once ? "toolAskOnce" : "toolAsk"].split("{title}").join(doc.title) : "";
+            },
+            approveLabel() { return this.documentAsk && !this.editing ? this.labels.toolAllow : this.card.targetKind === "file" ? this.labels.acceptAll : this.editing ? this.labels.approveEdited : this.labels.approve; },
             editLabel() { return this.card.targetKind === "file" ? this.labels.reviewInEditor : this.labels.editInScreen; },
             statusLabel() {
                 const map = { approved: "approved", executing: "executing", executed: "executed", failed: "errorTitle", rejected: "rejected", expired: "expired",
@@ -4132,6 +4313,24 @@
             previewRows() { return (this.card.preview && this.card.preview.rows) || []; }
         },
         methods: {
+            // that a screen's tool works on another page than the one shown now, or that this cannot be told as a value is hidden
+            elsewhere() {
+                const page = this.card.screenTool && this.card.screenTool.page;
+                if (!page) return "";
+                const read = (name) => { try { return decodeURIComponent(name); } catch (err) { return name; } };
+                const names = (path) => String(path || "").split("?")[0].split("/").filter((name) => name).map(read).map((name, index) => (!index && name === "qapps" ? "apps" : name)).join("\n");
+                const now = assist.pageNow(), given = page.parameters || {}, keys = Object.keys(given);
+                const same = names(now.path) === names(page.path) && keys.every((key) => given[key] === "(hidden)" || String(now.parameters[key] === undefined ? "" : now.parameters[key]) === given[key]);
+                return !same ? this.labels.toolOtherPage : keys.some((key) => given[key] === "(hidden)") ? this.labels.toolHiddenPage : "";
+            },
+            pageText() {
+                const tool = this.card.screenTool, given = tool.page.parameters || {};
+                const query = Object.keys(given).map((key) => key + "=" + given[key]).join("&");
+                const address = tool.page.path + (query ? "?" + query : "");
+                return tool.screen + " (" + (address.length > 300 ? address.slice(0, 300) + "…" : address) + ")";
+            },
+            // where a value comes from that the agent did not give
+            originOf(change) { return change.origin ? " (" + (this.labels["from" + change.origin.charAt(0).toUpperCase() + change.origin.slice(1)] || change.origin) + ")" : ""; },
             approve() {
                 let args = null;
                 if (this.editing) {
@@ -4154,8 +4353,11 @@
             },
             edit() { assist.decide(this.card, "edit"); },
             startReject() { this.rejecting = true; },
-            reject() { assist.decide(this.card, "reject", { feedback: this.feedback }); },
-            useAlternative(text) { this.feedback = text; },
+            onPaste(event) { if (assist.auto) this.pastes = this.pastes.concat(assist.auto.pastedBy(event)); },
+            marked(params) { return assist.auto ? assist.auto.toCard(params, this.pastes) : params; },
+            reject() { assist.decide(this.card, "reject", this.marked({ feedback: this.feedback })); },
+            // the agent's words, not the user's
+            useAlternative(text) { this.feedback = text; this.pastes = this.pastes.concat(text); },
             preview() { assist.preview(this.card); },
             review() { assist.refresh(); },
             startEdit() {
@@ -4177,7 +4379,7 @@
                 if (this.card.multi && this.picked.length) answer.choices = this.picked.slice();
                 if (this.fields.length) answer.values = Object.assign({}, this.values);
                 if (this.free) answer.text = this.free;
-                assist.answer(this.card, answer);
+                assist.answer(this.card, this.marked(answer));
             },
             skip() { assist.abandonHandoff(this.card, "skipped"); },
             // edits made in the page are not what Assist saves: said once before it goes on
@@ -4197,10 +4399,19 @@
                         '<div v-if="card.record && card.record.label" class="q-mt-xs"><q-chip dense square size="sm" icon="sym_o_link">{{card.record.label}}</q-chip></div>' +
                         '<div v-if="card.risk && card.risk.risk" class="text-caption q-mt-xs" :class="card.risk.risk === \'irreversible\' ? \'text-negative\' : \'m-muted\'" data-assist-risk>{{labels.risk}}: {{card.risk.risk}} ({{labels.riskFrom}} {{card.risk.skill}})</div>' +
                         '<div v-if="pending && card.auto && card.auto.reason" class="text-caption q-mt-xs" data-assist-auto-reason>{{labels.autoAsks}}: {{card.auto.reason}}</div>' +
+                        '<div v-if="documentAsk && pending" class="q-mt-xs" data-assist-document><div>{{documentAsk}}</div>' +
+                            '<div v-if="card.document.readers" class="text-caption m-muted">{{labels.toolReaders}}: {{card.document.readers}}</div>' +
+                            '<div v-if="(card.document.outside || []).length" class="text-caption text-warning" data-assist-outside>{{labels.toolOutside}}: {{card.document.outside.join(", ")}}</div>' +
+                            '<div v-if="card.document.unknown" class="text-caption text-warning">{{labels.toolUnknown}}</div></div>' +
+                        '<div v-if="card.screenTool && card.screenTool.page && pending" class="text-caption q-mt-xs" style="overflow-wrap:anywhere" data-assist-tool-page>{{labels.toolPage}} {{pageText()}}' +
+                            '<span v-if="elsewhere()" class="text-warning" data-assist-other-page> {{elsewhere()}}</span></div>' +
+                        '<div v-if="card.screenTool && card.screenTool.preview && pending" class="text-caption q-mt-xs"><span class="m-muted">{{labels.toolPreview}}:</span>' +
+                            '<div class="m-assist-pre" data-assist-tool-preview>{{card.screenTool.preview}}</div></div>' +
                         '<component v-if="renderer" :is="renderer" :card="card" :pending="pending" class="q-mt-xs" @arguments="customArgs = $event"></component>' +
                         '<table v-else-if="(card.changes || []).length && (pending || status === \'conflict\')" class="m-assist-changes q-mt-xs"><tbody>' +
-                            '<tr v-for="change in card.changes" :key="change.field" :data-field="change.field"><td class="text-weight-medium">{{change.label || change.field}}</td>' +
-                                '<td><span class="m-assist-current">{{change.current === null || change.current === undefined || change.current === \'\' ? \'—\' : change.current}}</span> → <span class="m-assist-proposed">{{change.proposed}}</span></td></tr>' +
+                            '<tr v-for="change in card.changes" :key="change.field" :data-field="change.field"><td class="text-weight-medium">{{change.label || change.field}}<span v-if="change.origin" class="m-muted" :data-origin="change.origin">{{originOf(change)}}</span></td>' +
+                                '<td v-if="card.screenTool"><span class="m-assist-proposed">{{change.proposed}}</span></td>' +
+                                '<td v-else><span class="m-assist-current">{{change.current === null || change.current === undefined || change.current === \'\' ? \'—\' : change.current}}</span> → <span class="m-assist-proposed">{{change.proposed}}</span></td></tr>' +
                         '</tbody></table>' +
                         '<div v-if="status === \'conflict\'" class="text-caption text-negative q-mt-xs">{{card.targetName}} {{labels.conflict}}</div>' +
                         '<div v-if="previewRows.length" class="m-assist-preview text-caption q-mt-xs" data-assist-preview>' +
@@ -4208,7 +4419,7 @@
                         '<div v-if="card.preview && card.preview.ok === false" class="text-caption text-negative q-mt-xs">{{card.preview.error || card.preview.message}}</div>' +
                         '<div v-if="editing" class="q-mt-xs"><q-input v-model="argsText" type="textarea" autogrow dense outlined :label="labels.arguments" :error="!!argsError" :error-message="argsError" data-assist-args></q-input></div>' +
                         '<div v-if="actionError" class="text-caption text-negative q-mt-xs" data-assist-action-error>{{actionError}}</div>' +
-                        '<div v-if="rejecting" class="q-mt-xs"><q-input v-model="feedback" type="textarea" autogrow dense outlined autofocus :label="labels.feedback" data-assist-feedback></q-input>' +
+                        '<div v-if="rejecting && pending" class="q-mt-xs"><q-input v-model="feedback" type="textarea" autogrow dense outlined autofocus :label="labels.feedback" data-assist-feedback @paste="onPaste" @drop="onPaste"></q-input>' +
                             '<div v-if="(card.alternatives || []).length" class="q-mt-xs"><q-chip v-for="alt in card.alternatives" :key="alt" dense clickable size="sm" @click="useAlternative(alt)">{{alt}}</q-chip></div></div>' +
                     '</q-card-section>' +
                     '<q-card-actions v-if="pending && !own" align="left" class="q-pt-none q-px-sm q-pb-sm q-gutter-xs">' +
@@ -4233,9 +4444,9 @@
                         '<div v-for="field in fields" :key="field.name" class="q-mt-xs">' +
                             '<q-select v-if="field.options && field.options.length" v-model="values[field.name]" :options="field.options" emit-value map-options dense outlined stack-label :label="field.label + (field.required ? \' *\' : \'\')" :data-assist-field="field.name"></q-select>' +
                             '<q-checkbox v-else-if="field.type === \'boolean\'" v-model="values[field.name]" dense :label="field.label" :data-assist-field="field.name"></q-checkbox>' +
-                            '<q-input v-else v-model="values[field.name]" dense outlined stack-label :type="field.type === \'number\' ? \'number\' : field.type === \'date\' ? \'date\' : \'text\'" :label="field.label + (field.required ? \' *\' : \'\')" :data-assist-field="field.name"></q-input>' +
+                            '<q-input v-else v-model="values[field.name]" dense outlined stack-label :type="field.type === \'number\' ? \'number\' : field.type === \'date\' ? \'date\' : \'text\'" :label="field.label + (field.required ? \' *\' : \'\')" :data-assist-field="field.name" @paste="onPaste" @drop="onPaste"></q-input>' +
                         '</div>' +
-                        '<q-input v-if="card.freeText !== false && !budget" v-model="free" dense outlined class="q-mt-xs" :label="options.length ? labels.other : labels.answer" data-assist-free @keyup.enter="submitAnswer"></q-input>' +
+                        '<q-input v-if="card.freeText !== false && !budget" v-model="free" dense outlined class="q-mt-xs" :label="options.length ? labels.other : labels.answer" data-assist-free @keyup.enter="submitAnswer" @paste="onPaste" @drop="onPaste"></q-input>' +
                     '</q-card-section>' +
                     '<q-card-actions v-if="!budget && (fields.length || card.multi || card.freeText !== false)" class="q-pt-none q-px-sm q-pb-sm"><q-btn unelevated no-caps dense color="primary" :label="labels.answer" :loading="busy" data-assist-action="answer" @click="submitAnswer"></q-btn></q-card-actions>' +
                 '</template>' +
@@ -4262,6 +4473,7 @@
             draft: { get() { return st().draft; }, set(value) { st().draft = value; } },
             running() { return !!st().convo.activeRunId; },
             attachOn() { return assist.featureOn("attachments"); },
+            shareOn() { return !!(assist.share && assist.share.available()); },
             accept() { return (assist.limits().attachmentTypes || []).join(","); },
             uploading() { return st().attachments.some((file) => file.status === "uploading"); },
             dictation() { return assist.dictationNow(); },
@@ -4302,7 +4514,11 @@
                 if (event.key === "ArrowUp" && !this.draft) {
                     const mine = st().convo.items.filter((item) => item.role === "user");
                     const last = mine[mine.length - 1];
-                    if (last) { event.preventDefault(); this.draft = last.parts.filter((part) => part.kind === "text").map((part) => part.text).join("\n"); }
+                    if (last) {
+                        event.preventDefault();
+                        this.draft = last.parts.filter((part) => part.kind === "text").map((part) => part.text).join("\n");
+                        if (assist.auto) assist.auto.recalled(last, this.draft);
+                    }
                 }
             },
             onInput(value) {
@@ -4340,10 +4556,11 @@
                 const text = this.draft;
                 if (!String(text).trim()) return;
                 this.draft = "";
-                assist.send(text);
+                assist.send(text, true);
             },
             stop() { assist.stop(); },
             choosePrompt(prompt) { assist.choosePrompt(prompt); },
+            shareTab() { if (assist.share) assist.share.start(); },
             pickFiles() { const el = this.$refs.files; if (el) el.click(); },
             onFiles(event) { const files = event.target.files; assist.addFiles(files); event.target.value = ""; },
             removeFile(file) { assist.removeAttachment(file.key); },
@@ -4351,6 +4568,7 @@
             hasFiles(data) { return !!(data && ((data.files && data.files.length) || Array.from(data.types || []).indexOf("Files") >= 0)); },
             onDragOver(event) { if (this.attachOn && this.hasFiles(event.dataTransfer)) event.preventDefault(); },
             onDrop(event) {
+                if (assist.auto && event.dataTransfer && event.dataTransfer.getData) assist.auto.pasted(event.dataTransfer.getData("text/plain"));
                 if (!this.attachOn || !event.dataTransfer || !event.dataTransfer.files || !event.dataTransfer.files.length) return;
                 event.preventDefault();
                 assist.addFiles(event.dataTransfer.files);
@@ -4390,7 +4608,12 @@
                         '<q-item-section><q-item-label lines="1">{{row.title}}</q-item-label><q-item-label v-if="row.subtitle" caption lines="1">{{row.subtitle}}</q-item-label></q-item-section></q-item>' +
                 '</q-list>' +
                 '<div class="row items-end no-wrap q-gutter-x-xs">' +
-                    '<template v-if="attachOn"><q-btn flat round dense icon="sym_o_attach_file" id="m-assist-attach" :aria-label="labels.attach" @click="pickFiles"><q-tooltip>{{labels.attach}}</q-tooltip></q-btn>' +
+                    '<template v-if="attachOn"><q-btn flat round dense icon="sym_o_attach_file" id="m-assist-attach" :aria-label="labels.attach" aria-haspopup="menu"><q-tooltip>{{labels.attach}}</q-tooltip>' +
+                        '<q-menu class="m-assist-popup" anchor="top left" self="bottom left"><q-list dense>' +
+                            '<q-item clickable v-close-popup @click="pickFiles" data-assist-action="attach-file"><q-item-section avatar><q-icon name="sym_o_attach_file" size="xs"></q-icon></q-item-section><q-item-section>{{labels.attachFile}}</q-item-section></q-item>' +
+                            '<q-item clickable v-close-popup :disable="!shareOn" @click="shareTab" data-assist-action="share-tab"><q-item-section avatar><q-icon name="sym_o_screenshot_monitor" size="xs"></q-icon></q-item-section>' +
+                                '<q-item-section><q-item-label>{{labels.shareTab}}</q-item-label><q-item-label caption>{{shareOn ? labels.shareTabNote : labels.shareTabNone}}</q-item-label></q-item-section></q-item>' +
+                        '</q-list></q-menu></q-btn><m-assist-share></m-assist-share>' +
                         '<input ref="files" type="file" multiple :accept="accept" id="m-assist-file" style="display:none" @change="onFiles"></template>' +
                     '<q-btn v-if="dictation" flat round dense :icon="s.dictation.recording ? \'sym_o_stop_circle\' : \'sym_o_mic\'" :color="s.dictation.recording ? \'negative\' : undefined"' +
                         ' :loading="s.dictation.busy" id="m-assist-dictate" :data-assist-dictation="dictation" :data-recording="s.dictation.recording ? \'true\' : undefined"' +
@@ -4402,8 +4625,35 @@
                     '<q-btn v-if="running" unelevated round dense color="negative" icon="sym_o_stop" id="m-assist-stop" :aria-label="labels.stop" @click="stop"><q-tooltip>{{labels.stop}}</q-tooltip></q-btn>' +
                     '<q-btn unelevated round dense color="primary" icon="sym_o_send" id="m-assist-send" :aria-label="labels.send" :disable="!draft.trim() || uploading" @click="send"></q-btn>' +
                 '</div>' +
+                '<m-assist-grants></m-assist-grants>' +
                 '<m-assist-mode v-if="modesOn" class="q-mt-xs"></m-assist-mode>' +
             '</div>'
+    };
+
+    // Under the step of a screen's tool: what stays of one that failed, and Take back.
+    components["m-assist-step-tool"] = {
+        name: "mAssistStepTool",
+        props: { approval: Object },
+        computed: {
+            labels() { return labelsOf(this); },
+            stays() { return !!this.approval.stays || !!(this.approval.result && this.approval.result.stays); },
+            busy() { return !!st().busy["takeBack:" + this.approval.approvalId]; }
+        },
+        methods: { takeBack() { assist.takeBack(this.approval); } },
+        template: '<div v-if="stays" class="m-assist-step-mode text-negative" data-assist-tool-stays>{{labels.toolStays}}</div>' +
+            '<div v-else-if="approval.takeBack === \'done\'" class="m-assist-step-mode m-muted" data-assist-taken-back>{{labels.takenBack}}</div>' +
+            '<div v-else-if="approval.takeBack" class="m-assist-step-mode"><q-btn flat dense no-caps size="sm" icon="sym_o_undo" :label="labels.takeBack" :loading="busy" data-assist-action="take-back" @click="takeBack">' +
+                '<q-tooltip>{{labels.takeBackNote}}</q-tooltip></q-btn></div>'
+    };
+
+    // Over the mode, the documents the agent may change in this conversation without asking, each with its end.
+    components["m-assist-grants"] = {
+        name: "mAssistGrants",
+        computed: { labels() { return labelsOf(this); }, grants() { return st().convo.grants || []; } },
+        methods: { end(grant) { assist.grants(grant.grantId); }, busy(grant) { return !!st().busy["grant:" + grant.grantId]; } },
+        template: '<div v-if="grants.length" class="text-caption q-mt-xs" data-assist-grants><span class="m-muted">{{labels.toolGrants}}: </span>' +
+            '<span v-for="grant in grants" :key="grant.grantId" class="q-mr-sm" :data-grant="grant.grantId">{{grant.title}}' +
+                '<q-btn flat dense no-caps size="sm" class="q-ml-xs" :label="labels.toolGrantEnd" :aria-label="labels.toolGrantEnd + \' \' + grant.title" :loading="busy(grant)" data-assist-action="end-grant" @click="end(grant)"></q-btn></span></div>'
     };
 
     // History: the user's conversations, newest first, with search; one opens in the drawer.
@@ -4618,6 +4868,11 @@
                 return [{ value: 0, label: this.labels.settingsTurnsDefault.replace("{n}", info.default) }]
                     .concat(values.map((value) => ({ value: value, label: String(value) })));
             },
+            screensInfo() { return (this.data.general && this.data.general.screens) || null; },
+            screensOptions() {
+                const names = { text: this.labels.settingsScreensText, page: this.labels.settingsScreensPage, auto: this.labels.settingsScreensAuto };
+                return ((this.screensInfo && this.screensInfo.choices) || []).map((value) => ({ value, label: names[value] || value }));
+            },
             canvasExternal() { return !!(this.data.general ? this.data.general.canvasExternal : assist.features().canvasExternal); },
             surfaces() { const names = { drawer: this.labels.settingsSurfaceDrawer, tui: this.labels.settingsSurfaceTui };
                 return ((this.data.general && this.data.general.surfaces) || []).map((surface) => names[surface] || surface).join(", "); }
@@ -4647,6 +4902,7 @@
             setMemory(on) { assist.setMemory(on, "always"); },
             setCanvasExternal(on) { assist.setCanvasExternal(on); },
             setTurns(value) { assist.setTurns(value); },
+            setScreens(value) { assist.setScreens(value); },
             editName(text) { this.nameDraft = text || ""; st().settings.nameError = ""; },
             // saved when it is left or Enter is pressed, if it changed
             saveName() {
@@ -4685,6 +4941,11 @@
                                         ' :label="labels.settingsTurns" id="m-assist-settings-turns" @update:model-value="setTurns"' +
                                         ' :error="!!st.turnsError" :error-message="st.turnsError"></q-select>' +
                                     '<div class="text-caption m-muted">{{labels.settingsTurnsNote}}</div></div>' +
+                                '<div v-if="screensInfo" class="q-mb-md" style="max-width:360px;">' +
+                                    '<q-select dense outlined emit-value map-options :model-value="screensInfo.value" :options="screensOptions" :disable="busy"' +
+                                        ' :label="labels.settingsScreens" id="m-assist-settings-screens" @update:model-value="setScreens"' +
+                                        ' :error="!!st.screensError" :error-message="st.screensError"></q-select>' +
+                                    '<div class="text-caption m-muted">{{labels.settingsScreensNote}}</div></div>' +
                                 '<div v-if="memoryOn"><q-toggle :model-value="memory.preference" :label="labels.remember" id="m-assist-settings-memory" @update:model-value="setMemory"></q-toggle></div>' +
                                 '<div class="text-caption m-muted q-ml-xl q-mb-sm">{{labels.memoryNote}}</div>' +
                                 '<div v-if="canvasOn"><q-toggle :model-value="canvasExternal" :label="labels.settingsCanvasExternal" id="m-assist-settings-canvas-external" @update:model-value="setCanvasExternal"></q-toggle></div>' +

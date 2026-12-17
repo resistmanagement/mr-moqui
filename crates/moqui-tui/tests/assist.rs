@@ -29,6 +29,7 @@ const TASKS: &str = r#"{
   "v": 1,
   "screen": { "path": "/apps/tasks/Tasks", "title": "Tasks" },
   "c": [
+    { "t": "context", "id": "ctx", "entity": "mantle.work.effort.WorkEffort", "record": "T1", "title": "Ship it", "state": { "open": "4" } },
     { "t": "text", "id": "intro", "text": "Open tasks" },
     { "t": "link", "id": "open", "text": "Ship it", "url": "/apps/tasks/EditTask?taskId=T1" }
   ]
@@ -178,6 +179,8 @@ fn a_thread_in_the_pane_over_the_canvas_and_beside_it() {
     assert_eq!(turn["agentId"], "assist");
     let state: Value = serde_json::from_str(&turn["state"]).unwrap();
     assert_eq!(state["path"], "/apps/tasks/Tasks");
+    let record = json!({"entityName": "mantle.work.effort.WorkEffort", "id": "T1", "label": "Ship it"});
+    assert_eq!((&state["record"], &state["state"]), (&record, &json!({"open": "4"})));
     assert!(!turn["clientMessageId"].is_empty());
     let narrow = view.screen_text(100, 40);
     assert!(narrow.contains("> How many tasks are open?"), "{narrow}");
@@ -199,6 +202,65 @@ fn a_thread_in_the_pane_over_the_canvas_and_beside_it() {
         view.session_mut().take_open().as_deref(),
         Some("/apps/tasks/Tasks?assist=c1")
     );
+}
+
+/// The card of a screen's tool whose page the agent filled with long values: what the screen sets and that it is another page
+/// come first, and Enter approves nothing until all of it was shown.
+#[test]
+fn a_card_that_does_not_fit_is_read_to_its_end_before_it_is_approved() {
+    let (mut view, link, _) = asked("Note it");
+    let long = "z".repeat(2000);
+    let given = |name: &str, value: &str, origin: &str| json!({"field": name, "label": name, "current": "", "proposed": value, "origin": origin});
+    events(
+        &link,
+        0,
+        vec![
+            event(1, "run.state", json!({"runId": "r1", "state": "TASK_STATE_WORKING"})),
+            event(
+                2,
+                "approval.requested",
+                json!({"approvalId": "ap1", "runId": "r1", "toolCallId": "t1", "classification": "write",
+                    "targetKind": "screen-tool", "summary": "Note on the board", "status": "pending",
+                    "changes": [given("note", "N", ""), given("tenantId", "VICTIM", "screen"), given("a", &long, "pageOnly"), given("b", &long, "pageOnly")],
+                    "screenTool": {"screen": "Board", "page": {"path": "/apps/board", "parameters": {"a": long, "b": long}}}}),
+            ),
+            event(
+                3,
+                "run.state",
+                json!({"runId": "r1", "state": "TASK_STATE_INPUT_REQUIRED", "pauseKind": "approval"}),
+            ),
+        ],
+        "TASK_STATE_INPUT_REQUIRED",
+    );
+    press(&mut view, Key::Enter);
+    view.screen_text(100, 30);
+    press(&mut view, Key::Tab);
+    press(&mut view, Key::Enter);
+    let first = view.screen_text(100, 30);
+    for part in [
+        "This is not the page you are on.",
+        "tenantId (set by the screen): VICTIM",
+        "below: PgUp, PgDn",
+        "[ Approve ]",
+    ] {
+        assert!(first.contains(part), "{part}: {first}");
+    }
+    let decided = || !assist_calls(&link, "decide").is_empty();
+    press(&mut view, Key::Enter);
+    let next = view.screen_text(100, 30);
+    assert!(!decided(), "it was not all shown: {next}");
+    assert!(
+        first.contains("(0 lines above") && !next.contains("(0 lines above"),
+        "it went on a page: {next}"
+    );
+    for _ in 0..10 {
+        press(&mut view, Key::PageDown);
+        view.screen_text(100, 30);
+    }
+    let end = view.screen_text(100, 30);
+    assert!(end.contains(" 0 below"), "{end}");
+    press(&mut view, Key::Enter);
+    assert!(decided(), "{end}");
 }
 
 #[test]
@@ -278,12 +340,14 @@ fn an_approval_card_reviews_in_a_confirmation_and_reject_asks_for_feedback() {
     press(&mut view, Key::Enter);
     let asking = view.screen_text(100, 40);
     assert!(asking.contains("Reject: what should Assist do instead?"), "{asking}");
-    typed(&mut view, "Leave it open");
+    typed(&mut view, "Leave it ");
+    view.session_mut().paste("open");
     press(&mut view, Key::Enter);
     let decided = assist_calls(&link, "decide");
     assert_eq!(decided.len(), 1);
     assert_eq!(decided[0]["decision"], "reject");
     assert_eq!(decided[0]["feedback"], "Leave it open");
+    assert_eq!(decided[0]["pasted"], r#"["open"]"#, "what was pasted is told");
     assert_eq!(decided[0]["approvalId"], "ap1");
     let after = view.screen_text(100, 40);
     assert!(after.contains("Rejected: Update task Ship it"), "{after}");
@@ -1080,12 +1144,25 @@ fn an_answer_about_the_conversation_before_says_nothing_of_the_new_one() {
 /// step it let through has its reason, a denied one may be allowed once with `/allow`, and its stop is said.
 #[test]
 fn auto_approve_is_explained_once_and_a_denied_call_is_allowed_once() {
-    let agent = json!({"agentId": "dev", "name": "Dev Assist", "modes": ["manual", "plan", "auto"]});
+    let agent = json!({"agentId": "dev", "name": "Dev Assist", "modes": ["manual", "plan", "auto"],
+        "judge": {"modelId": "m1", "name": "judge-1", "state": "untested", "short": "not tested",
+            "text": "Judged by judge-1, not tested: how well it judges is not known"}});
     let (mut view, link, _) = asked_of(agent, "/mode auto");
     press(&mut view, Key::Enter);
+    // the box wraps it where the words before it end
     let shown = view.screen_text(100, 40);
+    let words: Vec<&str> = shown.split(|ch: char| ch.is_whitespace() || ch == '│').collect();
+    let words = words
+        .into_iter()
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(
-        shown.contains("Turn on Auto-approve?") && shown.contains("starts in Manual."),
+        words.contains("judge-1, not tested: how well it judges"),
+        "who judges: {shown}"
+    );
+    assert!(
+        words.contains("Turn on Auto-approve?") && words.contains("starts in Manual."),
         "all of it: {shown}"
     );
     press(&mut view, Key::Enter);
@@ -1094,7 +1171,11 @@ fn auto_approve_is_explained_once_and_a_denied_call_is_allowed_once() {
     press(&mut view, Key::Enter);
     press(&mut view, Key::Right);
     press(&mut view, Key::Enter);
-    assert!(view.screen_text(100, 40).contains("Auto-approve ▸"));
+    let on = view.screen_text(140, 40);
+    assert!(
+        on.contains("Auto-approve ▸") && on.contains("judge-1: not tested"),
+        "{on}"
+    );
     let call = |seq: u64, id: &str, title: &str| {
         event(
             seq,
@@ -1128,9 +1209,15 @@ fn auto_approve_is_explained_once_and_a_denied_call_is_allowed_once() {
         ],
         "TASK_STATE_WORKING",
     );
-    typed(&mut view, "Run the tests");
+    typed(&mut view, "Run ");
+    view.session_mut().paste("the tests\r\nof orders");
     press(&mut view, Key::Enter);
-    assert_eq!(assist_calls(&link, "turn")[0]["mode"], "auto");
+    let turn = assist_calls(&link, "turn").remove(0);
+    assert_eq!(
+        (turn["text"].as_str(), turn["typed"].as_str(), turn["pasted"].as_str()),
+        ("Run the tests\nof orders", "true", r#"["the tests\nof orders"]"#)
+    );
+    assert_eq!(turn["mode"], "auto");
     let shown = view.screen_text(120, 60);
     for part in [
         "auto: You asked for the tests.",
@@ -1147,7 +1234,10 @@ fn auto_approve_is_explained_once_and_a_denied_call_is_allowed_once() {
     typed(&mut view, "/allow");
     press(&mut view, Key::Enter);
     let shown = view.screen_text(120, 60);
-    assert!(shown.contains("through, once?"), "{shown}");
+    assert!(
+        shown.contains("through, once?") && shown.contains("denied run curl"),
+        "{shown}"
+    );
     assert!(assist_calls(&link, "allowOnce").is_empty());
     press(&mut view, Key::Right);
     press(&mut view, Key::Enter);

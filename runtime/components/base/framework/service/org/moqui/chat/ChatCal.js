@@ -201,10 +201,10 @@ function markSync(chatRoomId, eventSeq, failed) {
     const cal = ec.entity.find(CAL).condition('chatRoomId', chatRoomId).condition('eventSeq', eventSeq).forUpdate(true).one()
     if (!cal) return true
     if (!failed) {
-      if (cal.calendarSyncPending) { cal.set('calendarSyncPending', null); cal.set('calendarSyncTries', null); cal.set('calendarSyncNextDate', null); cal.update() }
+      if (cal.calendarSyncPending) { cal.set('calendarSyncPending', null); cal.set('calendarSyncAttemptCount', null); cal.set('calendarSyncNextDate', null); cal.update() }
       return true
     }
-    const tries = Number(cal.calendarSyncTries || 0) + 1
+    const tries = Number(cal.calendarSyncAttemptCount || 0) + 1
     if (tries >= SYNC_TRIES) {
       ec.logger.error(`The calendars of event ${eventSeq} of room ${chatRoomId} were not brought up to date after ${tries} tries: given up`)
       cal.set('calendarSyncPending', null)
@@ -212,7 +212,7 @@ function markSync(chatRoomId, eventSeq, failed) {
       cal.set('calendarSyncPending', 'Y')
       cal.set('calendarSyncNextDate', new Date(now() + Math.min(DAY, MINUTE * Math.pow(2, tries - 1))))
     }
-    cal.set('calendarSyncTries', tries)
+    cal.set('calendarSyncAttemptCount', tries)
     cal.update()
     return true
   })
@@ -572,7 +572,9 @@ function ics(p) {
   const out = { fileText: null, fileName: null, contentType: 'text/calendar', reasonCode: null }
   const access = ec.service.sync().name(CHAT + 'get#RoomAccess').parameters({ chatRoomId: p.chatRoomId }).call()
   if (ec.message.hasError()) return out
-  const cal = access && access.canRead ? find(CAL).condition('chatRoomId', p.chatRoomId).condition('eventSeq', p.eventSeq).one() : null
+  const withheld = ec.resource.script('component://framework/service/org/moqui/chat/ChatExpiry.js').execute('agentWithheld',
+    { messageList: [{ chatRoomId: p.chatRoomId, eventSeq: p.eventSeq }] }).keyList.length
+  const cal = access && access.canRead && !withheld ? find(CAL).condition('chatRoomId', p.chatRoomId).condition('eventSeq', p.eventSeq).one() : null
   if (!cal) return Object.assign(out, refuse('notFound', expand('Event ${seq} not found in the room', { seq: p.eventSeq })))
   if (ec.factory.getToolFactory('ICalendar') == null) return Object.assign(out, refuse('noIcs', localize('This server makes no calendar files')))
   const cancelled = !!cal.cancelledDate

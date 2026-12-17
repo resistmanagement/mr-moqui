@@ -213,6 +213,30 @@ fn a_remote_permit_lets_only_its_origin_through_and_never_in_a_sim() {
 }
 
 #[test]
+fn a_thread_kept_in_calls_nothing_whatever_permits_it() {
+    let origin = "https://a.example:443";
+    let refused = || check_remote(origin, "MCP a").is_err() && check_effect(Effect::RemoteCall, "HTTP GET x").is_err();
+    let kept = keep_in();
+    assert!(refused(), "with no fence");
+    assert!(check_effect(Effect::Mail, "x").is_ok(), "remote calls alone");
+    let read = enter("tool run_tool");
+    {
+        let _permit = enter_remote("MCP a", origin);
+        assert!(refused());
+    }
+    {
+        let _lifted = lift();
+        assert!(refused());
+    }
+    drop(read);
+    drop(kept);
+    assert!(check_remote(origin, "MCP a").is_ok());
+    let _leaked = keep_in();
+    clear();
+    assert!(check_remote(origin, "MCP a").is_ok(), "nor does it outlast its work");
+}
+
+#[test]
 fn a_cleared_thread_is_not_fenced_and_a_late_guard_drop_is_harmless() {
     let guard = enter("leaked");
     clear();
@@ -246,4 +270,106 @@ fn a_named_lock_row_lock_is_allowed_by_its_scope_not_by_the_entity() {
     assert!(check_lock("CallLimit").is_ok());
     drop(sim);
     assert!(!active());
+}
+
+/// What a request marked as an act of Assist's in the user's page calls may lift the fence for an agent's records: not this one.
+#[test]
+fn a_firm_fence_is_not_lifted() {
+    let fence = enter_firm("an act");
+    let _read = enter("a render in it");
+    let _lifted = lift();
+    let _permit = enter_remote("a tool", "https://mcp.example");
+    assert!(active());
+    assert_eq!(firm_label().as_deref(), Some("an act"));
+    assert!(check_write("moqui.agent.AgentMemory", "create").is_err());
+    assert!(check_write("moqui.agent.AgentRun", "create").is_err(), "no run starts");
+    assert!(check_write("moqui.server.Visit", "create").is_ok());
+    assert!(check_remote("https://mcp.example", "a tool").is_err());
+    assert!(check_effect(Effect::Notify, "a topic").is_err());
+    assert_eq!(fence.violations().len(), 4, "kept on the fence itself");
+}
+
+/// A tool of one document: its live changes and its save go on, nothing else does.
+#[test]
+fn a_document_fence_lets_through_its_own_document_alone() {
+    let page = [("wikiPageId", "P1")];
+    let other = [("wikiPageId", "P2")];
+    assert!(check_live(&page).is_ok(), "not fenced");
+    assert!(own_save(&page).is_none(), "a save outside a fence needs nothing");
+    let fence = enter_document("board_draw", Document::new("wikiPageId", "P1"));
+    assert!(check_live(&page).is_ok());
+    assert!(
+        check_live(&[("roomId", "R1"), ("wikiPageId", "P1")]).is_ok(),
+        "by any of its names"
+    );
+    let refused = check_live(&other).unwrap_err();
+    assert!(refused.message().contains("wikiPageId P2"), "{refused}");
+    assert!(
+        refused.message().contains("may change only its own document"),
+        "{refused}"
+    );
+    assert!(
+        check_live(&[("definitionId", "P1")]).is_err(),
+        "the same id of another kind"
+    );
+    assert!(
+        check_effect(Effect::Live, "wikiPageId P1").is_err(),
+        "a document not named"
+    );
+    assert!(check_write("moqui.resource.wiki.WikiPage", "update").is_err());
+    assert!(check_write("moqui.agent.AgentRunEvent", "create").is_ok());
+    assert!(check_effect(Effect::Mail, "x").is_err());
+    assert!(own_save(&other).is_none());
+    let before = fence.violations().len();
+    {
+        let _save = own_save(&page).expect("its own save");
+        let _nested = own_save(&page).expect("a save in the save");
+        assert!(check_write("moqui.resource.wiki.WikiPage", "update").is_ok());
+        assert!(check_write("moqui.agent.AgentMemory", "create").is_err());
+        for effect in [Effect::Live, Effect::Resource, Effect::Notify, Effect::AsyncCall] {
+            assert!(check_effect(effect, "x").is_ok(), "{effect:?}");
+        }
+        for effect in [
+            Effect::Mail,
+            Effect::RemoteCall,
+            Effect::Print,
+            Effect::Sql,
+            Effect::Process,
+        ] {
+            assert!(check_effect(effect, "x").is_err(), "{effect:?}");
+        }
+        assert!(check_remote("https://a.example:443", "x").is_err());
+        let _render = enter("a render in it");
+        assert!(check_write("moqui.resource.wiki.WikiPage", "update").is_err());
+        assert!(check_live(&page).is_err());
+    }
+    assert_eq!(fence.violations().len(), before + 7, "{:?}", fence.violations());
+    assert!(
+        check_write("moqui.resource.wiki.WikiPage", "update").is_err(),
+        "the save is over"
+    );
+    drop(fence);
+    assert!(!active());
+}
+
+#[test]
+fn a_document_fence_widens_no_fence_around_it() {
+    let page = [("wikiPageId", "P1")];
+    for (name, around) in [
+        ("read", enter as fn(&'static str) -> FenceGuard),
+        ("firm", enter_firm),
+        ("sim", enter_sim),
+    ] {
+        let _around = around("around");
+        assert!(check_live(&page).is_err(), "{name}: a live change is refused");
+        let _tool = enter_document("board_draw", Document::new("wikiPageId", "P1"));
+        assert!(check_live(&page).is_err(), "{name}");
+        assert!(own_save(&page).is_none(), "{name}");
+        assert_eq!(
+            check_write("moqui.resource.wiki.WikiPage", "update").is_ok(),
+            name == "sim",
+            "{name}: only a sim's overlay takes the write"
+        );
+    }
+    assert_eq!(Effect::parse("live"), Some(Effect::Live));
 }

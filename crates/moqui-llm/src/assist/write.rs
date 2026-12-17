@@ -29,7 +29,7 @@ use crate::run::{self, in_tx, quietly, AgentDef, StartRequest, Started};
 use crate::skills;
 use crate::tools::PauseKind;
 use crate::{int_of, text_of};
-use moqui_core::context::ExecutionContext;
+use moqui_core::context::{ExecutionContext, ExecutionContextFactory};
 use moqui_core::entity::EntityValue;
 
 /// A conversation's title is the first line of its first message, cut here.
@@ -39,7 +39,7 @@ const SEARCH_TEXT_CHARS: usize = 16_000;
 /// A feedback note is cut here.
 const NOTE_CHARS: usize = 2000;
 
-fn decide_error(error: DecideError, what: &str, id: &str) -> DrawerError {
+pub(super) fn decide_error(error: DecideError, what: &str, id: &str) -> DrawerError {
     match error {
         DecideError::NotFound => DrawerError::not_found(what, id),
         DecideError::Refused(text) => DrawerError::conflict(text),
@@ -55,7 +55,7 @@ fn decide_error(error: DecideError, what: &str, id: &str) -> DrawerError {
 /// The deciding user of a drawer call: the browser session with its token, the terminal, or a client signed in by its
 /// key with a decider ticket (`deciderTicket`, AS18). A key login without a valid one is refused with `decider_ticket`,
 /// so the terminal pane asks the user to confirm who they are.
-fn drawer_decider(params: &Params) -> Result<Decider, DrawerError> {
+pub(super) fn drawer_decider(params: &Params) -> Result<Decider, DrawerError> {
     Decider::from_request_or_ticket(Some(Channel::Drawer), params.text("deciderTicket").as_deref()).map_err(|text| {
         if approval::key_login_hash().is_some() {
             DrawerError::new(
@@ -97,9 +97,43 @@ pub(super) fn decider_ticket(caller: &Caller, params: &Params) -> Answer {
 }
 
 /// The state of the `state` parameter, if any, with the conf's secret keys dropped.
-fn state_of(caller: &Caller, params: &Params) -> Option<DrawerState> {
+pub(super) fn state_of(caller: &Caller, params: &Params) -> Option<DrawerState> {
     let extra = crate::facade(&caller.factory).conf().content_log.redact_keys.clone();
-    params.json("state").map(|value| DrawerState::of(&value, &extra))
+    params.json("state").map(|value| {
+        let mut state = DrawerState::of(&value, &extra);
+        // what is opted out of AI is not shown here, whatever the client says: the terminal does not know its fields
+        if !state.shown.is_empty() {
+            drop_opted_out(&caller.factory, &mut state);
+        }
+        state
+    })
+}
+
+/// Leave out of what the page shows what its screens keep from AI (`ai-opt-out`): all of it on a screen that is opted out or
+/// below one, else the values with the name of an opted-out field, or that name as a multi row's or a find's has it.
+fn drop_opted_out(factory: &ExecutionContextFactory, state: &mut DrawerState) {
+    const ENDS: [&str; 8] = ["op", "not", "ic", "from", "thru", "period", "poffset", "pdate"];
+    let root = crate::screen::root_screen(factory);
+    let Ok(info) = moqui_core::screen::ScreenUrlInfo::parse(factory, &root, &state.path, 0) else {
+        return;
+    };
+    if info.path_defs.iter().any(|def| def.ai_opt_out) {
+        state.shown.clear();
+        return;
+    }
+    for def in &info.path_defs {
+        for field in moqui_core::screen::form::ai_opt_out_fields(factory, def) {
+            state.shown.retain(|name, _| {
+                name.strip_prefix(&field).is_none_or(|rest| {
+                    let end = rest.strip_prefix('_');
+                    let of_field = end.is_some_and(|end| {
+                        ENDS.contains(&end) || (!end.is_empty() && end.bytes().all(|byte| byte.is_ascii_digit()))
+                    });
+                    !rest.is_empty() && !of_field
+                })
+            });
+        }
+    }
 }
 
 /// Make `client_id` the conversation's follow owner (or, with `release`, give it up when it is), and raise its page
@@ -159,7 +193,7 @@ fn claim_follow_if(
 
 /// Bring the conversation's screen to the user's page; a failure is logged and the call goes on (the session reopens
 /// from the kept state next time).
-fn sync(caller: &Caller, conversation_id: &str, state: &DrawerState) {
+pub(super) fn sync(caller: &Caller, conversation_id: &str, state: &DrawerState) {
     let Some(browser) = state.browser_state() else {
         return;
     };
@@ -184,7 +218,7 @@ pub(crate) fn off_items(user_id: &str) -> Vec<String> {
 }
 
 /// The tail of a message sent from `state`'s page now, with the skills that may fit it when the conversation's frozen
-/// catalog does not list them (plan 7.5, answered question 7).
+/// catalog does not list them (plan 7.5, answered question 7). `answers`: the tab answers for its page (the `page` tool).
 pub(crate) fn tail_of(
     caller: &Caller,
     state: Option<&DrawerState>,
@@ -192,6 +226,7 @@ pub(crate) fn tail_of(
     conversation_id: Option<&str>,
     text: &str,
     surface: Surface,
+    answers: bool,
 ) -> String {
     let locale = moqui_core::l10n::locale();
     let mut spec = state
@@ -216,6 +251,10 @@ pub(crate) fn tail_of(
     spec.skills = skills::tail_skills(&caller.facade, &index, conversation_id, text);
     if crate::run::narrow::narrows(surface) {
         spec.off = off_items(&caller.user_id);
+    }
+    if answers {
+        let path = spec.page.as_ref().map(|(path, _)| path.as_str());
+        spec.sees = crate::sees::line(&caller.factory, &caller.user_id, path);
     }
     build_tail(&spec)
 }
@@ -274,7 +313,7 @@ fn turn_answer(caller: &Caller, started: &Started) -> Answer {
         caller
             .facade
             .find(run::RUN)?
-            .eq("runId", Value::string(&started.run_id))
+            .eq("agentRunId", Value::string(&started.run_id))
             .disable_authz()
             .one()
     })?;
@@ -408,9 +447,13 @@ pub(super) fn turn(caller: &Caller, params: &Params) -> Answer {
         conversation_id.as_deref(),
         &text,
         surface,
+        !super::page::turn_caps(params, surface).is_empty(),
     );
     if let Some(web) = web {
         tail.push_str(&web);
+    }
+    if let Some(id) = &conversation_id {
+        tail.push_str(&taken_back(caller, id));
     }
     let request = StartRequest {
         user_id: caller.user_id.clone(),
@@ -419,6 +462,7 @@ pub(super) fn turn(caller: &Caller, params: &Params) -> Answer {
         surface,
         text: text.clone(),
         tail: Some(tail),
+        page: state.as_ref().and_then(DrawerState::binding),
         client_message_id: Some(client_message_id),
         tier,
         screen_state: state.as_ref().and_then(DrawerState::screen_state),
@@ -427,6 +471,7 @@ pub(super) fn turn(caller: &Caller, params: &Params) -> Answer {
         mode,
         shown_mode,
         said: said_of(params, &text),
+        extra_caps: super::page::turn_caps(params, surface),
         ..StartRequest::default()
     };
     // a turn refused (the tarpit, a bad conversation) moves neither follow nor the page; one taken makes the tab the follow
@@ -450,6 +495,24 @@ pub(super) fn turn(caller: &Caller, params: &Params) -> Answer {
         super::files::bind(caller, &attachments, &started.conversation_id);
     }
     turn_answer(caller, &started)
+}
+
+/// What the agent is told when its user took back calls since their last message; empty when there are none, or when
+/// that could not be read.
+fn taken_back(caller: &Caller, conversation_id: &str) -> String {
+    let calls = quietly(|| crate::tools::screen_tool::taken_back_since(&caller.facade, conversation_id));
+    match calls {
+        Ok(calls) if calls.is_empty() => String::new(),
+        Ok(calls) => format!(
+            "\n<taken-back>\nThe user took back what these calls changed: {}. Read it again before you build on it.\n\
+             </taken-back>",
+            calls.join("; ")
+        ),
+        Err(error) => {
+            tracing::error!("what was taken back in conversation {conversation_id} could not be read: {error}");
+            String::new()
+        }
+    }
 }
 
 /// The most text of a web page a turn takes, in bytes (plans/archive/Autofill-Tools.md §3.11).
@@ -500,17 +563,51 @@ pub(super) fn cancel(caller: &Caller, params: &Params) -> Answer {
     Ok(json!({"runId": run_id, "state": state.wire(), "statusId": state.status_id()}))
 }
 
-/// The mark that the user wrote the text of a turn: each client's composer sends what was pasted into it (`pasted`), and
-/// a button that makes the message says so (`notTyped`).
-fn said_of(params: &Params, text: &str) -> Option<Json> {
-    if params.flag("notTyped") == Some(true) {
+/// The mark that the user wrote `text` themselves: a client's composer says so (`typed`), with what was pasted into it
+/// (`pasted`), from a sign-in of the user's own as a decision needs. Anything else is not taken for their words: a button's
+/// message, a client that does not say, a program signed in by a key.
+pub(super) fn said_of(params: &Params, text: &str) -> Option<Json> {
+    if params.flag("typed") != Some(true) || drawer_decider(params).is_err() {
         return None;
     }
-    let pasted: Vec<String> = match params.json("pasted") {
+    let said = approval::auto::shown::said(text, &pasted_of(params));
+    if params.flag("heard") != Some(true) {
+        return Some(said);
+    }
+    // heard while the client listened for its name: whose voice it was is not known
+    let words = said.get("words").cloned().unwrap_or_else(|| json!(text));
+    Some(json!({"words": words, "heard": true}))
+}
+
+/// What the client says was pasted into the text it sends.
+fn pasted_of(params: &Params) -> Vec<String> {
+    match params.json("pasted") {
         Some(Json::Array(texts)) => texts.iter().filter_map(Json::as_str).map(str::to_string).collect(),
         _ => Vec::new(),
-    };
-    Some(approval::auto::shown::said(text, &pasted))
+    }
+}
+
+/// The mark of an answer the user gave: `true`, or what of its `text` and its `values` is their own words where some is not.
+fn said_in_answer(text: &str, values: Option<&Json>, pasted: &[String]) -> Json {
+    let words = |text: &str| approval::auto::shown::said(text, pasted).get("words").cloned();
+    let mut said = serde_json::Map::new();
+    if let Some(words) = words(text) {
+        said.insert("text".to_string(), words);
+    }
+    let values: serde_json::Map<String, Json> = values
+        .and_then(Json::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| Some((name.clone(), words(value.as_str()?)?)))
+        .collect();
+    if !values.is_empty() {
+        said.insert("values".to_string(), Json::Object(values));
+    }
+    if said.is_empty() {
+        json!(true)
+    } else {
+        Json::Object(said)
+    }
 }
 
 /// The text of a conversation's last user message, with the metadata it was sent with.
@@ -529,11 +626,11 @@ fn last_user_message(caller: &Caller, conversation_id: &str) -> Result<Option<(S
     else {
         return Ok(None);
     };
-    let message_id = text_of(&message, "messageId").unwrap_or_default();
+    let message_id = text_of(&message, "agentMessageId").unwrap_or_default();
     let parts = quietly(|| {
         facade
             .find(run::PART)?
-            .eq("messageId", Value::string(&message_id))
+            .eq("agentMessageId", Value::string(&message_id))
             .eq("partKindEnumId", Value::string("AgpkText"))
             .order_by("partSeq", false)
             .disable_authz()
@@ -588,8 +685,13 @@ pub(super) fn retry(caller: &Caller, params: &Params) -> Answer {
             Some(&conversation_id),
             &text,
             surface,
+            !super::page::turn_caps(params, surface).is_empty(),
         )),
         None => stored["tail"].as_str().map(str::to_string),
+    };
+    let page = match &state {
+        Some(state) => state.binding(),
+        None => serde_json::from_value(stored[run::screen_note::PAGE].clone()).ok(),
     };
     let tier = params.text("tier").and_then(|name| Tier::parse(&name));
     let request = StartRequest {
@@ -599,11 +701,13 @@ pub(super) fn retry(caller: &Caller, params: &Params) -> Answer {
         surface,
         text,
         tail,
+        page,
         client_message_id: Some(client_message_id),
         tier,
         defer_submit: true,
         shown_mode,
         said: stored.get(approval::auto::shown::SAID).cloned(),
+        extra_caps: super::page::turn_caps(params, surface),
         ..StartRequest::default()
     };
     let started = start(caller, &request)?;
@@ -715,6 +819,9 @@ fn set_status(caller: &Caller, conversation_id: &str, status: &str) -> Result<()
                 row.set("statusId", Value::string(status));
                 row.update(facade)?;
             }
+            if status == ARCHIVED {
+                approval::grant::end(facade, conversation_id, &caller.user_id, None)?;
+            }
             Ok(())
         })
     })?;
@@ -773,7 +880,7 @@ pub(super) fn submitted(caller: &Caller, params: &Params) -> Answer {
             caller
                 .facade
                 .find("moqui.agent.AgentHandoff")?
-                .eq("handoffId", Value::string(&handoff_id))
+                .eq("agentHandoffId", Value::string(&handoff_id))
                 .disable_authz()
                 .one()
         })?
@@ -789,8 +896,8 @@ pub(super) fn submitted(caller: &Caller, params: &Params) -> Answer {
     let row = read(caller)?;
     Ok(json!({
         "handoffId": handoff_id,
-        "approvalId": text_of(&row, "approvalId"),
-        "runId": text_of(&row, "runId"),
+        "approvalId": text_of(&row, "agentApprovalId"),
+        "runId": text_of(&row, "agentRunId"),
         "status": handoff_status(text_of(&row, "statusId").as_deref()),
     }))
 }
@@ -807,15 +914,15 @@ pub(super) fn return_handoff(caller: &Caller, params: &Params) -> Answer {
         caller
             .facade
             .find("moqui.agent.AgentHandoff")?
-            .eq("handoffId", Value::string(&handoff_id))
+            .eq("agentHandoffId", Value::string(&handoff_id))
             .disable_authz()
             .one()
     })?
     .ok_or_else(|| DrawerError::not_found("hand-off", &handoff_id))?;
     Ok(json!({
         "handoffId": handoff_id,
-        "approvalId": text_of(&row, "approvalId"),
-        "runId": text_of(&row, "runId"),
+        "approvalId": text_of(&row, "agentApprovalId"),
+        "runId": text_of(&row, "agentRunId"),
         "status": handoff_status(text_of(&row, "statusId").as_deref()),
     }))
 }
@@ -837,6 +944,7 @@ pub(super) fn decide(caller: &Caller, params: &Params) -> Answer {
         },
         "reject" => Decision::Reject {
             feedback: params.text("feedback").unwrap_or_default(),
+            pasted: pasted_of(params),
         },
         "edit" => Decision::Edit,
         other => {
@@ -898,11 +1006,11 @@ pub(super) fn allow_once(caller: &Caller, params: &Params) -> Answer {
     for (name, value) in [
         ("text", Value::string(text)),
         ("conversationId", Value::string(&run.conversation_id)),
-        ("notTyped", Value::Bool(true)),
     ] {
         map.insert(name.to_string(), value);
     }
     map.remove("mode");
+    map.remove("typed");
     let mut answer = turn(caller, &Params::new(map))?;
     answer["allowedId"] = json!(allowed);
     Ok(answer)
@@ -914,6 +1022,68 @@ pub(super) fn preview(caller: &Caller, params: &Params) -> Answer {
     let preview = approval::preview::preview_approval(&caller.factory, &approval_id, &caller.user_id)
         .map_err(|error| decide_error(error, "approval", &approval_id))?;
     Ok(json!({"approvalId": approval_id, "preview": preview}))
+}
+
+/// `GET grants`: the documents the agent may change in `conversationId` without asking
+/// ([`approval::grant`]). `POST grants` with `end` (a `grantId`, or `all`) ends them first. `{"grants": [{"grantId", "title",
+/// "field", "id", "grantedDate"}]}`.
+pub(super) fn grants(caller: &Caller, params: &Params) -> Answer {
+    let conversation_id = params.required("conversationId")?;
+    caller.conversation(&conversation_id)?;
+    let facade = &caller.facade;
+    if let Some(which) = params.text("end") {
+        // a GET only reads, and carries no session token
+        if moqui_core::web::current_request().is_some_and(|request| !request.method.eq_ignore_ascii_case("POST")) {
+            return Err(DrawerError::invalid("a grant is ended by a POST"));
+        }
+        let one = (which != "all").then_some(which.as_str());
+        let ended = quietly(|| {
+            in_tx(facade, || {
+                approval::grant::end(facade, &conversation_id, &caller.user_id, one)
+            })
+        })?;
+        if ended == 0 && one.is_some() {
+            return Err(DrawerError::not_found("grant", &which));
+        }
+        super::canvas::signal(
+            caller,
+            &json!({"conversationId": conversation_id, "event": "grants.changed"}),
+        );
+    }
+    let grants = quietly(|| approval::grant::listed(facade, &conversation_id, &caller.user_id))?;
+    Ok(json!({"grants": grants}))
+}
+
+/// `POST takeBack`: undo the call `toolCallId` of a screen's tool, once, as its user ([`crate::tools::screen_tool::take_back`]).
+/// Decided as an approval is, never by an agent. `{"toolCallId", "approvalId", "status", "messages"}`: what the tool says it
+/// left as it is, since someone changed it.
+pub(super) fn take_back(caller: &Caller, params: &Params) -> Answer {
+    use crate::tools::screen_tool::{self, TakeBackError};
+    let tool_call_id = params.required("toolCallId")?;
+    let decider = drawer_decider(params)?;
+    let taken = approval::suspended(&caller.facade, || {
+        Ok(screen_tool::take_back(
+            &caller.factory,
+            &caller.facade,
+            decider.user_id(),
+            &tool_call_id,
+        ))
+    })
+    .map_err(|error| decide_error(error, "tool call", &tool_call_id))?;
+    let (view, messages) = taken.map_err(|error| match error {
+        TakeBackError::NotFound => DrawerError::not_found("tool call", &tool_call_id),
+        TakeBackError::Refused(why) => DrawerError::conflict(why),
+        TakeBackError::Failed(why) => DrawerError::new(500, "failed", why),
+    })?;
+    super::canvas::signal(
+        caller,
+        &json!({"runId": view.run_id, "approvalId": view.approval_id, "toolCallId": tool_call_id,
+            "event": "approval.takenBack"}),
+    );
+    Ok(
+        json!({"toolCallId": tool_call_id, "approvalId": view.approval_id, "status": view.status.as_str(),
+        "messages": messages}),
+    )
 }
 
 /// `POST answer`: the user's answer to the question a run of theirs waits on (an `ask` question or form, or the
@@ -947,17 +1117,22 @@ pub(super) fn answer(caller: &Caller, params: &Params) -> Answer {
     if let Some(choice) = params.text("choice") {
         data.insert("choice".to_string(), json!(choice));
     }
-    let data = (!data.is_empty()).then_some(Json::Object(data));
     let text = params.text("text").unwrap_or_default();
-    if data.is_none() && text.is_empty() {
+    if data.is_empty() && text.is_empty() {
         return Err(DrawerError::invalid("an answer needs choices, values or text"));
     }
     if run.pause_kind == Some(PauseKind::Question) {
         if let Some(question_id) = &run.pause_ref {
-            crate::tools::ask::check_answer(&caller.facade, question_id, data.as_ref())
+            let given = (!data.is_empty()).then(|| Json::Object(data.clone()));
+            crate::tools::ask::check_answer(&caller.facade, question_id, given.as_ref())
                 .map_err(DrawerError::invalid)?;
         }
+        if drawer_decider(params).is_ok() {
+            let said = said_in_answer(&text, data.get("values"), &pasted_of(params));
+            data.insert(approval::auto::shown::SAID.to_string(), said);
+        }
     }
+    let data = (!data.is_empty()).then_some(Json::Object(data));
     let state = run::submit_input(
         &caller.factory,
         &run_id,
@@ -986,7 +1161,7 @@ pub(super) fn feedback(caller: &Caller, params: &Params) -> Answer {
         in_tx(facade, || {
             let Some(mut message) = facade
                 .find(run::MESSAGE)?
-                .eq("messageId", Value::string(&message_id))
+                .eq("agentMessageId", Value::string(&message_id))
                 .for_update(true)
                 .disable_authz()
                 .one()?
@@ -1026,7 +1201,7 @@ pub(super) fn feedback(caller: &Caller, params: &Params) -> Answer {
             }
             message.set("metadataJson", Value::string(metadata.to_string()));
             message.update(facade)?;
-            Ok(Some((feedback, text_of(&message, "runId"))))
+            Ok(Some((feedback, text_of(&message, "agentRunId"))))
         })
     })?;
     let (feedback, run_id) = kept.ok_or_else(|| DrawerError::not_found("assistant message", &message_id))?;

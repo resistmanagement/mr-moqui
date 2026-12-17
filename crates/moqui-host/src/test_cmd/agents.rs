@@ -19,7 +19,7 @@
 //! `test/agent/baseline-<profile>.json`, when there is one, flags regressions.
 //!
 //! A replay passes when every task passes. A live run passes when its pass@1 reaches `--min-pass` (0.75, the plan's
-//! 6 of 8) and nothing regressed against the baseline; a live endpoint that does not answer skips the run.
+//! 6 of 8) and nothing regressed against the baseline; a live model that is not there to answer skips the run.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -27,7 +27,7 @@ use std::time::Instant;
 use moqui_core::context::layout;
 use moqui_devkit::testkit::SpecFile;
 use moqui_lib::error::Error;
-use moqui_llm::testkit::agents::{self, AgentSpecFile, EvalOptions, Mode, TaskOutcome, TaskResult};
+use moqui_llm::testkit::agents::{self, AgentSpecFile, EvalOptions, Mode, Profile, TaskOutcome, TaskResult};
 
 use super::{drop_unloaded, fixture, order_by_load, TestArgs, TestComponent};
 
@@ -43,7 +43,8 @@ pub(super) fn dispatch(args: &TestArgs, runtime: &Path, framework: &Path) -> Res
                 .map_err(|err| Error::new(format!("--replay {}: no such directory", dir.display())).with_source(err))?,
         },
         (Some(profile), None) => Mode::Live {
-            profile: profile.clone(),
+            profile: Profile::parse(profile, args.mix_name.as_deref())
+                .map_err(|why| Error::new(format!("{why}\nRun 'moqui help test' for details.")))?,
         },
         (None, None) => {
             return Err(Error::new(
@@ -53,6 +54,10 @@ pub(super) fn dispatch(args: &TestArgs, runtime: &Path, framework: &Path) -> Res
     };
     if matches!(mode, Mode::Live { .. }) {
         carry_llm_settings(runtime);
+    }
+    // a scratch database goes with the run; the runtime's own gets its bindings back when the run is interrupted too
+    if args.db == super::DbMode::Existing {
+        super::interrupt::before_exit(agents::profile::put_back, runtime);
     }
     let mut components = discover(runtime)?;
     if !args.components.is_empty() {
@@ -85,18 +90,7 @@ pub(super) fn dispatch(args: &TestArgs, runtime: &Path, framework: &Path) -> Res
             super::set_dirs_text(runtime)
         )));
     }
-    // a dev component's agents run on a dev instance, where it loads (plans/archive/design-dev-aide.md 3.1)
-    if super::needs_dev_purpose(runtime, &components)
-        && moqui_lib::env::get_prop_or_env(&moqui_core::context::conf_env::env_name_of(
-            moqui_core::context::conf_env::PURPOSE,
-        ))
-        .is_empty()
-    {
-        moqui_lib::env::set_property(
-            &moqui_core::context::conf_env::env_name_of(moqui_core::context::conf_env::PURPOSE),
-            "dev",
-        );
-    }
+    as_dev_instance(runtime, &components);
     let started = Instant::now();
     let fixture = fixture::open(runtime, framework, args.db, args.keep)?;
     for name in drop_unloaded(&mut components, &fixture.factory) {
@@ -130,6 +124,30 @@ pub(super) fn dispatch(args: &TestArgs, runtime: &Path, framework: &Path) -> Res
         .unwrap_or_else(|_| runtime.to_path_buf())
         .join("log/agent-eval")
         .join(format!("{stamp}-{}", file_safe(&label)));
+    let mix = match &mode {
+        Mode::Live { profile } => profile.mix(),
+        Mode::Replay { .. } => std::collections::BTreeMap::new(),
+    };
+    let baseline_of = |component: &TestComponent| {
+        component
+            .dir
+            .join("test/agent")
+            .join(format!("baseline-{}.json", file_safe(&label)))
+    };
+    let read_baseline = |path: &Path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    };
+    // before a model is called: what the run would be held against is of the same models
+    if !args.write_baseline {
+        for component in &components {
+            let path = baseline_of(component);
+            if let Some(why) = read_baseline(&path).and_then(|baseline| agents::of_other_models(&mix, &baseline)) {
+                return Err(Error::new(format!("{}: {why}", path.display())));
+            }
+        }
+    }
     let mut problems = Vec::new();
     let missing = fixture.failed_files.clone();
     for component in &components {
@@ -158,21 +176,18 @@ pub(super) fn dispatch(args: &TestArgs, runtime: &Path, framework: &Path) -> Res
             println!("Agent evaluation of {} skipped: {reason}", component.name);
             continue;
         }
-        let summary = agents::summarize(&label, options.runs, &evaluation.results);
+        let mut summary = agents::summarize(&label, options.runs, &evaluation.results);
+        summary.mix.clone_from(&mix);
         print!("{}", summary.text(&component.name));
         write_json(
             &run_dir.join(format!("summary-{}.json", component.name)),
             &serde_json::json!({"component": component.name, "summary": summary,
                 "results": evaluation.results.iter().map(result_json).collect::<Vec<_>>()}),
         );
-        let baseline_path = component
-            .dir
-            .join("test/agent")
-            .join(format!("baseline-{}.json", file_safe(&label)));
-        if let Some(baseline) = std::fs::read_to_string(&baseline_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        {
+        let baseline_path = baseline_of(component);
+        // one of other models is written anew here, not compared with
+        let baseline = read_baseline(&baseline_path).filter(|known| agents::of_other_models(&mix, known).is_none());
+        if let Some(baseline) = baseline {
             let mut found = agents::regressions(&summary, &baseline);
             // a task of the baseline that did not run (a recording lost) is one, unless only some were asked for
             if args.feature.is_none() && args.specs.is_empty() {
@@ -233,6 +248,15 @@ pub(super) fn dispatch(args: &TestArgs, runtime: &Path, framework: &Path) -> Res
     Ok(())
 }
 
+/// A dev component's agents run on a dev instance, where it loads (plans/archive/design-dev-aide.md 3.1): the purpose is
+/// dev for a run of one, unless it is set.
+pub(super) fn as_dev_instance(runtime: &Path, components: &[TestComponent]) {
+    let name = moqui_core::context::conf_env::env_name_of(moqui_core::context::conf_env::PURPOSE);
+    if super::needs_dev_purpose(runtime, components) && moqui_lib::env::get_prop_or_env(&name).is_empty() {
+        moqui_lib::env::set_property(&name, "dev");
+    }
+}
+
 fn print_result(result: &TaskResult) {
     println!("{}", result.line());
     if let TaskOutcome::Failed(failures) = &result.outcome {
@@ -257,7 +281,7 @@ fn result_json(result: &TaskResult) -> serde_json::Value {
         "transcript": result.transcript.as_ref().map(|path| path.display().to_string())})
 }
 
-fn write_json(path: &Path, value: &serde_json::Value) {
+pub(super) fn write_json(path: &Path, value: &serde_json::Value) {
     let text = serde_json::to_string_pretty(value).unwrap_or_default();
     let written = path
         .parent()
@@ -268,7 +292,7 @@ fn write_json(path: &Path, value: &serde_json::Value) {
     }
 }
 
-fn file_safe(text: &str) -> String {
+pub(super) fn file_safe(text: &str) -> String {
     text.chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
@@ -284,7 +308,7 @@ fn file_safe(text: &str) -> String {
 /// default model) and its `ml` ones (the built-in engine's, such as `model-roots` for a model whose files are on another
 /// disk), which the scratch runtime the tests boot on does not have. Nothing else of the file is read, so the runtime's
 /// other secrets stay out of the test database. A property or environment variable already set wins.
-fn carry_llm_settings(runtime: &Path) {
+pub(super) fn carry_llm_settings(runtime: &Path) {
     let Ok(text) = std::fs::read_to_string(runtime.join(".env")) else {
         return;
     };

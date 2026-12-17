@@ -984,7 +984,7 @@ fn a_catalog_entrys_calls_per_run_limit_counts_its_run_tool_calls() {
         .facade
         .find("moqui.agent.AgentToolCall")
         .unwrap()
-        .eq("runId", Value::string(&run_id))
+        .eq("agentRunId", Value::string(&run_id))
         .order_by("toolCallId", false)
         .disable_authz()
         .list()
@@ -1390,7 +1390,7 @@ fn a_user_with_too_many_open_runs_is_refused_a_new_one() {
                 &bed.facade,
                 "moqui.agent.AgentRun",
                 &[
-                    ("runId", &format!("OPEN_{at}")),
+                    ("agentRunId", &format!("OPEN_{at}")),
                     ("conversationId", "OPEN_C"),
                     ("agentId", "assist"),
                     ("userId", USER),
@@ -1418,7 +1418,7 @@ fn a_user_with_too_many_open_runs_is_refused_a_new_one() {
             .facade
             .find("moqui.agent.AgentRun")
             .unwrap()
-            .eq("runId", Value::string("OPEN_0"))
+            .eq("agentRunId", Value::string("OPEN_0"))
             .one()
             .unwrap()
             .unwrap();
@@ -1427,4 +1427,20 @@ fn a_user_with_too_many_open_runs_is_refused_a_new_one() {
     }
     fake::script(&bed.endpoint, vec![fake::Reply::text("Done.")]);
     run::start_run(&bed.factory, &request).unwrap();
+}
+
+/// The parameters within a list or a map are given under it, as many as fit in an answer, and the rest counted.
+#[test]
+fn the_parameters_within_parameters_are_given_to_a_bound() {
+    let within: serde_json::Map<String, Json> = (0..40)
+        .map(|n| (format!("within{n}"), json!({"type": "string"})))
+        .collect();
+    let schema = json!({"type": "object", "required": ["rows"], "properties": {
+        "rows": {"type": "array", "items": {"type": "object", "properties": within}}, "zone": {"type": "string"}}});
+    let lines = catalog::parameter_lines(&schema);
+    assert_eq!(lines[..2], ["- rows: array, required", "  - within0: string"]);
+    assert_eq!(
+        lines[lines.len() - 2..],
+        ["- zone: string", "(10 more parameters within these are left out)"]
+    );
 }

@@ -54,6 +54,9 @@
 use std::collections::{HashMap, HashSet};
 
 use moqui_lib::error::Error as LibError;
+// the one reader of Authentication-Results (moqui_lib::mail_auth), which ec.mail.authVerdict reads with too
+pub(crate) use moqui_lib::mail_auth::authserv_id as authserv_of;
+use moqui_lib::mail_auth::{first_result, results};
 use moqui_lib::object::Value;
 
 use super::implementation::{find_one, force_cache, force_new};
@@ -83,7 +86,7 @@ pub const FULL_TOPIC: &str = "EmailMailboxFull";
 /// `mailbox-quota` (10 GiB). The listener then answers its recipients 452 at `RCPT TO`, and [`deliver`] holds mail
 /// an edge node queued for it (a temporary failure, tried again), so nothing is lost while its owner makes room.
 ///
-/// Each check keeps `EmailAccount.quotaFullDate`: set when the account is found over, cleared when found under. The
+/// Each check keeps `EmailAccountSync.quotaFullDate` (the account's sync row, D4): set when the account is found over, cleared when found under. The
 /// field is replicated to an edge node (`mailRecipients`), whose listener answers 452 for it too, and the job
 /// `check#FullMailboxes` checks the accounts it marks again, since a full account gets no mail that would. The first
 /// time an account is found over, a warning names it and its users are told ([`FULL_TOPIC`]). False for an account
@@ -109,7 +112,9 @@ fn over_quota_of(facade: &EntityFacade, account: &EntityValue) -> Result<bool, L
         .and_then(|row| value_number(row.get("totalBytes")))
         .unwrap_or(0);
     let over = used >= quota;
-    let marked = !field_text(account, "quotaFullDate").is_empty();
+    // the mark is the account's sync state (EmailAccountSync), not the account (D4)
+    let marked = find_one(facade, super::sync::ACCOUNT_SYNC, "emailAccountId", &account_id)?
+        .is_some_and(|sync| !field_text(&sync, "quotaFullDate").is_empty());
     if over == marked {
         return Ok(over);
     }
@@ -136,7 +141,8 @@ fn over_quota_of(facade: &EntityFacade, account: &EntityValue) -> Result<bool, L
     Ok(over)
 }
 
-/// Set (`full`) or clear `EmailAccount.quotaFullDate` of `account_id` in a transaction of its own: true when it changed,
+/// Set (`full`) or clear `EmailAccountSync.quotaFullDate` of `account_id` in a transaction of its own (the account's row
+/// locked, as the one place that orders two checks): true when it changed,
 /// so a change is told once though several sessions find it. A mark set runs `tell` in that same transaction, so the
 /// notice is stored and sent at its commit and the mark and the notice are kept or lost together: whatever transaction
 /// the caller is in, a notice that fails leaves the account unmarked, to be marked and told at the next check.
@@ -147,23 +153,33 @@ pub(super) fn mark_full(
     tell: impl FnOnce() -> Result<(), LibError>,
 ) -> Result<bool, LibError> {
     force_new(facade, || {
-        let Some(mut row) = facade
+        if facade
             .find(ACCOUNT)?
             .eq("emailAccountId", Value::string(account_id))
             .for_update(true)
             .disable_authz()
             .one()?
-        else {
-            return Ok(false);
-        };
-        if field_text(&row, "quotaFullDate").is_empty() != full {
+            .is_none()
+        {
             return Ok(false);
         }
-        row.set(
-            "quotaFullDate",
-            if full { stamp_millis(now_millis()) } else { Value::Null },
-        );
-        row.update(facade)?;
+        let marked = facade
+            .find(super::sync::ACCOUNT_SYNC)?
+            .eq("emailAccountId", Value::string(account_id))
+            .disable_authz()
+            .one()?
+            .is_some_and(|sync| !field_text(&sync, "quotaFullDate").is_empty());
+        if marked == full {
+            return Ok(false);
+        }
+        super::sync::write_account_sync(
+            facade,
+            account_id,
+            vec![(
+                "quotaFullDate",
+                if full { stamp_millis(now_millis()) } else { Value::Null },
+            )],
+        )?;
         if full {
             tell()?;
         }
@@ -207,8 +223,9 @@ pub(super) fn check_full_mailboxes(
     _parameters: &std::collections::BTreeMap<String, Value>,
     facade: &EntityFacade,
 ) -> Result<std::collections::BTreeMap<String, Value>, LibError> {
+    // the accounts with their sync state, those marked full
     let marked = facade
-        .find(ACCOUNT)?
+        .find(super::sync::ACCOUNT_AND_SYNC)?
         .condition(Condition::is_not_null("quotaFullDate"))
         .disable_authz()
         .list()?;
@@ -404,6 +421,8 @@ impl RecipientMap {
 
 /// The server entity, whose `storeHost` makes an account one the sync feeds.
 const EDGE_SERVER: &str = "moqui.basic.email.EmailServer";
+/// An account's sync state, whose `quotaFullDate` makes the edge node refuse its mail (replicated in `mailRecipients`).
+const ACCOUNT_SYNC_REPLICA: &str = "moqui.basic.email.EmailAccountSync";
 
 fn replica_field(fields: &serde_json::Value, name: &str) -> String {
     match &fields[name] {
@@ -422,9 +441,16 @@ pub fn recipient_maps(values: &[moqui_core::edge::replica::ReplicaValue]) -> Vec
         std::collections::BTreeMap::new();
     let mut identities: std::collections::BTreeMap<&str, Vec<RecipientIdentity>> = std::collections::BTreeMap::new();
     let mut stores: HashSet<(&str, String)> = HashSet::new();
+    // the accounts marked full, from the copies of their sync state (EmailAccountSync.quotaFullDate)
+    let mut full: HashSet<(&str, String)> = HashSet::new();
     for value in values {
         let node = value.paired_node_id.as_str();
         match value.entity_name.as_str() {
+            ACCOUNT_SYNC_REPLICA => {
+                if !replica_field(&value.fields, "quotaFullDate").trim().is_empty() {
+                    full.insert((node, replica_field(&value.pk, "emailAccountId")));
+                }
+            }
             ACCOUNT => accounts.entry(node).or_default().push((
                 RecipientAccount {
                     email_account_id: replica_field(&value.pk, "emailAccountId"),
@@ -432,7 +458,7 @@ pub fn recipient_maps(values: &[moqui_core::edge::replica::ReplicaValue]) -> Vec
                     account_kind_enum_id: replica_field(&value.fields, "accountKindEnumId"),
                     status_id: replica_field(&value.fields, "statusId"),
                     has_store_server: false,
-                    quota_full: !replica_field(&value.fields, "quotaFullDate").trim().is_empty(),
+                    quota_full: false,
                 },
                 replica_field(&value.fields, "emailServerId"),
             )),
@@ -458,6 +484,7 @@ pub fn recipient_maps(values: &[moqui_core::edge::replica::ReplicaValue]) -> Vec
             .into_iter()
             .map(|(mut account, server)| {
                 account.has_store_server = !server.is_empty() && stores.contains(&(node, server));
+                account.quota_full = full.contains(&(node, account.email_account_id.clone()));
                 account
             })
             .collect();
@@ -878,90 +905,15 @@ pub(crate) fn notice_authenticated(authserv_id: &str, results: &[String], mail_f
     if authserv_id.trim().is_empty() {
         return false;
     }
-    // the result word of an entry: `pass` of `spf=pass smtp.mailfrom=a.org`
-    let result_of = |entry: &str| {
-        entry
-            .split_whitespace()
-            .next()
-            .and_then(|token| token.split_once('='))
-            .map(|(_, result)| result.to_ascii_lowercase())
-            .unwrap_or_default()
-    };
-    if first_entry(results, "spf").is_some_and(|entry| result_of(&entry) == "pass") {
+    if first_result(results, "spf").is_some_and(|spf| spf.result == "pass") {
         return true;
     }
-    let Some(dmarc) = first_entry(results, "dmarc") else {
+    let Some(dmarc) = first_result(results, "dmarc").filter(|dmarc| dmarc.result == "pass") else {
         return false;
     };
-    let mut words = dmarc.split_whitespace();
-    if words.next().map(result_of).as_deref() != Some("pass") {
-        return false;
-    }
-    let header_from = words
-        .filter_map(|word| word.split_once('='))
-        .find(|(property, _)| property.eq_ignore_ascii_case("header.from"))
-        .map(|(_, domain)| domain.trim_matches('"').to_string())
-        .unwrap_or_default();
+    let header_from = dmarc.property("header.from").unwrap_or_default();
     let sender_domain = mail_from.rsplit_once('@').map(|(_, domain)| domain).unwrap_or_default();
-    relaxed_aligned(&header_from, sender_domain)
-}
-
-/// The first `method` entry (`dmarc=pass header.from=a.org`) of these `Authentication-Results` values, with its
-/// comments taken out, so that text inside one is never read as a property.
-fn first_entry(values: &[String], method: &str) -> Option<String> {
-    for value in values {
-        for part in entries(value).into_iter().skip(1) {
-            let part = without_comments(part);
-            let named = part
-                .split_whitespace()
-                .next()
-                .and_then(|token| token.split_once('='))
-                .is_some_and(|(name, _)| name.eq_ignore_ascii_case(method));
-            if named {
-                return Some(part.trim().to_string());
-            }
-        }
-    }
-    None
-}
-
-/// `text` with its RFC 5322 comments (parenthesized, nested, outside quoted strings) taken out.
-fn without_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let (mut quoted, mut escaped, mut comment) = (false, false, 0usize);
-    for ch in text.chars() {
-        if escaped {
-            escaped = false;
-            if comment == 0 {
-                out.push(ch);
-            }
-            continue;
-        }
-        match ch {
-            '\\' if quoted || comment > 0 => {
-                escaped = true;
-                if comment == 0 {
-                    out.push(ch);
-                }
-                continue;
-            }
-            '"' if comment == 0 => quoted = !quoted,
-            '(' if !quoted => {
-                comment += 1;
-                out.push(' ');
-                continue;
-            }
-            ')' if !quoted && comment > 0 => {
-                comment -= 1;
-                continue;
-            }
-            _ => {}
-        }
-        if comment == 0 {
-            out.push(ch);
-        }
-    }
-    out
+    relaxed_aligned(header_from, sender_domain)
 }
 
 /// Whether two domains are aligned in DMARC's relaxed mode, as far as it can be told with no DNS query: the same
@@ -1269,66 +1221,19 @@ pub(crate) fn field_name_value(field: &[u8]) -> (String, String) {
     (name.trim().to_string(), value)
 }
 
-/// The authserv-id of an `Authentication-Results` value: its first word before the first `;`.
-pub(crate) fn authserv_of(value: &str) -> String {
-    value
-        .split(';')
-        .next()
-        .and_then(|first| first.split_whitespace().next())
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-}
-
 /// The first result of each method (`spf=pass dkim=pass dmarc=pass`) in these `Authentication-Results` values.
 pub(crate) fn verdict(values: &[String]) -> String {
     let mut found: Vec<String> = Vec::new();
-    for value in values {
-        for part in entries(value).into_iter().skip(1) {
-            let Some(token) = part.split_whitespace().next() else {
-                continue;
-            };
-            let Some((method, result)) = token.split_once('=') else {
-                continue;
-            };
-            let method = method.to_ascii_lowercase();
-            if !matches!(method.as_str(), "spf" | "dkim" | "dmarc" | "arc") {
-                continue;
-            }
-            if found.iter().any(|seen| seen.starts_with(&format!("{method}="))) {
-                continue;
-            }
-            found.push(format!("{method}={}", result.to_ascii_lowercase()));
-        }
-    }
-    found.join(" ")
-}
-
-/// The parts of an `Authentication-Results` value between its `;` (RFC 8601): a `;` inside a quoted string (a
-/// property's value, such as a quoted `smtp.mailfrom`) or a comment separates nothing, so what a sender wrote there is
-/// never read as a result.
-fn entries(value: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let (mut quoted, mut escaped, mut comment) = (false, false, 0usize);
-    let mut start = 0;
-    for (index, ch) in value.char_indices() {
-        if escaped {
-            escaped = false;
+    for read in values.iter().flat_map(|value| results(value)) {
+        let named = format!("{}=", read.method);
+        if !matches!(read.method.as_str(), "spf" | "dkim" | "dmarc" | "arc")
+            || found.iter().any(|seen| seen.starts_with(&named))
+        {
             continue;
         }
-        match ch {
-            '\\' if quoted || comment > 0 => escaped = true,
-            '"' if comment == 0 => quoted = !quoted,
-            '(' if !quoted => comment += 1,
-            ')' if !quoted => comment = comment.saturating_sub(1),
-            ';' if !quoted && comment == 0 => {
-                parts.push(&value[start..index]);
-                start = index + 1;
-            }
-            _ => {}
-        }
+        found.push(format!("{named}{}", read.result));
     }
-    parts.push(&value[start..]);
-    parts
+    found.join(" ")
 }
 
 /// A spam verdict field that says yes: `YES`, `Yes, score=7.2`, `true`.

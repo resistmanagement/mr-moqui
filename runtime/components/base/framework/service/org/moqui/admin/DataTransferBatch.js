@@ -1,10 +1,12 @@
 // The batch part of org.moqui.admin.DataTransferServices (mr-boss plan/design-admin.md §11.1, DataImport and ImportDetail;
 // impl-admin P15): the import of a target that has no batch of its owner's (moqui.server.TransferTarget, targetMode rows),
 // kept in TransferBatch and TransferItem and answering the same contract an owner's five steps answer (operationKey,
-// mappingRevision, inputFingerprint, importRows and the counts), so one wizard serves both.
+// mappingRevision, inputFingerprint (the batch's inputHash), importRows and the counts), so one wizard serves both.
 //
-// What a file may hold. Delimited UTF-8 text within the target's bounds (bytes, rows; 50 columns, 2000 characters a cell):
-// anything else is refused before it is kept. A file with a column named like a secret (a password, a token, a factor, a
+// What a file may hold. Delimited UTF-8 text within the target's bounds (bytes, rows; 50 columns, 2000 characters a cell),
+// or a workbook (xlsx, xlsm, xlsb, ods; an xls is refused) whose sheet is read as that text would be (each cell its saved
+// value, a formula never calculated, a date ISO; ec.resource.readSheet): anything else is refused before it is kept. A
+// file with a column named like a secret (a password, a token, a factor, a
 // hash) or like one the target refuses is refused whole, with the column named: such a column is never read, mapped or
 // stored. A row carries only the target's registered fields, by a mapping from the file's headers; nothing else of a row is
 // given to the owner's services.
@@ -50,7 +52,7 @@ const boundsOf = target => ({
     maxColumns: 50,
     maxCell: 2000
 })
-const itemsOf = transferId => rows(ITEM, {transferId}).sort((a, b) => Number(a.itemSeqId) - Number(b.itemSeqId))
+const itemsOf = transferId => rows(ITEM, {transferBatchId: transferId}).sort((a, b) => Number(a.itemSeqId) - Number(b.itemSeqId))
 const ms = lib.ms
 
 // ===== scope and access =====
@@ -73,8 +75,8 @@ function scopesOf(target) {
 function batchOf(target, operationKey, need, lock = false) {
     const transferId = text(operationKey)
     if (!transferId) throw notAvailable()
-    const row = lock ? find(BATCH, {transferId}).forUpdate(true).one() : one(BATCH, {transferId})
-    if (!row || row.targetId !== target.targetId) throw notAvailable()
+    const row = lock ? find(BATCH, {transferBatchId: transferId}).forUpdate(true).one() : one(BATCH, {transferBatchId: transferId})
+    if (!row || row.transferTargetId !== target.targetId) throw notAvailable()
     const own = row.userId === ec.user.userId
     const scopeKey = text(row.scopeKey)
     let admitted = null
@@ -222,6 +224,28 @@ function cleared(values, names) {
 }
 
 // ===== stage =====
+// A workbook's sheet (sheetName, else the first) as the CSV text a delimited file of it would be, so it is read, bounded
+// and hashed as one: {source, sheetName, sheetNames, rowNumbers}, or null when the bytes are not a spreadsheet. An xls
+// is refused with what to save it as. Each cell is its saved value as text (a formula is never calculated), a date ISO;
+// a sheet past the target's rows (with its header) or columns, or past its bytes as text, is refused with the limit
+// named. A long cell is left to the row's own check.
+function workbookSheet(bytes, p, bounds) {
+    const read = ec.resource.readSheet(bytes, {
+        sheetName: text(p.sheetName) || null,
+        maxBytes: bounds.maxBytes,
+        maxRows: bounds.maxRows + 1,
+        maxColumns: bounds.maxColumns,
+        maxChars: bounds.maxBytes
+    })
+    if (!read) return null
+    const quoted = cell => '"' + String(cell).replace(/"/g, '""') + '"'
+    return {
+        source: Array.from(read.rows, row => Array.from(row, quoted).join(",")).join("\n") + "\n",
+        sheetName: String(read.sheetName),
+        sheetNames: Array.from(read.sheetNames, String),
+        rowNumbers: Array.from(read.rowNumbers, Number)
+    }
+}
 function stage(target, p) {
     lib.signedIn()
     for (const permission of lib.names(target.importPermission))
@@ -229,23 +253,36 @@ function stage(target, p) {
     const bounds = boundsOf(target)
     const file = p.importFile
     let source
+    let sheet = null
     if (file && Number(file.size) > 0) {
         if (Number(file.size) > bounds.maxBytes)
             return refusal("FILE_TOO_LARGE", "The file is larger than " + Math.floor(bounds.maxBytes / 1024) + " KiB")
         const stream = file.getInputStream()
-        let ok
+        let bytes
         try {
-            ok = lib.validUtf8(stream.readAllBytes())
+            bytes = stream.readAllBytes()
         } finally {
             stream.close()
         }
-        // by its content, whatever its name or declared type says
-        if (!ok) return refusal("FILE_NOT_TEXT", ec.l10n.localize("The file is not UTF-8 text: save it as CSV (UTF-8)"))
-        source = file.getString("UTF-8")
+        // by its content, whatever its name or declared type says: UTF-8 text, else a workbook (xlsx, xlsm, xlsb, ods)
+        if (lib.validUtf8(bytes)) source = file.getString("UTF-8")
+        else {
+            try {
+                sheet = workbookSheet(bytes, p, bounds)
+            } catch (error) {
+                return refusal("FILE_UNREADABLE", String(error?.message ?? error))
+            }
+            if (!sheet)
+                return refusal(
+                    "FILE_NOT_TEXT",
+                    ec.l10n.localize("The file is not UTF-8 text or a spreadsheet: save it as CSV (UTF-8), xlsx or ods")
+                )
+            source = sheet.source
+        }
     } else source = String(p.sourceText || "")
     if (source.length > bounds.maxBytes)
         return refusal("FILE_TOO_LARGE", "The file is larger than " + Math.floor(bounds.maxBytes / 1024) + " KiB")
-    const delimiter = p.delimiter === "tab" ? "\t" : text(p.delimiter) || ","
+    const delimiter = sheet ? "," : p.delimiter === "tab" ? "\t" : text(p.delimiter) || ","
     if (![",", ";", "\t"].includes(delimiter)) throw new Error(ec.l10n.localize("Choose comma, semicolon or tab"))
     let parsed
     try {
@@ -253,6 +290,8 @@ function stage(target, p) {
     } catch (error) {
         return refusal("FILE_UNREADABLE", String(error?.message ?? error))
     }
+    // a row of a workbook is named by its row in the sheet, not its line in the text made of it
+    if (sheet) parsed.rows.forEach((row, index) => (row.rowNumber = sheet.rowNumbers[index + 1] ?? row.rowNumber))
     const secret = refusedColumn(target, parsed.headers)
     if (secret)
         return refusal(
@@ -282,12 +321,12 @@ function stage(target, p) {
                     "|"
                 )
             ).slice(0, 32)
-    const earlier = one(BATCH, {transferId})
+    const earlier = one(BATCH, {transferBatchId: transferId})
     if (earlier) {
         // the key is one import's: the same user, target, scope and content answer it; anything else under it is refused
         if (
             earlier.userId !== ec.user.userId ||
-            earlier.targetId !== target.targetId ||
+            earlier.transferTargetId !== target.targetId ||
             text(earlier.scopeKey) !== scopeKey ||
             earlier.fileHash !== fileHash
         )
@@ -308,11 +347,12 @@ function stage(target, p) {
         if (name) taken.add(name)
     }
     const request = {headers: parsed.headers, delimiter, mapping, defaults: {}, valueMappings: {}, batchOptions}
+    if (sheet) Object.assign(request, {sheetName: sheet.sheetName, sheetNames: sheet.sheetNames})
     lib.write(
         BATCH,
         {
-            transferId,
-            targetId: target.targetId,
+            transferBatchId: transferId,
+            transferTargetId: target.targetId,
             scopeKey: scopeKey || null,
             userId: ec.user.userId,
             state: "staged",
@@ -334,7 +374,7 @@ function stage(target, p) {
         lib.write(
             ITEM,
             {
-                transferId,
+                transferBatchId: transferId,
                 itemSeqId: index + 1,
                 rowNumber: row.rowNumber,
                 sourceJson: JSON.stringify({sourceValues: row.sourceValues, sourceError: row.sourceError}),
@@ -390,20 +430,20 @@ function configure(target, p) {
     }
     if (p.batchOptions != null) next.batchOptions = optionsOf(target, plain(p.batchOptions), plain(batch.request.batchOptions))
     write(BATCH, {
-        transferId: batch.row.transferId,
+        transferBatchId: batch.row.transferBatchId,
         requestJson: JSON.stringify(next),
-        inputFingerprint: null,
+        inputHash: null,
         state: "mapped",
         lastError: null
     })
-    for (const item of itemsOf(batch.row.transferId).filter(found => found.result !== "applied"))
+    for (const item of itemsOf(batch.row.transferBatchId).filter(found => found.result !== "applied"))
         write(ITEM, {
-            transferId: batch.row.transferId,
+            transferBatchId: batch.row.transferBatchId,
             itemSeqId: item.itemSeqId,
             previewJson: null,
             result: "staged",
             reasonCode: null,
-            errorMessage: null
+            lastError: null
         })
     return get(target, p)
 }
@@ -474,7 +514,7 @@ function validate(target, p) {
         return refusal("STALE_MAPPING", "The mapping changed since it was read; read it again and validate")
     const keyFields = lib.names(target.keyFields)
     const seen = new Map()
-    const items = itemsOf(batch.row.transferId)
+    const items = itemsOf(batch.row.transferBatchId)
     // a row applied before keeps its key: a row that repeats it stays a repeat when the rest is validated again
     for (const item of items) {
         const done = item.result === "applied" && keyFields.length ? lib.json(item.previewJson, null)?.values : null
@@ -505,19 +545,19 @@ function validate(target, p) {
             reason = lineText(String(error?.message ?? error), 250) || "The row could not be validated"
         }
         write(ITEM, {
-            transferId: batch.row.transferId,
+            transferBatchId: batch.row.transferBatchId,
             itemSeqId: item.itemSeqId,
             previewJson: preview ? JSON.stringify(preview) : null,
             result,
             reasonCode: result === "invalid" ? "INVALID" : null,
-            errorMessage: result === "valid" ? null : lineText(reason, 250)
+            lastError: result === "valid" ? null : lineText(reason, 250)
         })
     }
     const next = Object.assign({}, batch.request, {validatedRevision: revision})
     write(BATCH, {
-        transferId: batch.row.transferId,
+        transferBatchId: batch.row.transferBatchId,
         requestJson: JSON.stringify(next),
-        inputFingerprint: fingerprintOf(revision, itemsOf(batch.row.transferId)),
+        inputHash: fingerprintOf(revision, itemsOf(batch.row.transferBatchId)),
         state: "validated",
         lastError: null
     })
@@ -532,14 +572,14 @@ const itemKey = (transferId, item, values) =>
 // the apply; a row with nothing left to do is skipped.
 function applyItem(p) {
     const target = lib.targetOf(p.targetId, "import")
-    const row = one(BATCH, {transferId: text(p.operationKey)})
-    if (!row || row.targetId !== target.targetId || row.userId !== ec.user.userId || !lib.holdsAll(target.importPermission))
+    const row = one(BATCH, {transferBatchId: text(p.operationKey)})
+    if (!row || row.transferTargetId !== target.targetId || row.userId !== ec.user.userId || !lib.holdsAll(target.importPermission))
         throw notAvailable()
     const batch = {row: map(row), request: lib.json(row.requestJson, {})}
     const retry = p.retry === true
-    if (!retry && (!text(p.inputFingerprint) || text(p.inputFingerprint) !== text(row.inputFingerprint)))
+    if (!retry && (!text(p.inputFingerprint) || text(p.inputFingerprint) !== text(row.inputHash)))
         throw new Error("The validation changed; review the import again")
-    const item = find(ITEM, {transferId: row.transferId, itemSeqId: Number(p.itemSeqId)})
+    const item = find(ITEM, {transferBatchId: row.transferBatchId, itemSeqId: Number(p.itemSeqId)})
         .forUpdate(true)
         .one()
     if (!item) throw new Error(ec.l10n.localize("No such row"))
@@ -554,7 +594,7 @@ function applyItem(p) {
         write(
             ITEM,
             Object.assign(
-                {transferId: row.transferId, itemSeqId: item.itemSeqId, attemptCount: Number(item.attemptCount || 0) + 1},
+                {transferBatchId: row.transferBatchId, itemSeqId: item.itemSeqId, attemptCount: Number(item.attemptCount || 0) + 1},
                 fields
             )
         )
@@ -562,7 +602,7 @@ function applyItem(p) {
         mark({
             result: "failed",
             reasonCode: lineText(reasonCode, 40) || "FAILED",
-            errorMessage: lineText(reason, 250) || "The row was not applied"
+            lastError: lineText(reason, 250) || "The row was not applied"
         })
         return {
             applied: false,
@@ -577,7 +617,7 @@ function applyItem(p) {
             target,
             batch,
             lib.json(item.sourceJson, {sourceValues: {}}),
-            before?.values ? itemKey(row.transferId, item, before.values) : null
+            before?.values ? itemKey(row.transferBatchId, item, before.values) : null
         )
     } catch (error) {
         ec.message.clearErrors()
@@ -586,14 +626,14 @@ function applyItem(p) {
     if (!now.valid && now.skip) {
         // what the row would change is already so (another's change, or this row's own apply whose result was not kept)
         const reason = lineText(now.warnings[0] || now.errors[0], 250) || "Nothing to change"
-        mark({result: "skipped", reasonCode: null, errorMessage: reason})
+        mark({result: "skipped", reasonCode: null, lastError: reason})
         return {applied: false, reasonCode: "NOTHING_TO_DO", reason}
     }
     if (!now.valid) return failed("INVALID", now.errors.join("; ") || now.warnings[0] || ec.l10n.localize("The row is no longer valid"))
     // a retry too writes only what its preview showed: a row whose source changed is validated and reviewed again
     if (!before || now.sourceRevision !== before.sourceRevision || JSON.stringify(now.values) !== JSON.stringify(before.values))
         return failed("STALE_SOURCE", "What this row would change was changed since the preview; validate and review it again")
-    const operationKey = itemKey(row.transferId, item, now.values)
+    const operationKey = itemKey(row.transferBatchId, item, now.values)
     const asked = lib.stepApart(target, "applyRow", {
         targetId: target.targetId,
         scopeKey: text(row.scopeKey) || null,
@@ -621,7 +661,7 @@ function applyItem(p) {
         result: "applied",
         previewJson: JSON.stringify(restricted.size ? Object.assign({}, now, {values: cleared(now.values, restricted)}) : now),
         reasonCode: null,
-        errorMessage: null,
+        lastError: null,
         resultRef: lineText(asked.out.resultRef, 120) || null,
         resultText: lineText(asked.out.resultText, 250) || null,
         operationKey,
@@ -631,18 +671,18 @@ function applyItem(p) {
 }
 // fail#TransferItem: a row whose own transaction did not end is marked failed, unless it was applied.
 function failItem(p) {
-    const row = one(BATCH, {transferId: text(p.operationKey)})
+    const row = one(BATCH, {transferBatchId: text(p.operationKey)})
     if (!row || row.userId !== ec.user.userId) throw notAvailable()
-    const item = find(ITEM, {transferId: row.transferId, itemSeqId: Number(p.itemSeqId)})
+    const item = find(ITEM, {transferBatchId: row.transferBatchId, itemSeqId: Number(p.itemSeqId)})
         .forUpdate(true)
         .one()
     if (item && item.result !== "applied")
         write(ITEM, {
-            transferId: row.transferId,
+            transferBatchId: row.transferBatchId,
             itemSeqId: item.itemSeqId,
             result: "failed",
             reasonCode: "FAILED",
-            errorMessage: lineText(p.errorMessage, 250) || "The row was not applied",
+            lastError: lineText(p.errorMessage, 250) || "The row was not applied",
             attemptCount: Number(item.attemptCount || 0) + 1
         })
     return {}
@@ -672,15 +712,15 @@ function selectedIds(value) {
     return ids.length ? new Set(ids) : null
 }
 function finish(target, batch) {
-    const items = itemsOf(batch.row.transferId)
+    const items = itemsOf(batch.row.transferBatchId)
     const done = items.filter(item => ["applied", "skipped"].includes(item.result)).length
     const failedCount = items.filter(item => ["invalid", "failed"].includes(item.result)).length
     const state = done === items.length ? "complete" : "partial"
     write(BATCH, {
-        transferId: batch.row.transferId,
+        transferBatchId: batch.row.transferBatchId,
         state,
         // the previews an apply or a retry rewrote are part of the fingerprint
-        inputFingerprint: fingerprintOf(batch.request.validatedRevision, items),
+        inputHash: fingerprintOf(batch.request.validatedRevision, items),
         lastError: failedCount ? failedCount + (Number(failedCount) === 1 ? " row needs attention" : " rows need attention") : null,
         appliedDate: batch.row.appliedDate || ec.user.nowTimestamp,
         completedDate: state === "complete" ? ec.user.nowTimestamp : null
@@ -694,7 +734,7 @@ function apply(target, p) {
     // the preview its caller reviewed: the same validation, mapping, options and registration
     if (
         !text(p.inputFingerprint) ||
-        text(p.inputFingerprint) !== text(batch.row.inputFingerprint) ||
+        text(p.inputFingerprint) !== text(batch.row.inputHash) ||
         batch.request.validatedRevision !== mappingRevision(batch.row, batch.request, target)
     )
         return Object.assign(
@@ -702,17 +742,17 @@ function apply(target, p) {
             refusal("STALE_PREVIEW", ec.l10n.localize("The import changed since this preview: validate and review it again"))
         )
     const selected = selectedIds(p.selectedRowIds)
-    const work = itemsOf(batch.row.transferId).filter(
+    const work = itemsOf(batch.row.transferBatchId).filter(
         item => item.result === "valid" && (!selected || selected.has(Number(item.itemSeqId)))
     )
     if (work.length) {
-        const marked = lib.callRegistered("update#" + BATCH, {transferId: batch.row.transferId, state: "applying"})
-        if (marked.failure) ec.logger.error("Transfer " + batch.row.transferId + " state was not kept: " + marked.failure)
+        const marked = lib.callRegistered("update#" + BATCH, {transferBatchId: batch.row.transferBatchId, state: "applying"})
+        if (marked.failure) ec.logger.error("Transfer " + batch.row.transferBatchId + " state was not kept: " + marked.failure)
     }
     let changedRows = 0
     for (const item of work)
         if (
-            runItem(target, batch.row.transferId, Number(item.itemSeqId), {inputFingerprint: p.inputFingerprint}).applied === true
+            runItem(target, batch.row.transferBatchId, Number(item.itemSeqId), {inputFingerprint: p.inputFingerprint}).applied === true
         )
             changedRows++
     // nothing to do: the answer of the first apply, as it stands
@@ -725,7 +765,7 @@ function apply(target, p) {
         .auditRow(
             BATCH,
             "import",
-            batch.row.transferId,
+            batch.row.transferBatchId,
             target.targetId,
             null,
             (changedRows + " of " + work.length + " rows applied of " + (lineText(target.title, 60) || target.targetId)).slice(
@@ -742,7 +782,7 @@ function retry(target, p) {
     const batch = batchOf(target, p.operationKey, "edit")
     if (batch.row.purgedDate) return refused("PURGED", ec.l10n.localize("The staged rows of this import were removed: stage the file again"))
     const selected = selectedIds(p.itemSeqIdList)
-    const items = itemsOf(batch.row.transferId)
+    const items = itemsOf(batch.row.transferBatchId)
     const chosen = selected
         ? Array.from(selected).sort((a, b) => a - b)
         : items.filter(item => item.result === "failed").map(item => Number(item.itemSeqId))
@@ -761,7 +801,7 @@ function retry(target, p) {
                     reason:
                         item.result === "applied" ? ec.l10n.localize("Already applied: it is not applied again") : ec.l10n.localize("Only a failed row is retried")
                 }
-            const done = runItem(target, batch.row.transferId, itemSeqId, {retry: true})
+            const done = runItem(target, batch.row.transferBatchId, itemSeqId, {retry: true})
             return {
                 itemSeqId,
                 applied: done.applied === true,
@@ -776,7 +816,7 @@ function retry(target, p) {
             applied: appliedCount > 0,
             reasonCode: appliedCount ? null : resultList.length === 1 ? resultList[0].reasonCode : "NONE_APPLIED",
             reason: appliedCount ? null : resultList.length === 1 ? resultList[0].reason : ec.l10n.localize("None of the rows could be applied"),
-            operationKey: batch.row.transferId,
+            operationKey: batch.row.transferBatchId,
             state,
             appliedCount,
             refusedCount: resultList.length - appliedCount,
@@ -796,7 +836,7 @@ function retry(target, p) {
                 })
             )
             .find(short => JSON.stringify(short).length < 3900) || Object.assign({}, result, {resultList: []})
-    return lib.once(key, "importRetry", sha(batch.row.transferId + ":" + chosen.join(",")).slice(0, 40), run, kept)
+    return lib.once(key, "importRetry", sha(batch.row.transferBatchId + ":" + chosen.join(",")).slice(0, 40), run, kept)
 }
 
 // ===== get =====
@@ -808,17 +848,27 @@ const countsOf = items => ({
     failedCount: items.filter(item => item.result === "failed").length,
     skippedCount: items.filter(item => item.result === "skipped").length
 })
+// What a person checks in a file read from a workbook: which of its sheets was read, and the codes it kept as numbers.
+function sourceNote(request) {
+    if (!request.sheetName) return null
+    const names = request.sheetNames || []
+    const sheet = `${ec.l10n.localize("Read from the sheet")} "${lineText(request.sheetName, 100)}" (${names.length} sheets). `
+    const zeros = ec.l10n.localize(
+        "A code that was typed as a number in the workbook (an id, a postal code) has lost its leading zeros: check such columns."
+    )
+    return (names.length > 1 ? sheet : "") + zeros
+}
 function get(target, p) {
     const batch = batchOf(target, p.operationKey, "read")
     const hidden = hiddenFields(target)
     const hiddenSource = hiddenHeaders(target, batch.request, hidden)
-    const all = itemsOf(batch.row.transferId)
+    const all = itemsOf(batch.row.transferBatchId)
     const shown = p.errorsOnly === true ? all.filter(item => ["invalid", "failed"].includes(item.result)) : all
     const pageIndex = Math.max(0, Math.min(Math.max(0, Math.ceil(shown.length / pageSize) - 1), Number(p.pageIndex) || 0))
     const account = one("moqui.security.UserAccount", {userId: batch.row.userId})
     return Object.assign(
         {
-            operationKey: batch.row.transferId,
+            operationKey: batch.row.transferBatchId,
             targetId: target.targetId,
             kindId: target.targetId,
             kindDescription: lineText(target.title),
@@ -827,6 +877,9 @@ function get(target, p) {
             lastError: batch.row.lastError || null,
             filename: batch.row.filename,
             fileHash: batch.row.fileHash,
+            sheetName: batch.request.sheetName || null,
+            sheetNames: batch.request.sheetNames || null,
+            sourceNote: sourceNote(batch.request),
             headers: batch.request.headers || [],
             mapping: plain(batch.request.mapping),
             defaults: masked(plain(batch.request.defaults), hidden),
@@ -844,7 +897,7 @@ function get(target, p) {
                 restricted: hidden.has(column.name)
             })),
             mappingRevision: mappingRevision(batch.row, batch.request, target),
-            inputFingerprint: batch.row.inputFingerprint || null,
+            inputFingerprint: batch.row.inputHash || null,
             pageIndex,
             pageSize,
             shownCount: shown.length,
@@ -867,7 +920,7 @@ function get(target, p) {
                     displayText: preview?.displayText || null,
                     result: item.result,
                     reasonCode: item.reasonCode || null,
-                    errorMessage: item.errorMessage || null,
+                    errorMessage: item.lastError || null,
                     resultRecordId: item.resultRef || null,
                     resultText: item.resultText || null,
                     attemptCount: Number(item.attemptCount || 0)
@@ -887,12 +940,12 @@ function report(target, p) {
     return {
         reportCsv: lib.writeDelimited(
             headers,
-            itemsOf(batch.row.transferId)
+            itemsOf(batch.row.transferBatchId)
                 .filter(item => !failedOnly || ["invalid", "failed"].includes(item.result))
                 .map(item =>
                     Object.assign({}, masked(plain(lib.json(item.sourceJson, {})?.sourceValues), hiddenSource), {
                         "Import result": item.result,
-                        "Import reason": item.errorMessage || "",
+                        "Import reason": item.lastError || "",
                         Reference: item.resultRef || ""
                     })
                 )
@@ -919,7 +972,7 @@ function runsOf(target, filter) {
     const importer = lib.holdsAll(target.importPermission) || lib.holdsAll(target.viewPermission)
     const scopeKeys = scopes.scopeList.map(scope => scope.scopeKey)
     const titles = new Map(scopes.scopeList.map(scope => [scope.scopeKey, scope.title]))
-    let query = find(BATCH, {targetId: target.targetId})
+    let query = find(BATCH, {transferTargetId: target.targetId})
     if (filter.fromDate != null) query = query.condition("stagedDate", "greater-equals", lib.iso(filter.fromDate))
     if (filter.thruDate != null) query = query.condition("stagedDate", "less", lib.iso(filter.thruDate))
     const found = Array.from(query.orderBy("-stagedDate").list()).filter(row => {
@@ -936,10 +989,10 @@ function runsOf(target, filter) {
             const account = one("moqui.security.UserAccount", {userId: row.userId})
             names.set(row.userId, text(account?.userFullName) || text(account?.username) || row.userId)
         }
-        const counts = countsOf(itemsOf(row.transferId))
+        const counts = countsOf(itemsOf(row.transferBatchId))
         return Object.assign(
             {
-                runId: row.transferId,
+                runId: row.transferBatchId,
                 fileLabel: row.filename,
                 scopeKey: text(row.scopeKey) || null,
                 scopeTitle: titles.get(text(row.scopeKey)) || null,
@@ -958,35 +1011,35 @@ function runsOf(target, filter) {
 // and loses what was staged (the file's values and the previews). The record of an export has no rows and is removed after
 // its target's retention (366 days when it names none; the audit log keeps who exported what). Each batch on its own.
 function clean() {
-    const targets = new Map(rows(lib.TARGET, {}).map(row => [row.targetId, row]))
+    const targets = new Map(rows(lib.TARGET, {}).map(row => [row.transferTargetId, row]))
     const now = ms(ec.user.nowTimestamp)
     let removedCount = 0
     let purgedCount = 0
     for (const row of Array.from(find(BATCH).condition("purgedDate", "equals", null).list())) {
         // the record of an export (state exported: who, what and how many, never the file) is kept longer by default
-        const days = Math.max(Number(targets.get(row.targetId)?.retentionDays) || (row.state === "exported" ? 366 : 30), 1)
+        const days = Math.max(Number(targets.get(row.transferTargetId)?.retentionDays) || (row.state === "exported" ? 366 : 30), 1)
         const last = ms(row.completedDate) ?? ms(row.appliedDate) ?? ms(row.stagedDate) ?? 0
         // an apply under way is left alone; one that stopped (nothing kept of it for a day) is cleaned as any other
         if (now - last < days * 86400000 || (row.state === "applying" && now - (ms(row.lastUpdatedStamp) ?? 0) < 86400000))
             continue
         try {
-            const items = itemsOf(row.transferId)
+            const items = itemsOf(row.transferBatchId)
             if (!items.some(item => item.result === "applied")) {
-                find(ITEM, {transferId: row.transferId}).deleteAll()
-                find(BATCH, {transferId: row.transferId}).deleteAll()
+                find(ITEM, {transferBatchId: row.transferBatchId}).deleteAll()
+                find(BATCH, {transferBatchId: row.transferBatchId}).deleteAll()
                 removedCount++
             } else {
                 for (const item of items)
-                    write(ITEM, {transferId: row.transferId, itemSeqId: item.itemSeqId, sourceJson: null, previewJson: null})
+                    write(ITEM, {transferBatchId: row.transferBatchId, itemSeqId: item.itemSeqId, sourceJson: null, previewJson: null})
                 write(BATCH, {
-                    transferId: row.transferId,
+                    transferBatchId: row.transferBatchId,
                     requestJson: JSON.stringify({headers: [], mapping: {}, defaults: {}, valueMappings: {}, batchOptions: {}}),
                     purgedDate: ec.user.nowTimestamp
                 })
                 purgedCount++
             }
         } catch (error) {
-            ec.logger.error("Transfer " + row.transferId + " was not cleaned: " + String(error?.message ?? error))
+            ec.logger.error("Transfer " + row.transferBatchId + " was not cleaned: " + String(error?.message ?? error))
         }
     }
     return {removedCount, purgedCount}

@@ -25,7 +25,8 @@
 //! transitions are POSTs, whose token the render checks), never a header login.
 //!
 //! The calls: [`read`] answers bootstrap, conversations, conversation, tasks, prompts and mentions; [`write`] turn,
-//! cancel, retry, follow, context, submitted, decide, preview, answer and feedback; `canvas` the canvas calls
+//! cancel, retry, follow, context, submitted, decide, preview, answer and feedback; `page` the answer of the tab to what
+//! the `page` tool asked of it; `canvas` the canvas calls
 //! (canvasState, canvasAction, canvasAdjust, canvasProblems) and the read proxy (`read`); `extras` the calls of phase
 //! 13.14 (queued, transcribe, textAction, memories, memory, skills, skill, events) and [`files`] the composer's files
 //! (attachments, attachment); `settings` what the user turned off for agents in Assist settings (settings, a GET reads
@@ -40,12 +41,14 @@ mod extras;
 pub mod files;
 mod history;
 mod mode;
+pub(crate) mod page;
 pub(crate) mod pictures;
 pub mod prompts;
 pub(crate) mod read;
 pub(crate) use read::surface_agents;
 mod settings;
 pub mod state;
+mod workers;
 pub(crate) mod write;
 
 #[cfg(test)]
@@ -95,6 +98,9 @@ pub const CALLS: &[&str] = &[
     "decide",
     "allowOnce",
     "preview",
+    "grants",
+    "takeBack",
+    "taskAnswer",
     "answer",
     "feedback",
     "tasks",
@@ -114,6 +120,7 @@ pub const CALLS: &[&str] = &[
     "settings",
     "summarize",
     "mode",
+    "page",
     "canvasState",
     "canvasAction",
     "canvasAdjust",
@@ -415,6 +422,7 @@ pub fn call(name: &str, params: &Params) -> Answer {
         "exportConversation" => history::export(&caller, params),
         "summarize" => write::summarize(&caller, params),
         "mode" => mode::mode(&caller, params),
+        "page" => page::page(&caller, params),
         "retry" => write::retry(&caller, params),
         "follow" => write::follow(&caller, params),
         "context" => write::context(&caller, params),
@@ -424,6 +432,9 @@ pub fn call(name: &str, params: &Params) -> Answer {
         "allowOnce" => write::allow_once(&caller, params),
         "decide" => write::decide(&caller, params),
         "preview" => write::preview(&caller, params),
+        "grants" => write::grants(&caller, params),
+        "takeBack" => write::take_back(&caller, params),
+        "taskAnswer" => workers::task_answer(&caller, params),
         "answer" => write::answer(&caller, params),
         "feedback" => write::feedback(&caller, params),
         "queued" => extras::queued(&caller, params),

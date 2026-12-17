@@ -102,9 +102,14 @@ pub enum Request {
         rate: Option<f64>,
     },
     Info,
+    /// A message's content is text, or a list of parts of text and of images, each by its place in `images`
+    /// ([`crate::image::part`]).
     Generate {
         messages: Value,
         options: Value,
+        /// The images' files (the payload), from [`crate::IMAGES`] on.
+        #[serde(skip)]
+        images: Vec<Vec<u8>>,
     },
 }
 
@@ -404,7 +409,21 @@ pub struct ModelSpec {
     pub lib_roots: Vec<PathBuf>,
 }
 
+/// Whether a model's `file` is its vision tower, by its name (`ml/qwen4.js` takes it by the same).
+pub fn is_tower(file: &str) -> bool {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    name.starts_with("mmproj") && name.ends_with(".gguf")
+}
+
 impl ModelSpec {
+    /// Whether the model it opens sees images: its vision tower is among its files and its `vision` setting does not
+    /// leave it out (`ml/qwen4.js`).
+    pub fn sees(&self) -> bool {
+        self.mode == Mode::Chat
+            && self.settings.get("vision").and_then(Value::as_bool) != Some(false)
+            && self.files.iter().any(|file| is_tower(file))
+    }
+
     /// A catalog model in `store`, run by `script` (its `script` location resolved), its weights held `on`
     /// (`moqui_ml::session::ModelSpec::from_catalog`, which converts this one).
     pub fn from_catalog(
@@ -413,6 +432,9 @@ impl ModelSpec {
         script: PathBuf,
         on: HeldOn,
     ) -> Result<ModelSpec, StoreError> {
+        // its vision tower with them where it was downloaded too
+        let vision = entry.vision.iter().filter(|_| store.has_vision(entry));
+        let files: Vec<_> = entry.files.iter().chain(vision).collect();
         Ok(ModelSpec {
             id: entry.id.clone(),
             mode: entry.mode,
@@ -420,8 +442,8 @@ impl ModelSpec {
             script_sha256: None,
             settings: entry.settings.clone(),
             dir: store.model_dir(&entry.id)?,
-            files: entry.files.iter().map(|f| f.path.clone()).collect(),
-            file_sha256: entry.files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect(),
+            files: files.iter().map(|f| f.path.clone()).collect(),
+            file_sha256: files.iter().map(|f| (f.path.clone(), f.sha256.clone())).collect(),
             file_loads: entry
                 .weight_files()
                 .filter(|f| f.load != FileLoad::default())
@@ -621,6 +643,10 @@ pub struct PlanReport {
     #[serde(default)]
     pub second_free: u64,
     pub kv_cache: String,
+    /// Where its vision tower is and what its first image costs, in words; absent for a model with none, and from a
+    /// helper before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<String>,
     /// The plan in a line, as the model's log says it at a load.
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -635,6 +661,43 @@ pub struct LoadedModel {
     pub busy: usize,
     pub idle: usize,
     pub bytes: u64,
+    /// What of `bytes` is on which GPU, and what it moved to RAM for another model: absent from a helper before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<GpuHeld>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<Aside>,
+}
+
+/// What a loaded model holds on a GPU (`cuda:0`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuHeld {
+    pub device: String,
+    pub bytes: u64,
+    /// What it can free there for another model by moving a part to RAM (Qwen4's experts); 0 for one that cannot.
+    #[serde(default)]
+    pub movable: u64,
+    /// What its steps need free there beside that.
+    #[serde(default)]
+    pub steps: u64,
+    /// What must be free there for the next of what it moved to come back; 0 when nothing is to.
+    #[serde(default)]
+    pub back: u64,
+}
+
+/// What a loaded model keeps in RAM for want of room on its GPUs, and what that costs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Aside {
+    /// The layers whose experts are in RAM, of how many.
+    pub layers: usize,
+    pub of: usize,
+    /// Its tokens a second in a reply since, and in one before, when there was one of each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_before: Option<u64>,
+    /// The model it last made room for; `None` for layers its load had no room for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// Numbers as they cross: finite, as JSON holds them (serde_json writes a NaN or an infinity as `null`, which does not

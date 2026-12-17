@@ -111,7 +111,7 @@ impl Mode {
 
 /// Whether the row's stored surface is exactly the drawer's or the terminal client's. Read from the row: an unknown one
 /// is read as the drawer's elsewhere ([`RunRow::of`]).
-fn attended(row: &EntityValue) -> bool {
+pub(super) fn attended(row: &EntityValue) -> bool {
     let surface = text_of(row, "surfaceEnumId");
     [Surface::Drawer, Surface::Tui]
         .iter()
@@ -320,14 +320,24 @@ pub fn refusal(ctx: &TurnContext<'_>) -> ToolError {
     )
 }
 
-/// The refusal of a write that asks for no approval of its own, when the call is made in Plan.
+/// The refusal of a write that asks for no approval of its own: when the call is made in Plan, and in every mode a local
+/// worker's under a manager elsewhere ([`crate::run::wall`]).
 pub fn refuse(ctx: &TurnContext<'_>) -> Option<ToolOutcome> {
-    planning(ctx).then(|| refusal(ctx).outcome())
+    if planning(ctx) {
+        return Some(refusal(ctx).outcome());
+    }
+    crate::run::wall::refuse_write(ctx).map(|refused| refused.outcome())
 }
 
 /// [`super::request`]'s check: why a write may not be asked for in Plan. The call then answers `plan_mode` however its
-/// tool words a refusal ([`settle`]).
+/// tool words a refusal ([`settle`]). Nor may a local worker under a manager elsewhere ask for one
+/// ([`crate::run::wall`]), but for reading a terminal.
 pub(super) fn check(ctx: &mut TurnContext<'_>, request: &ApprovalRequest) -> Option<String> {
+    if request.plan_allows != Some(PlanAllows::TerminalRead) {
+        if let Some(refused) = crate::run::wall::refuse_write(ctx) {
+            return Some(refused.to_text());
+        }
+    }
     if !planning(ctx) || request.plan_allows.is_some() {
         return None;
     }
@@ -358,12 +368,12 @@ pub fn files_written(ctx: &TurnContext<'_>) -> Vec<Json> {
             .list()?
             .values()
             .iter()
-            .filter_map(|row| text_of(row, "runId"))
+            .filter_map(|row| text_of(row, "agentRunId"))
             .map(Value::string)
             .collect();
         let mut files: Vec<Json> = facade
             .find(super::APPROVAL)?
-            .condition(moqui_db::sql::Condition::is_in("runId", runs))
+            .condition(moqui_db::sql::Condition::is_in("agentRunId", runs))
             .eq("targetKind", Value::string(super::TargetKind::File.as_str()))
             .eq("statusId", Value::string(super::ApprovalStatus::Executed.status_id()))
             .order_by("createdDate", false)
@@ -416,12 +426,27 @@ pub(crate) fn before(ctx: &TurnContext<'_>, tool: &dyn AgentTool) -> Option<Tool
     refuse(ctx)
 }
 
-/// What a call came to, in Plan's own words when [`super::request`] refused its write for Plan.
+/// What a call came to, in Plan's own words when [`super::request`] refused its write for Plan, and not as the user's
+/// doing when Auto-approve let it through.
 pub(crate) fn settle(ctx: &mut TurnContext<'_>, outcome: ToolOutcome) -> ToolOutcome {
     if std::mem::take(&mut ctx.approvals.plan_refused) && !matches!(outcome, ToolOutcome::Pause(_)) {
         return refusal(ctx).outcome();
     }
-    outcome
+    if !std::mem::take(&mut ctx.approvals.by_auto) {
+        return outcome;
+    }
+    let told = |text: &str| match text.strip_prefix("The user approved") {
+        Some(rest) => format!("Auto-approve let through{rest}"),
+        None => text.to_string(),
+    };
+    match outcome {
+        ToolOutcome::Done(mut result) => {
+            result.text = told(&result.text);
+            ToolOutcome::Done(result)
+        }
+        ToolOutcome::Failed(text) => ToolOutcome::Failed(told(&text)),
+        pause => pause,
+    }
 }
 
 #[cfg(test)]

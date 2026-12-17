@@ -26,7 +26,14 @@ use moqui_core::context::Error;
 use moqui_core::script::untrusted;
 
 /// Elements that hold XML actions. The generated script of each must parse.
-const ACTION_CONTAINERS: &[&str] = &["actions", "always-actions", "pre-actions", "row-actions"];
+const ACTION_CONTAINERS: &[&str] = &[
+    "actions",
+    "always-actions",
+    "pre-actions",
+    "row-actions",
+    "preview",
+    "take-back",
+];
 
 /// Action elements that appear outside a container, such as a transition's `service-call`.
 const LOOSE_ACTIONS: &[&str] = &[
@@ -280,6 +287,16 @@ pub struct FileReport {
     /// named control replaces the property on the form element, and the form does not render ([`scan_form_field_names`],
     /// BOSS PR-UI-041). A failure.
     pub shadowing_fields: Vec<(u32, String)>,
+    /// Transitions read as reads that are not, and links that make a write a GET ([`scan_transition_reads`],
+    /// Big-Reviews1 A2-4): a read-only transition (`read-only="true"` or `method="get"`) whose single service writes by
+    /// its verb, and an `anchor` or `anchor-button` link to a transition of the file with actions that is not read-only,
+    /// which the server answers 400 with its parameters on the URL. A failure.
+    pub transition_reads: Vec<(u32, String)>,
+    /// Paged form-lists whose page keys the screen sets under another name ([`scan_page_keys`], Big-Reviews1 1.10): a
+    /// `paginate="true"` list `slipRows` with no `slipRowsCount` or `slipRowsPageMaxIndex` set while `payslipsPageMaxIndex`
+    /// is, so the page bar, which reads the list's own keys, is never drawn and the rows past the first page cannot be
+    /// reached. A failure.
+    pub page_keys: Vec<(u32, String)>,
     /// Attributes the XSD does not define on their element (`<container condition>`), which the renderers ignore: the
     /// schema.unknown-attribute warning of `moqui check`. A warning, not a failure, as every schema finding is: the XSD
     /// may lag what the framework reads.
@@ -400,6 +417,9 @@ impl ScreenLintReport {
                      which the browser client reads, so the form does not render; rename the field",
                     file.path.display()
                 ));
+            }
+            for (line, detail) in file.transition_reads.iter().chain(&file.page_keys) {
+                out.push(format!("{}:{line} {detail}", file.path.display()));
             }
             for (line, error) in file.generated_errors.iter().chain(&file.template_errors) {
                 out.push(format!("{}:{line} {error}", file.path.display()));
@@ -772,6 +792,8 @@ fn scan_screen_text(
     crate::lint_hazards::refine(&root, &mut file);
     scan_client_context(&root, &mut file);
     scan_plain_screen_links(&root, &mut file);
+    scan_transition_reads(&root, &mut file);
+    scan_page_keys(&root, &mut file);
     scan_form_field_names(&root, &mut file);
     scan_list_priorities(&root, &mut file);
     crate::shortcut_lint::scan(&root, &mut file.shortcut_findings);
@@ -943,6 +965,227 @@ fn scan_plain_screen_links(node: &MNode, file: &mut FileReport) {
             }
         }
         scan_plain_screen_links(&child, file);
+    }
+}
+
+/// The verbs of a service that writes by its name (Big-Reviews1 A2-4).
+const WRITING_VERBS: &[&str] = &["create", "update", "store", "delete", "send"];
+
+/// The verb of a service name: `a.b.Services.create#Thing` and `create#a.b.Thing` are `create`.
+fn service_verb(name: &str) -> &str {
+    let head = name.split_once('#').map_or(name, |(head, _)| head);
+    head.rsplit('.').next().unwrap_or(head)
+}
+
+/// [`FileReport::transition_reads`]: a read-only transition (`read-only="true"`, or `method="get"`, which implies it)
+/// whose single service (its `service-call`, or the one `service-call` of its actions) writes by its verb; and an
+/// `anchor` or `anchor-button` link whose url is a transition of this file with actions that is not read-only.
+fn scan_transition_reads(root: &MNode, file: &mut FileReport) {
+    let mut writes = BTreeSet::new();
+    for transition in root.children_named("transition") {
+        let name = transition.attribute("name").unwrap_or_default();
+        let mut calls = Vec::new();
+        collect_named(&transition, "service-call", &mut calls);
+        let mut scripts = Vec::new();
+        collect_named(&transition, "script", &mut scripts);
+        let mut entity_writes = Vec::new();
+        for element in ENTITY_WRITES {
+            collect_named(&transition, element, &mut entity_writes);
+        }
+        let has_actions = !calls.is_empty() || transition.first_named("actions").is_some();
+        let read_only = transition.attribute_is("read-only", "true")
+            || transition
+                .attribute("method")
+                .is_some_and(|method| method.eq_ignore_ascii_case("get"));
+        if has_actions && !read_only {
+            writes.insert(name.to_string());
+        }
+        if !read_only {
+            continue;
+        }
+        // the services it calls: its service-call elements and the literal names of its scripts' service calls (a name
+        // built at run time is not resolved)
+        let mut services: Vec<String> = calls
+            .iter()
+            .map(|call| call.attribute("name").unwrap_or_default())
+            .collect();
+        for script in &scripts {
+            let text = script.text().unwrap_or_default();
+            services.extend(SCRIPT_SERVICE.captures_iter(&text).map(|found| found[1].to_string()));
+        }
+        // an entity write always writes; a service by its verb, when it is the transition's only one
+        let write = entity_writes
+            .first()
+            .map(|element| {
+                let entity = element
+                    .attribute("value-field")
+                    .or_else(|| element.attribute("entity-name"))
+                    .unwrap_or_default();
+                format!("its {} {entity}", element.name())
+            })
+            .or_else(|| match services.as_slice() {
+                [service] if WRITING_VERBS.contains(&service_verb(service)) => Some(format!("its service {service}")),
+                _ => None,
+            });
+        if let Some(write) = write {
+            file.transition_reads.push((
+                transition.line(),
+                format!(
+                    "transition {name} is read-only (read-only=\"true\" or method=\"get\") but {write} writes: a GET \
+                     with its parameters on the URL, which a link or another site may start, runs it"
+                ),
+            ));
+        }
+    }
+    if !writes.is_empty() {
+        scan_write_anchors(root, &writes, file);
+    }
+}
+
+/// A page key set by a script or a `set`: `slipRowsCount = ...`, `context.slipRowsPageMaxIndex = ...`, or the name as a
+/// string (`ec.context.put('slipRowsCount', ...)`, `out['slipRowsCount']`).
+static PAGE_KEY_SET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"\b([A-Za-z_]\w*?)(Count|PageMaxIndex)(?:\s*=(?:[^=]|$)|['"])"#).expect("the page key pattern")
+});
+
+/// [`FileReport::page_keys`]: each `paginate="true"` form-list whose list (a plain name) has no `Count` or
+/// `PageMaxIndex` the file sets, nor an `entity-find` of that list, which sets them, while the file sets another list's
+/// `PageMaxIndex`. Only what the file says: a screen whose actions take a service's results onto the context
+/// (`out-map="context"`) or run a script from a location is not read, and neither is a key built at run time
+/// (`context[name + 'Count']`), which sets no other name either.
+fn scan_page_keys(root: &MNode, file: &mut FileReport) {
+    let mut lists = Vec::new();
+    collect_named(root, "form-list", &mut lists);
+    let paged: Vec<(u32, String, String)> = lists
+        .iter()
+        .filter(|list| list.attribute_is("paginate", "true"))
+        .filter_map(|list| {
+            let name = list.attribute("list")?;
+            let plain = !name.is_empty() && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            plain.then(|| (list.line(), list.attribute("name").unwrap_or_default(), name))
+        })
+        .collect();
+    if paged.is_empty() {
+        return;
+    }
+    let mut texts = Vec::new();
+    let mut found = BTreeSet::new();
+    if !page_key_texts(root, false, &mut texts, &mut found) {
+        return;
+    }
+    let mut counts = BTreeSet::new();
+    let mut max_indexes = BTreeSet::new();
+    for text in &texts {
+        for set in PAGE_KEY_SET.captures_iter(text) {
+            let (name, key) = (set[1].to_string(), &set[2]);
+            if key == "Count" {
+                counts.insert(name);
+            } else {
+                max_indexes.insert(name);
+            }
+        }
+    }
+    for (line, form, list) in paged {
+        if found.contains(&list) || counts.contains(&list) || max_indexes.contains(&list) {
+            continue;
+        }
+        let Some(other) = max_indexes.iter().next() else {
+            continue;
+        };
+        file.page_keys.push((
+            line,
+            format!(
+                "form-list {form} pages list {list}, but the screen sets the page keys of {other} ({other}PageMaxIndex), \
+                 not {list}Count or {list}PageMaxIndex: the page bar reads the list's own, so it is not drawn and the \
+                 rows past the first page cannot be reached; name the keys for the list shown"
+            ),
+        ));
+    }
+}
+
+/// The attribute values and texts of the elements under `node` into `texts`, a `set` element's field as an
+/// assignment, and the lists an `entity-find` makes into `found`; false when a service's results go onto the context
+/// outside a transition or a script runs from a location, so what the file sets is not known.
+fn page_key_texts(node: &MNode, in_transition: bool, texts: &mut Vec<String>, found: &mut BTreeSet<String>) -> bool {
+    for child in node.child_iter() {
+        let name = child.name();
+        let in_transition = in_transition || name == "transition";
+        if !in_transition
+            && ((name == "service-call" && child.attribute_is("out-map", "context"))
+                || (name == "script" && child.attribute("location").is_some_and(|location| !location.is_empty())))
+        {
+            return false;
+        }
+        if name == "entity-find" {
+            if let Some(list) = child.attribute("list") {
+                found.insert(list);
+            }
+        }
+        if name == "set" {
+            if let Some(field) = child.attribute("field") {
+                texts.push(format!("{field} = set"));
+            }
+        }
+        for (_, value) in child.attributes() {
+            texts.push(value);
+        }
+        if let Some(text) = child.text() {
+            texts.push(text);
+        }
+        if !page_key_texts(&child, in_transition, texts, found) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The action elements that write an entity row.
+const ENTITY_WRITES: [&str; 4] = [
+    "entity-create",
+    "entity-update",
+    "entity-delete",
+    "entity-delete-by-condition",
+];
+
+/// A script's service call with a literal name: `ec.service.sync().name("a.b.Services.update#Thing")`.
+static SCRIPT_SERVICE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r#"service\s*\.\s*(?:sync|async)\(\s*\)\s*\.\s*name\(\s*['"]([\w.#]+)['"]\s*\)"#)
+        .expect("the script service pattern")
+});
+
+/// Each `link` under `node` of link-type `anchor` or `anchor-button` to one of `writes`, this file's transitions with
+/// actions that are not read-only.
+fn scan_write_anchors(node: &MNode, writes: &BTreeSet<String>, file: &mut FileReport) {
+    for child in node.child_iter() {
+        if child.has_name("link") {
+            let link_type = child.attribute("link-type").unwrap_or_default();
+            let url = child.attribute("url").unwrap_or_default();
+            let url_type = child.attribute("url-type").unwrap_or_default();
+            if matches!(link_type.as_str(), "anchor" | "anchor-button")
+                && matches!(url_type.as_str(), "" | "transition")
+                && writes.contains(url.as_str())
+            {
+                file.transition_reads.push((
+                    child.line(),
+                    format!(
+                        "<link url=\"{url}\" link-type=\"{link_type}\"> is a GET to a transition with actions that is not \
+                         read-only, which the server refuses with URL parameters: use link-type=\"hidden-form-link\" (a \
+                         POST), or mark the transition read-only if it only reads"
+                    ),
+                ));
+            }
+        }
+        scan_write_anchors(&child, writes, file);
+    }
+}
+
+/// The elements named `name` under `node`, at any depth.
+fn collect_named(node: &MNode, name: &str, out: &mut Vec<MNode>) {
+    for child in node.child_iter() {
+        if child.has_name(name) {
+            out.push(child.clone());
+        }
+        collect_named(&child, name, out);
     }
 }
 

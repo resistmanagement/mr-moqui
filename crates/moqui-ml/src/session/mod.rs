@@ -49,6 +49,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub use crate::catalog::Mode;
+pub use moqui_ml_proto::types::{Aside, GpuHeld};
 pub use engine::{
     DeviceMemory, DownloadPolicy, Engine, EngineConfig, EngineHooks, Fit, FitReport, Isolation, LoadedModel, ModelSpec,
     OnGpu, OpenBounds, Pending, Refusal, Session,
@@ -117,9 +118,12 @@ pub enum Request {
     /// `chat`: `info(model)`.
     Info,
     /// `chat`: `generate(model, messages, options, onToken)`; each token comes back as a [`Chunk::Token`].
+    /// A message's content may be a list of parts, an image's naming one of `images` by its place
+    /// ([`moqui_ml_proto::image`]); the script finds their files in `options.images`, each a `Uint8Array`.
     Generate {
         messages: serde_json::Value,
         options: serde_json::Value,
+        images: Vec<Vec<u8>>,
     },
 }
 

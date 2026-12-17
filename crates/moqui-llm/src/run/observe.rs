@@ -43,8 +43,10 @@ pub const OBSERVED: &[&str] = &[
     "approval.requested",
     "approval.decided",
     "question.asked",
+    "worker.sent",
     "tool.call",
     "tool.result",
+    crate::call_look::REQUEST,
 ];
 
 /// How often the worker ticks when no event comes.
@@ -164,6 +166,13 @@ fn in_context(factory: &Arc<ExecutionContextFactory>, what: &str, body: impl FnO
 fn dispatch(factory: &Arc<ExecutionContextFactory>, batch: &RunEvents) {
     in_context(factory, "chat", || crate::chat::observe(factory, batch));
     in_context(factory, "trigger", || crate::trigger::observe(factory, batch));
+    if batch
+        .events
+        .iter()
+        .any(|(_, event_type, _)| event_type == crate::call_look::REQUEST)
+    {
+        in_context(factory, "call look", || crate::call_look::observe(factory, batch));
+    }
     in_context(factory, "presenter", || crate::presenter::observe(factory, batch));
 }
 
@@ -171,6 +180,6 @@ fn dispatch(factory: &Arc<ExecutionContextFactory>, batch: &RunEvents) {
 fn tick(factory: &Arc<ExecutionContextFactory>) {
     let due = crate::chat::typing_due(factory);
     if !due.is_empty() {
-        in_context(factory, "chat tick", || crate::chat::send_typing(&due));
+        in_context(factory, "chat tick", || crate::chat::send_typing(factory, &due));
     }
 }

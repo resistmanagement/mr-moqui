@@ -37,6 +37,8 @@ mod localize;
 mod metadata_tests;
 #[cfg(all(test, feature = "sqlite"))]
 mod sqlite_tests;
+#[cfg(all(test, feature = "xlsx"))]
+mod sheet_text_tests;
 mod values;
 
 pub(crate) use crate::script::host::entities::{
@@ -431,6 +433,14 @@ pub fn expand(template: &str) -> Result<String, Error> {
 pub(super) fn eval_script_text(script: &ScriptText) -> Result<(), Error> {
     crate::script::engine::run_hashed(EntryKind::Actions, script.text(), script.hash(), |source, hash, _| {
         crate::script::oxide::run_actions(source, hash, script.file_name())
+    })
+}
+
+/// [`eval_script_text`], and the value the script ends with: a generated actions script is one call, whose value is what
+/// the actions returned.
+pub(super) fn eval_script_text_value(script: &ScriptText) -> Result<Value, Error> {
+    crate::script::engine::run_hashed(EntryKind::Actions, script.text(), script.hash(), |source, hash, _| {
+        crate::script::oxide::run_actions_value(source, hash, script.file_name())
     })
 }
 

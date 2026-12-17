@@ -40,10 +40,10 @@ const ENDPOINT: &str = "assist-fake";
 const WAIT: Duration = Duration::from_secs(60);
 
 const DATA: &str = r#"<entity-facade-xml type="seed">
-    <moqui.llm.LlmEndpoint endpointId="assist-fake" protocol="fake" description="Assist fake" isLocal="Y"/>
-    <moqui.llm.LlmModel modelId="assist-fast" endpointId="assist-fake" providerModel="fake-fast" tier="fast"
+    <moqui.llm.LlmEndpoint llmEndpointId="assist-fake" protocol="fake" description="Assist fake" isLocal="Y"/>
+    <moqui.llm.LlmModel modelId="assist-fast" llmEndpointId="assist-fake" providerModel="fake-fast" tier="fast"
         contextWindow="32768"/>
-    <moqui.llm.LlmModel modelId="assist-thorough" endpointId="assist-fake" providerModel="fake-thorough" tier="thorough"
+    <moqui.llm.LlmModel modelId="assist-thorough" llmEndpointId="assist-fake" providerModel="fake-thorough" tier="thorough"
         contextWindow="32768"/>
     <moqui.llm.LlmModelCapability modelId="assist-fast" capability="vision" verdict="yes" source="admin"/>
     <moqui.llm.LlmFeatureBinding featureId="assist" modelId="assist-fast" reasoningLevel="none"/>
@@ -299,7 +299,7 @@ fn the_drawer_calls_over_http_on_postgres() {
         "fake-thorough",
         "the client's tier chose the model"
     );
-    let run_row = &rows(&factory, "moqui.agent.AgentRun", "runId", &run_id)[0];
+    let run_row = &rows(&factory, "moqui.agent.AgentRun", "agentRunId", &run_id)[0];
     assert_eq!(field(run_row, "tier"), "thorough");
     let message = &rows(&factory, "moqui.agent.AgentMessage", "clientMessageId", "john-m1")[0];
     let metadata = field(message, "metadataJson");
@@ -389,6 +389,41 @@ fn the_drawer_calls_over_http_on_postgres() {
     );
     let (_, list) = john.get("conversations", "search=nothing-like-it");
     assert_eq!(list["conversations"].as_array().unwrap().len(), 0);
+    // Big-Reviews1 4.2: every word must be in the title or the user's text, anywhere and ignoring case, as typed: a part
+    // of a word, a short or common word and a number are found, and a `%` or `_` is that character
+    {
+        let context = factory.new_context();
+        let _entered = context.enter();
+        let _authz = context.disable_authz();
+        let facade = factory.entity().unwrap();
+        let mut row = facade
+            .find("moqui.agent.AgentConversation")
+            .unwrap()
+            .eq("conversationId", Value::string(&conversation_id))
+            .one()
+            .unwrap()
+            .unwrap();
+        row.set(
+            "searchText",
+            Value::string("Say hello\nplease\nthe order 1234 is 50_off"),
+        );
+        row.update(&facade).unwrap();
+    }
+    let found = |search: &str| {
+        let (status, list) = john.get("conversations", &format!("search={}", urlencoding(search)));
+        assert_eq!(status, 200, "{list}");
+        list["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["conversationId"] == conversation_id.as_str())
+    };
+    for search in ["ord", "the", "1234", "LEAS", "please say", "order   HELLO", "50_off"] {
+        assert!(found(search), "{search}");
+    }
+    for search in ["please nothing-like-it", "%", "50%off", "1_34", "hello please!"] {
+        assert!(!found(search), "{search}");
+    }
     let (_, list) = ann.get("conversations", "");
     assert!(!list.to_string().contains(&conversation_id), "{list}");
 
@@ -411,6 +446,17 @@ fn the_drawer_calls_over_http_on_postgres() {
         &json!({"conversationId": conversation_id, "archived": false}),
     );
     assert_eq!((status, back["statusId"].as_str()), (200, Some("AgcActive")), "{back}");
+
+    // the leave to change documents: read by a GET, which ends none, and ended by a POST; the owner's alone
+    let grants = format!("conversationId={conversation_id}");
+    let (status, none) = john.get("grants", &grants);
+    assert_eq!((status, &none["grants"]), (200, &json!([])), "{none}");
+    assert_eq!(john.get("grants", &format!("{grants}&end=all")).0, 400);
+    let end = json!({"conversationId": conversation_id, "end": "all"});
+    assert_eq!((john.post("grants", &end).0, ann.post("grants", &end).0), (200, 404));
+    assert_eq!(ann.get("grants", &grants).0, 404);
+    let (status, _) = john.post("takeBack", &json!({"toolCallId": "none"}));
+    assert_eq!(status, 404);
 
     // History's rename, attach and export (AS24): the owner's conversation only
     let (status, renamed) = john.post(
@@ -938,7 +984,7 @@ fn the_drawer_calls_over_http_on_postgres() {
         let stored: Vec<String> = facade
             .find("moqui.agent.AgentRunEvent")
             .unwrap()
-            .eq("runId", Value::string(&ask_run))
+            .eq("agentRunId", Value::string(&ask_run))
             .disable_authz()
             .list()
             .unwrap()
@@ -959,8 +1005,8 @@ fn the_drawer_calls_over_http_on_postgres() {
         let facade = factory.entity().unwrap();
         let mut watch = facade.make_value("moqui.agent.AgentHandoff").unwrap();
         for (name, value) in [
-            ("handoffId", "AST_WATCH"),
-            ("runId", approval_run.as_str()),
+            ("agentHandoffId", "AST_WATCH"),
+            ("agentRunId", approval_run.as_str()),
             ("userId", "EX_JOHN_DOE"),
             ("statusId", "AghWatching"),
         ] {
@@ -1215,11 +1261,40 @@ fn the_drawer_calls_over_http_on_postgres() {
     }
     let (_, list) = john.get("conversations", "search=hello");
     assert_eq!(list["conversations"][0]["statusId"], "AgcActive", "{list}");
+
+    // what a message says of itself counts only from the user's own sign-in: their words, with what they pasted left out, and
+    // nothing from a program signed in by a key, unless it has the ticket
+    let said = |id: &str| {
+        let row = factory.entity().unwrap().find("moqui.agent.AgentMessage").unwrap();
+        let row = row
+            .eq("clientMessageId", Value::string(id))
+            .disable_authz()
+            .one()
+            .unwrap()
+            .unwrap();
+        let text = row
+            .get("metadataJson")
+            .map(moqui_lib::object::to_plain_string)
+            .unwrap_or_default();
+        serde_json::from_str::<Json>(&text).unwrap_or(Json::Null)["said"].clone()
+    };
+    let words = |id: &str| json!({"text": "Look at it now", "pasted": ["at it now"], "typed": true, "clientMessageId": id, "clientId": "t"});
+    let (status, turned) = john.post("turn", &words("said-1"));
+    assert_eq!(status, 200, "{turned}");
+    assert_eq!(said("said-1"), json!({"words": "Look [pasted text, not shown]"}));
+    let (status, _, text) = keyed(&john_key, "turn", &words("said-2"));
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(said("said-2"), Json::Null, "a key is a program's");
+    let mut with_ticket = words("said-3");
+    with_ticket["deciderTicket"] = json!(ticket);
+    let (status, _, text) = keyed(&john_key, "turn", &with_ticket);
+    assert_eq!(status, 200, "{text}");
+    assert!(said("said-3").is_object());
 }
 
 const CANVAS_DATA: &str = r#"<entity-facade-xml type="seed">
-    <moqui.llm.LlmEndpoint endpointId="assist-fake" protocol="fake" description="Assist fake" isLocal="Y"/>
-    <moqui.llm.LlmModel modelId="assist-fast" endpointId="assist-fake" providerModel="fake-fast" tier="fast"
+    <moqui.llm.LlmEndpoint llmEndpointId="assist-fake" protocol="fake" description="Assist fake" isLocal="Y"/>
+    <moqui.llm.LlmModel modelId="assist-fast" llmEndpointId="assist-fake" providerModel="fake-fast" tier="fast"
         contextWindow="32768"/>
     <moqui.llm.LlmFeatureBinding featureId="assist" modelId="assist-fast" reasoningLevel="none"/>
     <moqui.security.UserGroup userGroupId="AST_CANVAS" description="Canvas before"/>
@@ -1302,8 +1377,8 @@ fn tool_results(factory: &Arc<ExecutionContextFactory>, conversation_id: &str) -
         for part in rows(
             factory,
             "moqui.agent.AgentMessagePart",
-            "messageId",
-            &field(message, "messageId"),
+            "agentMessageId",
+            &field(message, "agentMessageId"),
         ) {
             out.push(field(&part, "textValue"));
         }
@@ -1385,7 +1460,7 @@ fn the_canvas_over_http_on_postgres() {
         "the result does not repeat the program: {}",
         results[3]
     );
-    let events = rows(&factory, "moqui.agent.AgentRunEvent", "runId", &run_id);
+    let events = rows(&factory, "moqui.agent.AgentRunEvent", "agentRunId", &run_id);
     assert!(
         events.iter().any(|event| field(event, "eventType") == "canvas.open"),
         "no canvas.open event"
@@ -1462,7 +1537,7 @@ fn the_canvas_over_http_on_postgres() {
     let approval = &rows(
         &factory,
         "moqui.agent.AgentApproval",
-        "approvalId",
+        "agentApprovalId",
         &str_of(&done["approvalId"]),
     )[0];
     assert_eq!(
@@ -2072,7 +2147,7 @@ fn the_drawer_extras_over_http_on_postgres() {
             (
                 "moqui.llm.LlmEndpoint",
                 vec![
-                    ("endpointId", "assist-audio".to_string()),
+                    ("llmEndpointId", "assist-audio".to_string()),
                     ("protocol", "chat-completions".to_string()),
                     ("baseUrl", format!("http://127.0.0.1:{port}")),
                     ("isLocal", "Y".to_string()),
@@ -2082,7 +2157,7 @@ fn the_drawer_extras_over_http_on_postgres() {
                 "moqui.llm.LlmModel",
                 vec![
                     ("modelId", "assist-whisper".to_string()),
-                    ("endpointId", "assist-audio".to_string()),
+                    ("llmEndpointId", "assist-audio".to_string()),
                     ("providerModel", "whisper-test".to_string()),
                     ("tier", "fast".to_string()),
                 ],
@@ -2115,7 +2190,7 @@ fn the_drawer_extras_over_http_on_postgres() {
                 "moqui.llm.LlmModel",
                 vec![
                     ("modelId", "assist-voice".to_string()),
-                    ("endpointId", "local".to_string()),
+                    ("llmEndpointId", "local".to_string()),
                     ("providerModel", "fake:tts".to_string()),
                     ("tier", "fast".to_string()),
                 ],
@@ -2563,6 +2638,48 @@ fn the_drawer_settings_over_http_on_postgres() {
     assert_eq!(cleared["general"]["turns"]["value"], Json::Null, "{cleared}");
     assert_eq!(max_steps(&ann), 100);
 
+    // how Assist sees screens: text at first, and what a message's context says of her page then
+    let says = |path: &str| {
+        let ctx = factory.new_context();
+        let _entered = ctx.enter();
+        moqui_llm::sees::line(&factory, "AST_ANN", Some(path))
+    };
+    let call = "/apps/BasicComms/Calls/PresenterCall";
+    assert_eq!(settings["general"]["screens"]["value"], "text", "{settings}");
+    assert_eq!(says(call), None);
+    let (status, refused) = ann.post("settings", &json!({"kind": "screens", "value": "picture"}));
+    assert_eq!((status, refused["code"].as_str()), (400, Some("invalid")), "{refused}");
+    let (status, set) = ann.post("settings", &json!({"kind": "screens", "value": "auto"}));
+    assert_eq!(
+        (status, &set["general"]["screens"]["value"]),
+        (200, &json!("auto")),
+        "{set}"
+    );
+    assert!(
+        says(call).is_some_and(|line| line.contains("no text rendering")),
+        "a screen with no terminal form"
+    );
+    assert_eq!(says("/apps/BasicComms/Chat?x=1"), None, "one that has it");
+    let (status, set) = ann.post("settings", &json!({"kind": "screens", "value": "page"}));
+    assert_eq!(status, 200, "{set}");
+    assert!(says("/apps/BasicComms/Chat").is_some_and(|line| line.contains("their own page")));
+    let (_, set) = ann.post("settings", &json!({"kind": "screens", "value": ""}));
+    assert_eq!(set["general"]["screens"]["value"], "text", "{set}");
+
+    // what an act in her page may load: what its definition shows to only read, and no more
+    let (status, told) = ann.post(
+        "page",
+        &json!({"reads": ["/apps/gallery/List", "/apps/tools/Database/SpeedTest", "/apps/BasicComms/Chat", "/apps/nowhere/At"]}),
+    );
+    assert_eq!(status, 200, "{told}");
+    for (path, reads) in [
+        ("/apps/tools/Database/SpeedTest", false),
+        ("/apps/BasicComms/Chat", false),
+        ("/apps/nowhere/At", false),
+    ] {
+        assert_eq!(told["reads"][path], reads, "{path}: {told}");
+    }
+
     // summarize answers over its transition
     let (status, summarize) = ann.post("summarize", &json!({"conversationId": "AST_SET_CONV"}));
     assert_eq!(status, 200, "{summarize}");
@@ -2596,10 +2713,18 @@ fn the_drawer_settings_over_http_on_postgres() {
     let stale = json!({"conversationId": "AST_SET_CONV", "text": "Go on", "clientMessageId": "stale-1", "clientId": "t",
         "shownMode": "manual"});
     let (status, refused) = ann.post("turn", &stale);
-    assert_eq!((status, refused["code"].as_str()), (409, Some("mode_changed")), "{refused}");
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (409, Some("mode_changed")),
+        "{refused}"
+    );
     let none = json!({"approvalId": "none", "clientMessageId": "allow-1", "clientId": "t"});
     let (status, refused) = ann.post("allowOnce", &none);
-    assert_eq!((status, refused["code"].as_str()), (404, Some("not_found")), "{refused}");
+    assert_eq!(
+        (status, refused["code"].as_str()),
+        (404, Some("not_found")),
+        "{refused}"
+    );
     let (status, _) = john.post("mode", &json!({"conversationId": "AST_SET_CONV", "mode": "manual"}));
     assert_eq!(status, 404, "another user's conversation is not found");
 }

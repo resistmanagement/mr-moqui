@@ -11,7 +11,7 @@
         const define = moqui.define;
         // the file's script as it is (not indented: a template string in it keeps its text)
         const returned = (function (exports) {
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 const fill = (text, values) => String(text).replace(/\{(\w+)\}/g, (match, key) => (values[key] == null ? '' : String(values[key])));
 // the list's time in the user's zone, by calendar day, as in Chat (moqui.chat, WebrootChat.js; COM-UI-007)
 const shortWhen = (millis) => moqui.chat.shortWhen(millis);
@@ -1190,7 +1190,7 @@ module.exports = {
         const define = moqui.define;
         // the file's script as it is (not indented: a template string in it keeps its text)
         const returned = (function (exports) {
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 const host = () => window.moquiDesktop;
 const fill = (text, values) => String(text).replace(/\{(\w+)\}/g, (match, key) => (values[key] == null ? '' : String(values[key])));
 // a count of shellCounts: a number, or a map's total or count, as m-qapps-root reads it
@@ -4803,7 +4803,7 @@ module.exports = {
         const define = moqui.define;
         // the file's script as it is (not indented: a template string in it keeps its text)
         const returned = (function (exports) {
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 const host = () => window.moquiDesktop;
 const fill = (text, values) => String(text).replace(/\{(\w+)\}/g, (match, key) => (values[key] == null ? '' : String(values[key])));
 // The password once it is sent: out of the field (and so out of the page's accessibility tree, which screen readers and
@@ -5259,7 +5259,7 @@ module.exports = {
         const define = moqui.define;
         // the file's script as it is (not indented: a template string in it keeps its text)
         const returned = (function (exports) {
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 const host = () => window.moquiDesktop;
 const fill = (text, values) => String(text).replace(/\{(\w+)\}/g, (match, key) => (values[key] == null ? '' : String(values[key])));
 const message = (err) => String((err && (err.message || err.error)) || err || t('That did not work'));
@@ -6299,7 +6299,7 @@ const roomImageOf = (room) => {
     const photo = room && room.phonePhoto ? String(room.phonePhoto) : '';
     return /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(photo) ? photo : '';
 };
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 const DAY = 86400000;
 const GROUP_MILLIS = 5 * 60000;
 // in bubbles, a time line between two messages an hour or more apart
@@ -8104,7 +8104,7 @@ const chatMessage = {
 // ---- the room view: header, timeline, composer and the side pane (thread, members, pinned, search, record); the Chat screen
 // and the tray's Chat tab (compact) both show it ----
 const roomTemplate = `
-<div class="column no-wrap relative-position" :class="useBubbles ? 'm-chat-phone' : ''" style="height:100%;min-height:0" @dragover.prevent="onDragOver" @dragleave.self="dragOver = false" @drop.prevent="onDrop">
+<div class="column no-wrap relative-position" :class="useBubbles ? 'm-chat-phone' : ''" :data-ai-opt-out="sealed ? 'section' : null" style="height:100%;min-height:0" @dragover.prevent="onDragOver" @dragleave.self="dragOver = false" @drop.prevent="onDrop">
     <div class="row items-center no-wrap q-px-sm q-py-xs" style="min-height:52px">
         <q-btn v-if="canGoBack" flat round dense icon="sym_o_arrow_back" :aria-label="t('Back to chats')" class="q-mr-xs m-chat-back" @click="$emit('back')"><q-tooltip>{{t('Back to chats')}}</q-tooltip></q-btn>
         <template v-if="room">
@@ -8786,7 +8786,7 @@ const roomTemplate = `
     </m-dialog>
 
     <!-- a view-once photo or video, open (phase 16): no download, forward or save; the Android app blocks screenshots meanwhile -->
-    <q-dialog :model-value="onceView.open" maximized transition-show="fade" transition-hide="fade" @hide="closeViewOnce" @update:model-value="(open) => { if (!open) closeViewOnce(); }">
+    <q-dialog :model-value="onceView.open" data-ai-opt-out="section" maximized transition-show="fade" transition-hide="fade" @hide="closeViewOnce" @update:model-value="(open) => { if (!open) closeViewOnce(); }">
         <div class="column no-wrap bg-black text-white m-chat-view-once-viewer" style="width:100%;height:100%;user-select:none" tabindex="0" @contextmenu.prevent @keydown.esc="closeViewOnce">
             <div class="row items-center no-wrap q-pa-sm">
                 <q-btn flat round dense icon="sym_o_close" :aria-label="t('Close')" @click="closeViewOnce"></q-btn>
@@ -10440,9 +10440,12 @@ const chatRoom = {
             const kept = item.viewOnceFile || null;
             this.post('openViewOnce', { chatRoomId: this.roomId, eventSeq: item.eventSeq }).then((json) => {
                 if (json.errors || !json.chatAttachmentId) { moqui.notifyMessages([{ type: 'warning', message: json.errors || t('This view-once photo is no longer here') }]); return; }
-                const url = this.url('viewOnceFile') + '?chatAttachmentId=' + encodeURIComponent(json.chatAttachmentId);
+                // a POST with the session token: each download is counted (3 at most), so no GET another site could start
+                const form = new FormData();
+                form.append('chatAttachmentId', json.chatAttachmentId);
+                if (moqui.sessionToken) form.append('moquiSessionToken', moqui.sessionToken);
                 const type = kept && kept.contentType ? kept.contentType : json.contentType;
-                const fetched = fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then((response) => {
+                const fetched = fetch(this.url('viewOnceFile'), { method: 'POST', body: form, credentials: 'same-origin', cache: 'no-store' }).then((response) => {
                     if (!response.ok) throw new Error('status ' + response.status);
                     return response.arrayBuffer();
                 }).then((data) => (this.sealed && kept && kept.sealed ? moqui.crypto.decryptFile(data, kept.sealed) : data));
@@ -12460,6 +12463,13 @@ module.exports = {
     },
     computed: {
         params() { return this.$root.currentParameters || {}; },
+        // what an agent is told of this page with each message: where in the room it is and that a text waits there. The room is
+        // not named, as the page cannot tell one that is kept from agents; of an encrypted one nothing is told
+        contextState() {
+            const room = this.simOpen ? null : this.rooms.find((one) => one.chatRoomId === this.roomId);
+            if (!room || room.encrypted) return {};
+            return { thread: this.thread || '', unsentText: this.drafts[this.roomId] ? 'yes' : '' };
+        },
         // the room open is a SIM thread on the phone
         simOpen() { return !!(moqui.chat && moqui.chat.sim && moqui.chat.sim.isRoomId(this.roomId)); },
         // the SIM thread open: its row, or the new thread of a compose
@@ -13353,6 +13363,7 @@ module.exports = {
                 const { resolveComponent: _resolveComponent, createVNode: _createVNode, toDisplayString: _toDisplayString, createElementVNode: _createElementVNode, renderList: _renderList, Fragment: _Fragment, openBlock: _openBlock, createElementBlock: _createElementBlock, normalizeClass: _normalizeClass, withCtx: _withCtx, createTextVNode: _createTextVNode, resolveDirective: _resolveDirective, createBlock: _createBlock, withDirectives: _withDirectives, createCommentVNode: _createCommentVNode, withKeys: _withKeys, withModifiers: _withModifiers, vShow: _vShow, normalizeStyle: _normalizeStyle } = Vue
 
                 return function render(_ctx, _cache) {
+                  const _component_m_screen_context = _resolveComponent("m-screen-context")
                   const _component_m_avatar = _resolveComponent("m-avatar")
                   const _component_q_icon = _resolveComponent("q-icon")
                   const _component_q_item_section = _resolveComponent("q-item-section")
@@ -13388,6 +13399,7 @@ module.exports = {
                       class: "m-chat row no-wrap",
                       style: _normalizeStyle({height: _ctx.height + 'px'})
                     }, [
+                      _createVNode(_component_m_screen_context, { state: _ctx.contextState }, null, 8, ["state"]),
                       _withDirectives(_createElementVNode("div", {
                         class: _normalizeClass(["column no-wrap m-chat-rail", _ctx.railSections ? 'm-chat-rail-sections' : '']),
                         style: _normalizeStyle(_ctx.stacked ? 'width:100%' : 'width:300px;min-width:300px')
@@ -15019,6 +15031,7 @@ module.exports = {
 
                   return (_openBlock(), _createElementBlock("div", {
                     class: _normalizeClass(["column no-wrap relative-position", _ctx.useBubbles ? 'm-chat-phone' : '']),
+                    "data-ai-opt-out": _ctx.sealed ? 'section' : null,
                     style: {"height":"100%","min-height":"0"},
                     onDragover: _withModifiers(_ctx.onDragOver, ["prevent"]),
                     onDragleave: _withModifiers($event => (_ctx.dragOver = false), ["self"]),
@@ -19112,6 +19125,7 @@ module.exports = {
                     }, 8, ["modelValue", "onUpdate:modelValue", "title"]),
                     _createVNode(_component_q_dialog, {
                       "model-value": _ctx.onceView.open,
+                      "data-ai-opt-out": "section",
                       maximized: "",
                       "transition-show": "fade",
                       "transition-hide": "fade",
@@ -19983,7 +19997,7 @@ module.exports = {
                       "onUpdate:modelValue": $event => ((_ctx.scheduledBox.open) = $event),
                       room: _ctx.self
                     }, null, 8, ["modelValue", "onUpdate:modelValue", "room"])
-                  ], 42, ["onDragover", "onDragleave", "onDrop"]))
+                  ], 42, ["data-ai-opt-out", "onDragover", "onDragleave", "onDrop"]))
                 }
             })();
             delete target.template;
@@ -24819,7 +24833,7 @@ module.exports = {
         // the file's script as it is (not indented: a template string in it keeps its text)
         const returned = (function (exports) {
 const DAY = 86400000;
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 const fill = (text, values) => String(text).replace(/\{(\w+)\}/g, (match, key) => (values[key] == null ? '' : String(values[key])));
 // the thread changes the desktop client's outbox keeps while the server is out of reach (src/client/outbox.rs MAIL_ACTIONS)
 const QUEUED_ACTIONS = ['read', 'unread', 'flag', 'unflag', 'archive', 'unarchive', 'move', 'trash'];
@@ -32273,7 +32287,7 @@ module.exports = {
         const define = moqui.define;
         // the file's script as it is (not indented: a template string in it keeps its text)
         const returned = (function (exports) {
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 let composeCount = 0;
 // whether the user has a drive for Attach from Files, asked once per transition URL (pickerData checkOnly)
 const driveChecks = {};
@@ -34649,7 +34663,7 @@ module.exports = {
         const define = moqui.define;
         // the file's script as it is (not indented: a template string in it keeps its text)
         const returned = (function (exports) {
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 module.exports = {
     name: 'Call',
     computed: {
@@ -34689,7 +34703,7 @@ module.exports = {
         const define = moqui.define;
         // the file's script as it is (not indented: a template string in it keeps its text)
         const returned = (function (exports) {
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 // a line's key for the line select: sim:<subId>, number:<number>, moqui
 const lineKeyOf = (line) => (line.kind === 'sim' ? 'sim:' + line.subId : line.kind === 'number' ? 'number:' + (line.number || '') : 'moqui');
 const KEYS = [['1', ''], ['2', 'ABC'], ['3', 'DEF'], ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'], ['7', 'PQRS'], ['8', 'TUV'], ['9', 'WXYZ'],
@@ -35367,7 +35381,7 @@ module.exports = {
         const define = moqui.define;
         // the file's script as it is (not indented: a template string in it keeps its text)
         const returned = (function (exports) {
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 module.exports = {
     name: 'ChatDevices',
     data() {
@@ -35692,6 +35706,7 @@ module.exports = {
                             }, [
                               _createElementVNode("div", { class: "text-body2" }, _toDisplayString(_ctx.t('Your recovery key. Keep it somewhere safe, apart from this browser: it is shown once, and without it a new device cannot read older encrypted messages.')), 1),
                               _createElementVNode("div", {
+                                "data-ai-opt-out": "section",
                                 class: "text-mono text-weight-medium q-mt-xs m-chat-recovery-key",
                                 style: {"word-break":"break-all"}
                               }, _toDisplayString(_ctx.recoveryKey), 1),

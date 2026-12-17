@@ -43,6 +43,7 @@ JSON object per line. The exit status is 1 when there is an error and 0 otherwis
 - An attribute the schema does not define for the element is ignored.
 - A required attribute is missing.
 - The value is not one the attribute allows.
+- The attribute takes one of its listed values as written, so a ${} in it is not expanded.
 - The service does not register as written.
 
 The schemas are the framework's XSDs in `framework/xsd`; each element's documentation there says what it does. Schema
@@ -80,6 +81,22 @@ A name with `${}` in it is made at run time and is not checked. The last is a wa
 
 `condition`, `from`, `in-map` and other expression attributes, `${}` in text, and `<script>` bodies are JavaScript.
 Groovy idioms (`?.` on a map is fine, but `as`, `?:` with Groovy truth, closures with `->`) need the JavaScript form.
+
+## Agent tools
+A screen's tools for agents are its `agent-tool`, `agent-tool-include` and `agent-skill` elements, and those of its
+screen-extend files.
+
+- A tool that does not read as written is left out of its screen.
+- An include names a tool of the screen at its location.
+- A `document` is a parameter of a tool that changes that one document, and neither deletes nor sends.
+- A screen has at most 8 tools, which take at most 4,000 characters with its skill text.
+
+A tool is not named as a transition of its screen, which one authorization would name with it. The `document` is the page's
+or the call's to give, not one the screen sets. A warning about a script module says that some function of it deletes or
+sends: see that the tool does not reach that one.
+
+A `document` tool runs without asking again once the user allowed it for that document, so it is also held to it as it
+runs: what the check cannot see in a script fails there.
 
 ## Extending
 An upstream component (the framework, or any app or library of entities and services the site does not own) is not

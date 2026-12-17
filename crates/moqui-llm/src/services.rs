@@ -25,6 +25,7 @@ use moqui_lib::object::{is_empty, to_plain_string, Value};
 
 use moqui_db::sql::Condition;
 
+use super::approval::auto::{judge, results};
 use super::conf::{mask_secret, ReasoningLevel};
 use super::images;
 use super::provider::{self, CallOptions, Finish, Message, ModelRequest, Recorder, ToolSpec};
@@ -48,6 +49,7 @@ pub(crate) fn register(map: &mut BTreeMap<&'static str, RustServiceFn>) -> Resul
     rust_service!(map, check_quota)?;
     rust_service!(map, get_dashboard_totals)?;
     rust_service!(map, get_call_content)?;
+    rust_service!(map, check_conversation_closed)?;
     rust_service!(map, get_prompt_preview)?;
     rust_service!(map, start_agent_run)?;
     rust_service!(map, cancel_agent_run)?;
@@ -155,6 +157,7 @@ fn get_effective_config(_parameters: &Parameters, facade: &EntityFacade) -> Out 
         return Ok(BTreeMap::new());
     };
     let registry = llm.registry(facade);
+    let judges = judges(&registry);
     let endpoint_list = registry
         .endpoints
         .values()
@@ -214,9 +217,39 @@ fn get_effective_config(_parameters: &Parameters, facade: &EntityFacade) -> Out 
                         Err(unusable) => unusable.reason,
                     }),
                 ),
+                ("autoApprove", opt(judges.says.get(&conf.id))),
             ])
         })
         .collect();
+    let workers = {
+        let _authz = ExecutionContext::with_current(ExecutionContext::disable_authz);
+        super::run::model::worker_features(facade)?
+    };
+    let names = |ids: &std::collections::BTreeSet<String>| {
+        let names: Vec<&str> = ids.iter().map(String::as_str).collect();
+        Value::string(names.join(", "))
+    };
+    let workers_of = |feature: &str| workers.get(feature).map_or(Value::Null, |of| names(&of.workers));
+    // the features of worker agents that nothing binds are listed too: such a worker has its tier's model or its
+    // manager's
+    let unbound = workers
+        .iter()
+        .filter(|(feature, _)| !registry.bindings.contains_key(*feature))
+        .map(|(feature, of)| {
+            let tiers: Vec<&str> = of.tiers.iter().map(|tier| tier.as_str()).collect();
+            let model = if tiers.is_empty() {
+                "the manager's model".to_string()
+            } else {
+                format!("the first model of the agent's tier ({})", tiers.join(", "))
+            };
+            map([
+                ("featureId", Value::string(feature)),
+                ("source", Value::string("unbound")),
+                ("workers", names(&of.workers)),
+                ("managers", names(&of.managers)),
+                ("unboundModel", Value::string(model)),
+            ])
+        });
     let binding_list = registry
         .bindings
         .values()
@@ -232,6 +265,7 @@ fn get_effective_config(_parameters: &Parameters, facade: &EntityFacade) -> Out 
                     Value::string(if binding.conf.local_only { "Y" } else { "N" }),
                 ),
                 ("source", Value::string(binding.source.as_str())),
+                ("workers", workers_of(&binding.conf.feature)),
                 (
                     "resolvedModelId",
                     resolved
@@ -246,6 +280,7 @@ fn get_effective_config(_parameters: &Parameters, facade: &EntityFacade) -> Out 
                 ),
             ])
         })
+        .chain(unbound)
         .collect();
     let conf = llm.conf();
     let problems = conf
@@ -261,6 +296,7 @@ fn get_effective_config(_parameters: &Parameters, facade: &EntityFacade) -> Out 
         ("modelList", Value::List(model_list)),
         ("bindingList", Value::List(binding_list)),
         ("problemList", Value::List(problems)),
+        ("judgeNotice", opt(judges.notice.as_ref())),
         (
             "limits",
             map([
@@ -284,6 +320,49 @@ fn get_effective_config(_parameters: &Parameters, facade: &EntityFacade) -> Out 
             ]),
         ),
     ]))
+}
+
+/// What is known of each model as the judge of Auto-approve ([`results`]), and what is to be noticed of the one bound to it.
+#[derive(Default)]
+struct Judges {
+    says: BTreeMap<String, String>,
+    notice: Option<String>,
+}
+
+fn judges(registry: &registry::Registry) -> Judges {
+    let Some(results) = ExecutionContext::with_current(|ec| results::Results::read(ec.factory())) else {
+        return Judges::default();
+    };
+    let bound = registry.bindings.get(judge::FEATURE).map(|binding| &binding.conf);
+    let of = |model_id: &str| {
+        let model = registry.models.get(model_id)?.conf.clone();
+        let endpoint = registry.endpoints.get(&model.endpoint)?.conf.clone();
+        // at the level it is bound at, else the one an unbound judge has
+        let level = bound
+            .filter(|bound| bound.model == model_id)
+            .map_or(ReasoningLevel::Low, |bound| bound.reasoning);
+        let target = registry::Target {
+            endpoint,
+            model,
+            reasoning: level,
+            feature: None,
+            fell_back_from: None,
+        };
+        Some((results.of(&target, level), target, level))
+    };
+    let says = registry
+        .models
+        .keys()
+        .filter_map(|id| Some((id.clone(), of(id)?.0 .1)))
+        .collect();
+    let notice = bound.and_then(|bound| {
+        let ((state, _), target, level) = of(&bound.model)?;
+        (state != results::State::Passed).then(|| {
+            let told = results::told(&results, &target, level);
+            format!("Auto-approve: {}", told["text"].as_str().unwrap_or_default())
+        })
+    });
+    Judges { says, notice }
 }
 
 /// The target of `modelId` (or of `endpointId`'s first model), or an error message and `None`.
@@ -672,7 +751,7 @@ fn probe_one(
             }
         }
         "vision" => match images::probe::not_asked(target) {
-            Some(why) => (None, why.to_string()),
+            Some(why) => (None, why),
             None => images::probe::judge(&call(&images::probe::request()), target),
         },
         other => (None, format!("there is no probe for {other}")),
@@ -1041,10 +1120,16 @@ fn get_dashboard_totals(_parameters: &Parameters, facade: &EntityFacade) -> Out 
                 Value::string(RunState::AuthRequired.status_id()),
             ],
         ))
-        // one that waits for a command is at work
+        // one that waits for a command or the user's page is at work
         .condition(Condition::or(vec![
             Condition::is_null("pauseKindEnumId"),
-            Condition::not_equals("pauseKindEnumId", Value::string(crate::tools::PauseKind::Wait.enum_id())),
+            Condition::and(
+                crate::tools::PauseKind::ALL
+                    .into_iter()
+                    .filter(|kind| kind.goes_on_alone())
+                    .map(|kind| Condition::not_equals("pauseKindEnumId", Value::string(kind.enum_id())))
+                    .collect(),
+            ),
         ]))
         .count()?;
     Ok(out([
@@ -1054,6 +1139,16 @@ fn get_dashboard_totals(_parameters: &Parameters, facade: &EntityFacade) -> Out 
         ("runsWaiting", Value::I64(runs_waiting)),
         ("runsFailedToday", Value::I64(runs_failed)),
     ]))
+}
+
+/// Why an agent on a model elsewhere reads nothing of a conversation that keeps to local ones ([`super::run::wall`]).
+pub(crate) const CLOSED: &str = "This conversation keeps to local models, and the agent that asks does not.";
+
+/// `check#ConversationClosed`: whether a conversation is closed to the agent run this is called for
+/// ([`super::run::wall::closed`]); never to a person.
+fn check_conversation_closed(parameters: &Parameters, facade: &EntityFacade) -> Out {
+    let closed = text(parameters, "conversationId").is_some_and(|id| super::run::wall::closed(facade, &id));
+    Ok(out([("closed", Value::Bool(closed))]))
 }
 
 /// `get#LlmCallContent`: the request and response of a call for its own user, or for a user with AgentAudit, whose
@@ -1079,6 +1174,18 @@ fn get_call_content(parameters: &Parameters, facade: &EntityFacade) -> Out {
         ]));
     };
     let owner = super::text_of(&row, "userId");
+    let closed = match super::text_of(&row, "agentRunId") {
+        Some(run_id) => super::run::load_run(facade, &run_id)?
+            .is_some_and(|run| super::run::wall::closed(facade, &run.conversation_id)),
+        None => false,
+    };
+    if closed {
+        return Ok(out([
+            ("contentShown", Value::Bool(false)),
+            ("audited", Value::Bool(false)),
+            ("reason", Value::string(CLOSED)),
+        ]));
+    }
     let own = viewer.is_some() && owner == viewer;
     let audit = !own && viewer.is_some() && moqui_core::user::has_permission("AgentAudit").unwrap_or(false);
     if !own && !audit {
@@ -1097,7 +1204,7 @@ fn get_call_content(parameters: &Parameters, facade: &EntityFacade) -> Out {
         log.set("auditorUserId", opt(viewer.as_ref()));
         log.set("targetUserId", opt(owner.as_ref()));
         log.set("callId", Value::string(&call_id));
-        log.set("runId", opt(super::text_of(&row, "runId")));
+        log.set("agentRunId", opt(super::text_of(&row, "agentRunId")));
         log.set(
             "reason",
             Value::string(text(parameters, "reason").unwrap_or_else(|| "the content of an LLM call".to_string())),
@@ -1153,19 +1260,18 @@ fn get_prompt_preview(parameters: &Parameters, facade: &EntityFacade) -> Out {
         .unwrap_or_default();
     let registry = llm.registry(facade);
     let model_id = text(parameters, "modelId");
-    let feature = super::text_of(&agent, "featureId").unwrap_or_else(|| "assist".to_string());
-    let tier = super::text_of(&agent, "tier").and_then(|tier| super::conf::Tier::parse(&tier));
+    // the model it would run on now, for an agent that is only a worker its first manager's way
     let resolved = match &model_id {
-        Some(model_id) => registry.resolve_model(model_id, ReasoningLevel::None),
-        None => registry.resolve(&registry::Want {
-            feature: Some(&feature),
-            tier,
-            ..registry::Want::default()
-        }),
+        Some(model_id) => Some(registry.resolve_model(model_id, ReasoningLevel::None)),
+        None => super::run::model::ways(&registry, facade, &super::run::AgentDef::of(&agent))?
+            .into_iter()
+            .next()
+            .map(|way| way.target),
     };
     let target = match resolved {
-        Ok(target) => Some(target),
-        Err(error) => {
+        None => None,
+        Some(Ok(target)) => Some(target),
+        Some(Err(error)) => {
             message(
                 format!("No model resolves, so the defaults are used: {error}"),
                 "warning",
@@ -1582,6 +1688,10 @@ fn get_agent_run_events(parameters: &Parameters, facade: &EntityFacade) -> Out {
         add_error(format!("there is no agent run {run_id}"));
         return Ok(BTreeMap::new());
     };
+    if super::run::wall::closed(facade, &run.conversation_id) {
+        add_error(CLOSED);
+        return Ok(BTreeMap::new());
+    }
     let events = super::run::events::stored_after(facade, &run_id, after, 1000)?;
     let last = events.last().map_or(after, |event| event.seq);
     Ok(out([
@@ -1631,6 +1741,7 @@ fn decide_agent_approval(parameters: &Parameters, _facade: &EntityFacade) -> Out
                 .map(moqui_lib::json::to_json),
         },
         Some("reject") => Decision::Reject {
+            pasted: Vec::new(),
             feedback: text(parameters, "feedback").unwrap_or_default(),
         },
         Some("edit") => Decision::Edit,
@@ -1654,13 +1765,37 @@ fn decide_agent_approval(parameters: &Parameters, _facade: &EntityFacade) -> Out
     }
 }
 
+/// Whether the approval of `user_id` is of a conversation closed to the agent this is called for
+/// ([`super::run::wall::closed`]).
+fn approval_closed(facade: &EntityFacade, approval_id: &str, user_id: &str) -> Result<bool, moqui_lib::error::Error> {
+    super::run::quietly(|| {
+        let Some(view) = super::approval::load_for_owner(facade, approval_id, user_id)? else {
+            return Ok(false);
+        };
+        let run = super::run::load_run(facade, &view.run_id)?;
+        // with its run gone, what it kept to is not known: an agent reads none of it
+        Ok(run.map_or_else(
+            || {
+                ExecutionContext::with_current(|ec| ec.agent_origin())
+                    .flatten()
+                    .is_some()
+            },
+            |run| super::run::wall::closed(facade, &run.conversation_id),
+        ))
+    })
+}
+
 /// `preview#AgentApproval`: the effects of one of the current user's pending approvals, run in the sim; another
 /// user's is not found.
-fn preview_agent_approval(parameters: &Parameters, _facade: &EntityFacade) -> Out {
+fn preview_agent_approval(parameters: &Parameters, facade: &EntityFacade) -> Out {
     let (Some(user_id), Some(factory)) = (agent_user(), factory()) else {
         return Ok(BTreeMap::new());
     };
     let approval_id = text(parameters, "approvalId").unwrap_or_default();
+    if approval_closed(facade, &approval_id, &user_id)? {
+        add_error(CLOSED);
+        return Ok(BTreeMap::new());
+    }
     match super::approval::preview::preview_approval(&factory, &approval_id, &user_id) {
         Ok(preview) => Ok(out([("preview", moqui_lib::json::from_json(&preview))])),
         Err(error) => {
@@ -1677,6 +1812,10 @@ fn get_agent_approval(parameters: &Parameters, facade: &EntityFacade) -> Out {
     };
     let approval_id = text(parameters, "approvalId").unwrap_or_default();
     let _authz = ExecutionContext::with_current(ExecutionContext::disable_authz);
+    if approval_closed(facade, &approval_id, &user_id)? {
+        add_error(CLOSED);
+        return Ok(BTreeMap::new());
+    }
     match super::approval::load_for_owner(facade, &approval_id, &user_id)? {
         Some(view) => {
             let mut card = view.to_json();

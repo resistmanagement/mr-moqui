@@ -259,6 +259,19 @@ impl Session {
         found
     }
 
+    /// What the screen shows, by name: the state of each `context` of the levels shown, the leaf's over its parents'.
+    pub(super) fn screen_state(&self) -> BTreeMap<String, String> {
+        let mut found = BTreeMap::new();
+        for model in self.nav.models() {
+            crate::model::walk(&model.c, &mut |node| {
+                if let Node::Context { state, .. } = node {
+                    found.extend(state.clone());
+                }
+            });
+        }
+        found
+    }
+
     /// The record of the screen shown is posted once for each record and screen (`/apps/recentRecord`, which keeps it for an
     /// app home's `recent-records`, as the browser's shell posts it): the screen's path under the apps root and its
     /// parameters, the client's own state left out.
@@ -1556,6 +1569,7 @@ impl Session {
                 id: "text/body".to_string(),
                 text: crate::model::clean_text(&text),
                 style: "pre".to_string(),
+                tone: String::new(),
             };
             self.set_extra(TEXT, "Export as text", vec![node]);
             self.show_extra(TEXT);

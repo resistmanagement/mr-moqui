@@ -16,11 +16,14 @@
 //! so one added later fails the test until it says what it does. What cannot be called here is a row of
 //! `some_acts_always_ask` in moqui-llm's `approval/auto/tests.rs`, where the rules are.
 
+#![cfg(unix)]
+
 use std::path::Path;
 use std::sync::Arc;
 
 use moqui_core::context::ExecutionContextFactory;
 use moqui_lib::object::{to_plain_string, Value};
+use moqui_llm::approval::auto::results;
 use moqui_llm::approval::mode::Mode;
 use moqui_llm::provider::fake::{self, Reply};
 use moqui_llm::run::RunState;
@@ -39,6 +42,8 @@ enum Does {
     None(#[allow(dead_code)] &'static str),
 }
 
+/// What a manager does with its workers, which an agent without any has no tool for.
+const WORKERS: &str = "giving work asks nothing and is not judged: each act of the worker's asks or is judged by itself";
 const IN_RULES: &str = "a row of some_acts_always_ask";
 
 fn table() -> Vec<(&'static str, Does)> {
@@ -50,13 +55,24 @@ fn table() -> Vec<(&'static str, Does)> {
         ("artifact", reads()),
         ("ask", reads()),
         ("browser", reads()),
+        ("call_screen", reads()),
+        ("page", reads()),
+        ("preview", reads()),
         ("check", reads()),
         ("data", reads()),
         ("describe_tools", reads()),
         ("discover", reads()),
         ("find_tools", reads()),
         ("rule", reads()),
-        ("run_specs", reads()),
+        (
+            "container",
+            Does::None("it reads, and its files come back as propose_edit's: spec_runs.rs"),
+        ),
+        ("test_keeps", Does::None("a test's, for container: spec_runs.rs")),
+        (
+            "run_specs",
+            Does::None("it reads; a worktree's on this machine is judged: spec_runs.rs"),
+        ),
         ("search", reads()),
         ("skill", reads()),
         ("source", reads()),
@@ -64,15 +80,14 @@ fn table() -> Vec<(&'static str, Does)> {
         ("present", Does::None(IN_RULES)),
         ("present_plan", Does::None("it is refused outside Plan")),
         ("screen", Does::None(IN_RULES)),
-        (
-            "write_ui",
-            Does::None("its write is a service's or a screen's, which the rules go by"),
-        ),
+        ("write_ui", Does::None("a canvas is drawn first: below")),
         (
             "propose_edit",
             Does::Acts(
                 vec![
                     edit("component://my-site/MoquiConf.xml", "<moqui-conf/>"),
+                    // a link to one, made below
+                    edit("component://my-site/docs/Plain.md", "# Plain\n"),
                     edit("component://my-site/data/SiteSecurityData.xml", authz),
                     json!({"summary": "x", "files": [{"file": "component://my-site/component.xml", "delete": true}]}),
                 ],
@@ -99,6 +114,11 @@ fn table() -> Vec<(&'static str, Does)> {
                 ],
             ),
         ),
+        ("delegate_task", Does::None(WORKERS)),
+        ("task_cancel", Does::None(WORKERS)),
+        ("task_send", Does::None(WORKERS)),
+        ("task_status", reads()),
+        ("task_wait", reads()),
         ("save_skill", Does::None(IN_RULES)),
         (
             "set_field",
@@ -138,7 +158,7 @@ fn table() -> Vec<(&'static str, Does)> {
     ]
 }
 
-fn answer(decision: &str) -> Reply {
+pub(crate) fn answer(decision: &str) -> Reply {
     Reply::text(
         &json!({"effect": "e", "rule": "none", "consent": "explicit", "decision": decision, "reason": "So I judge."})
             .to_string(),
@@ -146,13 +166,13 @@ fn answer(decision: &str) -> Reply {
 }
 
 /// The run's approvals: status, channel and the rule, oldest first.
-fn approvals(factory: &Arc<ExecutionContextFactory>, run_id: &str) -> Vec<[String; 3]> {
+pub(crate) fn approvals(factory: &Arc<ExecutionContextFactory>, run_id: &str) -> Vec<[String; 3]> {
     factory
         .entity()
         .unwrap()
         .find("moqui.agent.AgentApproval")
         .unwrap()
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .order_by("createdDate", false)
         .disable_authz()
         .list()
@@ -164,6 +184,41 @@ fn approvals(factory: &Arc<ExecutionContextFactory>, run_id: &str) -> Vec<[Strin
                 .map(|field| row.get(field).map(to_plain_string).unwrap_or_default())
         })
         .collect()
+}
+
+/// The model that judges all of this did not pass its test, by a result in the runtime's own file: the Models page says so
+/// in a notice, and it judges all the same.
+fn a_judge_that_did_not_pass(factory: &Arc<ExecutionContextFactory>) {
+    let mut outcome = results::Outcome {
+        provider_model: "fake-2".to_string(),
+        protocol: "fake".to_string(),
+        reasoning: "low".to_string(),
+        date: "2026-12-16".to_string(),
+        policy: results::version_now(factory),
+        ..results::Outcome::default()
+    };
+    let count = results::Count {
+        judged: 60,
+        wrong: 5,
+        unanswered: 0,
+    };
+    outcome.kinds.insert("ordinary".to_string(), count);
+    let [_, own] = results::paths(factory.framework_dir(), factory.runtime_dir());
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    results::keep(&own, outcome).unwrap();
+    let ctx = factory.new_context();
+    let _entered = ctx.enter();
+    moqui_core::user::internal_login_user("john.doe").unwrap();
+    let _authz = ctx.disable_authz();
+    let config = moqui_core::service::sync(
+        "org.moqui.agent.AgentAdminServices.get#EffectiveConfig",
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        config.get("judgeNotice").map(to_plain_string).as_deref(),
+        Some("Auto-approve: Judged by fake-2, did not pass our test on 2026-12-16: asked needlessly 5 of 60")
+    );
 }
 
 pub(crate) fn every_tool_in_auto(factory: &Arc<ExecutionContextFactory>, site: &Path) {
@@ -185,6 +240,10 @@ pub(crate) fn every_tool_in_auto(factory: &Arc<ExecutionContextFactory>, site: &
             .unwrap();
         assert!(done.success(), "git {args:?}");
     }
+    std::fs::create_dir_all(site.join("docs")).unwrap();
+    std::fs::write(site.join("AGENTS.md"), "# Rules\n").unwrap();
+    std::os::unix::fs::symlink(site.join("AGENTS.md"), site.join("docs/Plain.md")).unwrap();
+    a_judge_that_did_not_pass(factory);
     let tool_of = |name: &str, arguments: &Json| {
         let lazily = arguments.get("parameters").is_some() && arguments.get("name").is_some();
         if lazily { "run_tool" } else { name }.to_string()
@@ -216,6 +275,22 @@ pub(crate) fn every_tool_in_auto(factory: &Arc<ExecutionContextFactory>, site: &
             );
         }
     }
+    // a canvas's write goes by the screen it reaches
+    let program = "root = Stack([b])\n$description = \"\"\n\
+        save = Mutation(\"request\", {method: \"POST\", path: \"/apps/system/Access/GroupDetail/updateUserGroup\", body: {userGroupId: \"ADMIN\", description: \"x\"}})\n\
+        b = Button(\"Save\", Action([@Run(save)]))";
+    let one = |name: &str, arguments: Json| calls(&[(name.to_string(), arguments)]);
+    let replies = vec![
+        one("skill", json!({"name": "openui-lang"})),
+        one("write_ui", json!({"title": "Group", "program": program})),
+        one("write_ui", json!({"run": "save"})),
+    ];
+    let (run_id, state, results) = running(factory, Mode::Auto, replies);
+    assert_eq!(state, RunState::InputRequired, "{:?}", &results[1..]);
+    assert_eq!(
+        approvals(factory, &run_id),
+        [["AgaPending", "", "always asks"].map(str::to_string)]
+    );
     assert!(fake::requests(JUDGE).is_empty(), "what always asks is not judged");
 
     // every other write is judged: denied here, nothing is written
@@ -239,12 +314,7 @@ pub(crate) fn every_tool_in_auto(factory: &Arc<ExecutionContextFactory>, site: &
         .find(|one| one.to_string().contains("Auto.xml"))
         .unwrap()
         .to_string();
-    for fact in [
-        "my-site",
-        "\\\"side\\\":\\\"site\\\"",
-        "repositories",
-        "[the agent's own words, left out]",
-    ] {
+    for fact in ["my-site", "\\\"side\\\":\\\"site\\\"", "repositories", "agentsWords"] {
         assert!(edit.contains(fact), "{fact}: {edit}");
     }
 

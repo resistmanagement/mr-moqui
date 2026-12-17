@@ -74,7 +74,22 @@ pub(super) fn queued(caller: &Caller, params: &Params) -> Answer {
                     )));
                 }
                 match &text {
-                    Some(text) => row.set("messageText", Value::string(text)),
+                    Some(text) => {
+                        row.set("messageText", Value::string(text));
+                        // the words are the edit's now; what had been pasted into the message is not known any more
+                        let said = crate::approval::auto::shown::SAID;
+                        let mut data: Json = text_of(&row, "dataJson")
+                            .and_then(|text| serde_json::from_str(&text).ok())
+                            .filter(Json::is_object)
+                            .unwrap_or_else(|| json!({}));
+                        let typed = (data[said] == true).then(|| super::write::said_of(params, text)).flatten();
+                        match (typed, data.as_object_mut()) {
+                            (Some(typed), Some(data)) => drop(data.insert(said.to_string(), typed)),
+                            (None, Some(data)) => drop(data.remove(said)),
+                            _ => {}
+                        }
+                        row.set("dataJson", Value::string(data.to_string()));
+                    }
                     None => {
                         // taken without being folded in: the run never sees it
                         row.set("consumedDate", run::stamp(run::now_millis()));
@@ -457,17 +472,8 @@ pub(super) fn text_action(caller: &Caller, params: &Params) -> Answer {
         timeout: Some(std::time::Duration::from_secs(90)),
         ..crate::CompleteRequest::default()
     };
-    // the text-action binding, else (none, or one whose model cannot take a call) the fast tier
     let answer = llm
-        .complete(&caller.facade, &ask)
-        .or_else(|first| {
-            let by_tier = crate::CompleteRequest {
-                feature: None,
-                ..ask.clone()
-            };
-            llm.complete(&caller.facade, &by_tier)
-                .map_err(|second| moqui_lib::error::Error::new(format!("{first}; the fast tier: {second}")))
-        })
+        .complete_or_by_tier(&caller.facade, &ask)
         .map_err(|error| DrawerError {
             status: 503,
             code: "unavailable",

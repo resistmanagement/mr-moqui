@@ -34,7 +34,7 @@ const asUser = (username, body) => {
 function removeAll() {
     ec.artifactExecution.disableAuthz()
     ec.entity.find("moqui.agent.AgentDefinition").condition("agentId", AGENT).deleteAll()
-    ec.entity.find("moqui.agent.AgentRemoteEndpoint").condition("endpointId", ENDPOINT).deleteAll()
+    ec.entity.find("moqui.agent.AgentRemoteEndpoint").condition("remoteEndpointId", ENDPOINT).deleteAll()
     ec.entity.find("moqui.security.UserGroupMember").condition("userGroupId", GROUP).deleteAll()
     ec.entity.find("moqui.security.UserGroupPermission").condition("userGroupId", GROUP).deleteAll()
     ec.entity.find("moqui.security.UserGroup").condition("userGroupId", GROUP).deleteAll()
@@ -141,7 +141,7 @@ feature("System › LLM › Agents › Agent renders the agent and a routine mem
     when() {
         ec.artifactExecution.disableAuthz()
         try {
-            ec.entity.makeValue("moqui.agent.AgentRemoteEndpoint").setFields({endpointId: ENDPOINT, kindEnumId: "ArekRoutine",
+            ec.entity.makeValue("moqui.agent.AgentRemoteEndpoint").setFields({remoteEndpointId: ENDPOINT, kindEnumId: "ArekRoutine",
                 url: "https://api.anthropic.com/v1/claude_code/routines/trig_spec/fire"}, true, null, null).createOrUpdate()
             ec.entity.find("moqui.agent.AgentDefinition").condition("agentId", AGENT).updateAll({remoteEndpointId: ENDPOINT})
         } finally { ec.artifactExecution.enableAuthz() }
@@ -160,11 +160,34 @@ feature("System › LLM › Agents › Agent renders the agent and a routine mem
     then({errors, output, stamp, savedErrors, after}) {
         errors == ""
         output.includes("Constitution domains") && output.includes("Runs as")
+        output.includes("Model now") && output.includes("on its own")
         output.includes("Fresh")
         // a routine member: the .mcp.json to commit, its key left to the environment, and the saved prompt
         output.includes("Routine setup") && output.includes("MOQUI_MCP_KEY") && output.includes("/mcp")
         output.includes("routine-fire-payload")
         stamp != ""
         savedErrors == "" && after.agentName == "Saved from the form"
+    }
+})
+
+feature("System › LLM › Models binds a worker agent's feature once a model is picked, and not before", {
+    when() {
+        const bind = (parameters) => {
+            const saved = ec.screen.makeTest().rootScreen(systemRoot).render("Llm/Models/ModelList/storeBinding",
+                Object.assign({featureId: "spec-explore"}, parameters), "post")
+            const errors = Array.from(saved.errorMessages || []).join(" | ")
+            ec.message.clearErrors()
+            const row = ec.entity.find("moqui.llm.LlmFeatureBinding").condition("featureId", "spec-explore").disableAuthz().one()
+            return {errors, modelId: row && row.modelId}
+        }
+        try {
+            return {none: bind({modelId: "", reasoningLevel: "low"}), picked: bind({modelId: "default", reasoningLevel: "low"})}
+        } finally {
+            ec.entity.find("moqui.llm.LlmFeatureBinding").condition("featureId", "spec-explore").disableAuthz().deleteAll()
+        }
+    },
+    then({none, picked}) {
+        none.errors.includes("Pick the model") && !none.modelId
+        picked.errors == "" && picked.modelId == "default"
     }
 })

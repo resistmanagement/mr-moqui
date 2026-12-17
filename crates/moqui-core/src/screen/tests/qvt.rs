@@ -189,6 +189,10 @@ fn the_screen_context_and_the_shell_providers() {
         out.contains(r#"<m-screen-context record-entity="moqui.test.Order"></m-screen-context>"#),
         "{out}"
     );
+    assert!(
+        out.contains(r#"<m-screen-context :state="{'unsaved':2,'order':'SO10023','none':null}"></m-screen-context>"#),
+        "{out}"
+    );
     for provider in ["quick-create", "QuickNote", "palette", "Records", "g l"] {
         assert!(!out.contains(provider), "{provider} in {out}");
     }
@@ -320,7 +324,8 @@ fn a_nav_card_is_one_link_with_its_text_links() {
         (
             "html-print",
             vec![
-                r#"<div class="nav-card"><span class="nav-card-title">Orders</span>: Find {{x}} &amp; open orders</div>"#,
+                // the print document is HTML (a PDF's Chromium reads the reference as the brace)
+                r#"<div class="nav-card"><span class="nav-card-title">Orders</span>: Find &#123;&#123;x}} &amp; open orders</div>"#,
                 r#"<div class="nav-card"><span class="nav-card-title">Late</span></div>"#,
             ],
         ),
@@ -739,6 +744,174 @@ fn request_text_that_looks_like_an_interpolation_is_not_one() {
         out.contains("<span class=\"text-inline\">&#123;&#123;literal}}</span>"),
         "{out}"
     );
+}
+
+/// The errors standing after a section's or a screen's actions are written in place of its widgets, and they quote what
+/// the request sent, so a `{{ }}` in a parameter is text there and not an expression of the page's template.
+#[test]
+fn a_request_value_quoted_in_an_actions_error_is_not_an_interpolation() {
+    let dir = std::env::temp_dir().join(format!("moqui-qvt-action-error-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Root")).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(dir.join(path), text).unwrap();
+    let actions = r#"<actions><script>ec.message.addError('Value entered (' + when + ') is not a date')</script></actions>
+            <widgets><label text="inside"/></widgets>"#;
+    write(
+        "Root.xml",
+        r#"<screen require-authentication="false"><subscreens default-item="Section"/>
+            <widgets><subscreens-active/></widgets></screen>"#,
+    );
+    write(
+        "Root/Section.xml",
+        &format!(
+            r#"<screen require-authentication="false"><widgets>
+            <label text="before"/><section name="Dated">{actions}</section></widgets></screen>"#
+        ),
+    );
+    write(
+        "Root/Whole.xml",
+        &format!(r#"<screen require-authentication="false">{actions}</screen>"#),
+    );
+    let root = dir.join("Root.xml").to_string_lossy().into_owned();
+    let render = |mode: &str, path: &str| {
+        // a context of its own, as a request has: an error stands in the context it was added in
+        let context = ExecutionContextFactory::test_context();
+        make_render(context.factory())
+            .root_screen(root.clone())
+            .screen_path(path)
+            .render_mode(mode)
+            .parameters(BTreeMap::from([("when".to_string(), Value::string("<b>{{7*191}}"))]))
+            .render()
+            .unwrap_or_else(|err| panic!("{path}: {err}"))
+            .body_text()
+    };
+    for path in ["/Section.qvt", "/Whole.qvt"] {
+        let out = render("qvt", path);
+        assert!(!out.contains("inside"), "{path}: {out}");
+        assert!(
+            out.contains("Value entered (&lt;b&gt;&#123;&#123;7*191}}) is not a date"),
+            "{path}: {out}"
+        );
+        assert_compiles(&[path.to_string()], &[out]);
+    }
+    // an html page has the same text, where the reference reads as the brace it stands for
+    let html = render("html", "/Whole");
+    assert!(
+        html.contains("Value entered (&lt;b&gt;&#123;&#123;7*191}}) is not a date"),
+        "{html}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The other text the framework writes in place of widgets or around them in a qvt page is not an interpolation either: the
+/// title of a screen that is not offered, and a render-mode text with `encode="true"`, from a file or inline.
+#[test]
+fn the_framework_text_of_a_qvt_page_is_not_an_interpolation() {
+    let dir = std::env::temp_dir().join(format!("moqui-qvt-text-braces-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Root")).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(dir.join(path), text).unwrap();
+    write("Root/Asked.fancy", "asked for ${when}");
+    write(
+        "Root.xml",
+        r#"<screen require-authentication="false"><subscreens default-item="Text"/>
+            <widgets><subscreens-active/></widgets></screen>"#,
+    );
+    write(
+        "Root/Hidden.xml",
+        r#"<screen require-authentication="false" default-menu-title="Stock {{7*191}}">
+            <condition><expression>false</expression></condition><widgets><label text="inside"/></widgets></screen>"#,
+    );
+    let asked = dir.join("Root/Asked.fancy").to_string_lossy().into_owned();
+    write(
+        "Root/Text.xml",
+        &format!(
+            r#"<screen require-authentication="false"><widgets>
+            <render-mode><text type="qvt,html" location="{asked}" encode="true"/></render-mode>
+            <render-mode><text type="qvt,html" template="false" encode="true">inline {{{{7*191}}}}</text></render-mode>
+        </widgets></screen>"#
+        ),
+    );
+    let root = dir.join("Root.xml").to_string_lossy().into_owned();
+    let context = ExecutionContextFactory::test_context();
+    let render = |mode: &str, path: &str| {
+        make_render(context.factory())
+            .root_screen(root.clone())
+            .screen_path(path)
+            .render_mode(mode)
+            .parameters(BTreeMap::from([("when".to_string(), Value::string("<b>{{7*191}}"))]))
+            .render()
+            .unwrap_or_else(|err| panic!("{path}: {err}"))
+            .body_text()
+    };
+    let hidden = render("qvt", "/Hidden.qvt");
+    let text = render("qvt", "/Text.qvt");
+    for (out, expected) in [
+        (&hidden, "Stock &#123;&#123;7*191}} is not offered here."),
+        (&text, "asked for &lt;b&gt;&#123;&#123;7*191}}"),
+        (&text, "inline &#123;&#123;7*191}}"),
+    ] {
+        assert!(out.contains(expected), "{expected} in {out}");
+    }
+    assert_compiles(&["hidden".to_string(), "text".to_string()], &[hidden, text]);
+    // html has the same text, where the reference reads as the brace it stands for
+    assert!(render("html", "/Hidden").contains("Stock &#123;&#123;7*191}} is not offered here."));
+    let html = render("html", "/Text");
+    assert!(
+        html.contains("asked for &lt;b&gt;&#123;&#123;7*191}}") && html.contains("inline &#123;&#123;7*191}}"),
+        "{html}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Stored text that a screen's own qvt markup writes, through `WebUtilities.encodeHtml`, `sri.encodeHtml` or the escape
+/// of an `.html.fancy` template, is text in the page and not an expression of its Vue template, in the text between tags
+/// and in an attribute; a bound attribute's value, JSON for one, reads back as it was written.
+#[test]
+fn stored_text_a_screen_writes_in_its_qvt_markup_is_not_an_interpolation() {
+    let dir = std::env::temp_dir().join(format!("moqui-qvt-stored-braces-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(dir.join(path), text).unwrap();
+    write(
+        "Name.html.fancy",
+        r#"<span class="fancy" title="${name}">${name}</span>"#,
+    );
+    let fancy = dir.join("Name.html.fancy").to_string_lossy().into_owned();
+    write(
+        "Root.xml",
+        &format!(
+            r#"<screen require-authentication="false">
+            <actions><set field="name" value="&lt;b&gt;{{{{7*191}}}}"/><set field="item" from="{{label: name}}"/></actions>
+            <widgets><render-mode><text type="qvt"><![CDATA[<span class="web">${{WebUtilities.encodeHtml(name)}}</span>
+                <span class="sri" title="${{sri.encodeHtml(name)}}">${{sri.encodeHtml(name)}}</span>
+                <q-btn @click="pick(${{WebUtilities.encodeHtml(JSON.stringify(item))}})"></q-btn>]]></text></render-mode>
+            <render-mode><text type="qvt" location="{fancy}"/></render-mode></widgets></screen>"#
+        ),
+    );
+    let context = ExecutionContextFactory::test_context();
+    let out = make_render(context.factory())
+        .root_screen(dir.join("Root.xml").to_string_lossy().into_owned())
+        .screen_path("")
+        .render_mode("qvt")
+        .render()
+        .unwrap()
+        .body_text();
+    let stored = "&lt;b&gt;&#123;&#123;7*191}}";
+    for expected in [
+        format!("<span class=\"web\">{stored}</span>"),
+        format!("<span class=\"sri\" title=\"{stored}\">{stored}</span>"),
+        format!("<span class=\"fancy\" title=\"{stored}\">{stored}</span>"),
+        "@click=\"pick(&#123;&quot;label&quot;:&quot;&lt;b&gt;&#123;&#123;7*191}}&quot;})\"".to_string(),
+    ] {
+        assert!(out.contains(&expected), "{expected} in {out}");
+    }
+    assert_compiles(&["stored".to_string()], std::slice::from_ref(&out));
+    // compiled as the client compiles it, nothing is an interpolation and the bound JSON is as it was
+    let code = vue_check::compile_render(&compiler_script(), &format!("<div>{out}</div>")).unwrap();
+    assert!(!code.contains("toDisplayString"), "{code}");
+    assert!(code.contains(r#"pick({"label":"<b>{{7*191}}"})"#), "{code}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2480,4 +2653,259 @@ fn a_url_built_in_a_peek_render_does_not_carry_peek() {
     // the screen still reads it
     assert!(out.contains("compact: true"), "{out}");
     assert!(!out.contains("&amp;peek") && !out.contains("?peek"), "{out}");
+}
+
+/// `status-chip` (Big-Reviews1 5.1) writes every mode from one element: in qvt the tonal q-chip of its color, dense unless
+/// md, the text encoded (braces as references), with its id, icon, tooltip and class; a color that is not a color name is
+/// grey-7, so a row's value cannot break out of the class; a chip with no text or a false condition writes nothing. html is
+/// a span.status-chip with the color in data-color, html-print, text, csv and xml the text alone (csv and xml in the list's
+/// cells only), xlsx the text as the cell's value.
+#[test]
+fn a_status_chip_writes_its_text_and_color_in_every_mode() {
+    let out = render_mode("StatusChips", "", "qvt", &[]);
+    for expected in [
+        r#"<q-chip id="Headline" square class="q-ma-none m-tonal text-primary q-ml-sm" icon="sym_o_rocket_launch">Released<q-tooltip>Since Monday</q-tooltip></q-chip>"#,
+        r#"<q-chip dense square class="q-ma-none m-tonal text-negative">Overdue</q-chip>"#,
+        r#"<q-chip dense square class="q-ma-none m-tonal text-positive">Approved</q-chip>"#,
+        r#"<q-chip dense square class="q-ma-none m-tonal text-grey-7">On &#123;&#123;hold}} &amp; &lt;b&gt;</q-chip>"#,
+    ] {
+        assert!(out.contains(expected), "{expected} in {out}");
+    }
+    for absent in ["Hidden chip", "onclick", "text-info"] {
+        assert!(!out.contains(absent), "{absent} in {out}");
+    }
+    assert_compiles(&["StatusChips".to_string()], std::slice::from_ref(&out));
+
+    let html = render_mode("StatusChips", "", "html", &[]);
+    for expected in [
+        r#"<span id="Headline" class="status-chip q-ml-sm" data-color="primary" title="Since Monday">Released</span>"#,
+        r#"<span class="status-chip" data-color="negative">Overdue</span>"#,
+        r#"<span class="status-chip" data-color="positive">Approved</span>"#,
+        r#"<span class="status-chip" data-color="grey-7">On {{hold}} &amp; &lt;b&gt;</span>"#,
+    ] {
+        assert!(html.contains(expected), "{expected} in {html}");
+    }
+    assert!(!html.contains("Hidden chip") && !html.contains("onclick"), "{html}");
+    let print = render_mode("StatusChips", "", "html-print", &[]);
+    assert!(
+        print.contains(r#"<span class="status-chip">Released</span>"#),
+        "{print}"
+    );
+    assert!(
+        print.contains(r#"<span class="status-chip">On {{hold}} &amp; &lt;b&gt;</span>"#)
+            || print.contains("On &#123;&#123;hold}} &amp; &lt;b&gt;"),
+        "{print}"
+    );
+    let text = render_mode("StatusChips", "", "text", &[]);
+    for expected in ["Released", "Overdue", "Approved", "On {{hold}} & <b>"] {
+        assert!(text.contains(expected), "{expected} in {text}");
+    }
+    assert!(!text.contains("Hidden chip") && !text.contains("positive"), "{text}");
+    assert_eq!(
+        render_mode("StatusChips", "", "csv", &[]),
+        "\u{FEFF}Code,Status\nA,Approved\nB,On {{hold}} & <b>\nC,\n"
+    );
+    let xml = render_mode("StatusChips", "", "xml", &[]);
+    assert!(
+        xml.contains(r#"<RowListEntry code="A" statusText="Approved"/>"#),
+        "{xml}"
+    );
+    assert!(!xml.contains("Released"), "{xml}");
+    #[cfg(feature = "xlsx")]
+    {
+        use calamine::{Data, Reader};
+        let context = ExecutionContextFactory::test_context();
+        let output = make_render(context.factory())
+            .root_screen(render_dir().join("StatusChips.xml").to_string_lossy().into_owned())
+            .screen_path("")
+            .render_mode("xlsx")
+            .render()
+            .unwrap();
+        let mut book = calamine::open_workbook_auto_from_rs(std::io::Cursor::new(output.body)).unwrap();
+        let range = book.worksheet_range("RowList").unwrap();
+        assert_eq!(range.get_value((1, 1)), Some(&Data::String("Approved".to_string())));
+        assert_eq!(
+            range.get_value((2, 1)),
+            Some(&Data::String("On {{hold}} & <b>".to_string()))
+        );
+    }
+}
+
+/// A `status-chip` of a status reads what it does not say from the StatusItem: its description, and its color by
+/// get#StatusColors, the item's statusColor over the framework's guess from its words; a text and a color at the call win,
+/// and an id with no StatusItem is its own text in grey-7. The status id is the chip's data-status.
+#[test]
+fn a_status_chip_of_a_status_reads_its_description_and_color() {
+    let context = status_context();
+    let _entered = context.enter();
+    add_statuses(&context, "EntitySync", &[("ChipQueued", "5", "Queued", "info")], &[]);
+    let render = |mode: &str| -> String {
+        make_render(context.factory())
+            .root_screen(render_dir().join("status-chips.xml").to_string_lossy().into_owned())
+            .screen_path("")
+            .render_mode(mode)
+            .render()
+            .unwrap_or_else(|err| panic!("status-chips {mode}: {err}"))
+            .body_text()
+    };
+    let out = render("qvt");
+    for expected in [
+        r#"<q-chip dense square class="q-ma-none m-tonal text-primary" data-status="EsRunning">Running</q-chip>"#,
+        r#"<q-chip dense square class="q-ma-none m-tonal text-info" data-status="ChipQueued">Queued</q-chip>"#,
+        r#"<q-chip dense square class="q-ma-none m-tonal text-info" data-status="EsComplete">Synced</q-chip>"#,
+        r#"<q-chip dense square class="q-ma-none m-tonal text-grey-7" data-status="NoSuchStatus">NoSuchStatus</q-chip>"#,
+    ] {
+        assert!(out.contains(expected), "{expected} in {out}");
+    }
+    let text = render("text");
+    for expected in ["Running", "Queued", "Synced", "NoSuchStatus"] {
+        assert!(text.contains(expected), "{expected} in {text}");
+    }
+}
+
+/// Rows for the status tests of Big-Reviews1 5.1 in a status_context: a status, its sequence, its description and its seeded
+/// color in a type of the context, and the Default flow's transitions between them.
+pub(super) fn add_statuses(
+    context: &crate::context::ExecutionContext,
+    type_id: &str,
+    items: &[(&str, &str, &str, &str)],
+    moves: &[(&str, &str, &str)],
+) {
+    let _authz = context.disable_authz();
+    let facade = context.factory().entity().unwrap();
+    let create = |entity: &str, fields: &[(&str, &str)]| {
+        let mut value = facade.make_value(entity).unwrap();
+        for (name, field) in fields {
+            if !field.is_empty() {
+                value.set(*name, Value::string(*field));
+            }
+        }
+        value.create(&facade).unwrap();
+    };
+    for (id, sequence, description, color) in items {
+        create(
+            "moqui.basic.StatusItem",
+            &[
+                ("statusId", id),
+                ("statusTypeId", type_id),
+                ("sequenceNum", sequence),
+                ("description", description),
+                ("statusColor", color),
+            ],
+        );
+    }
+    for (from, to, name) in moves {
+        create(
+            "moqui.basic.StatusFlowTransition",
+            &[
+                ("statusFlowId", "Default"),
+                ("statusId", from),
+                ("toStatusId", to),
+                ("transitionName", name),
+            ],
+        );
+    }
+}
+
+/// The status-bar reads what a status means apart from the color it is shown in (Big-Reviews1 5.1): a cancelled status
+/// seeded grey-7 still ended badly, so its transition is the danger one and a cancelled record's bar has no stage done with
+/// Cancelled last; a status seeded warning whose words do not wait (Submitted) stays a stage, and one whose words do (On Hold)
+/// is off the stages and has not ended badly, even when it is seeded negative.
+#[test]
+fn a_status_bar_reads_cancelled_and_waiting_apart_from_the_seeded_color() {
+    let context = status_context();
+    let _entered = context.enter();
+    add_statuses(
+        &context,
+        "EntitySync",
+        &[
+            ("EsSubmitted", "3", "Submitted", "warning"),
+            ("EsOnHold", "3", "On Hold", "negative"),
+            ("EsCancelled", "99", "Cancelled", "grey-7"),
+        ],
+        &[
+            ("EsRunning", "EsCancelled", "Cancel"),
+            ("EsCancelled", "EsRunning", "Reopen"),
+            ("EsRunning", "EsOnHold", "Hold"),
+            ("EsOnHold", "EsRunning", "Resume"),
+        ],
+    );
+    let out = make_render(context.factory())
+        .root_screen(render_dir().join("status-cancelled.xml").to_string_lossy().into_owned())
+        .screen_path("")
+        .render_mode("qvt")
+        .render()
+        .unwrap_or_else(|err| panic!("status-cancelled: {err}"))
+        .body_text();
+    let bar = |id: &str| -> serde_json::Value {
+        let start = out
+            .find(&format!("<m-status-bar id=\"{id}\""))
+            .unwrap_or_else(|| panic!("{id} in {out}"));
+        let rest = &out[start..];
+        let at = rest.find(":bar=\"").unwrap() + 6;
+        let text = &rest[at..at + rest[at..].find('"').unwrap()];
+        serde_json::from_str(&text.replace('\'', "\"").replace("&amp;", "&")).unwrap()
+    };
+    let states = |value: &serde_json::Value| -> Vec<String> {
+        value["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stage| {
+                format!(
+                    "{}:{}",
+                    stage["statusId"].as_str().unwrap(),
+                    stage["state"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    let danger = |value: &serde_json::Value| -> Vec<String> {
+        value["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tr| tr["isDanger"] == true)
+            .map(|tr| tr["toStatusId"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let running = bar("Running");
+    assert_eq!(
+        states(&running),
+        [
+            "EsNotStarted:done",
+            "EsRunning:current",
+            "EsSubmitted:todo",
+            "EsComplete:todo"
+        ],
+        "{out}"
+    );
+    assert_eq!(danger(&running), ["EsCancelled", "EsOtherError"], "{out}");
+    let cancelled = bar("Cancelled");
+    assert_eq!(
+        states(&cancelled),
+        [
+            "EsNotStarted:todo",
+            "EsRunning:todo",
+            "EsSubmitted:todo",
+            "EsComplete:todo",
+            "EsCancelled:current"
+        ],
+        "{out}"
+    );
+    // held, though seeded negative: its words wait, so it is off the stages, shown where its sequence puts it, and Hold is
+    // no danger (an order on hold has not ended)
+    let held = bar("Held");
+    assert_eq!(
+        states(&held),
+        [
+            "EsNotStarted:done",
+            "EsRunning:done",
+            "EsSubmitted:done",
+            "EsOnHold:current",
+            "EsComplete:todo"
+        ],
+        "{out}"
+    );
+    assert!(danger(&held).is_empty(), "{out}");
 }

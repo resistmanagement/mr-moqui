@@ -26,7 +26,8 @@ use moqui_ml_meta::catalog::{CatalogEntry, Mode, OfferedSetting, SettingKind};
 use moqui_ml_meta::device::DeviceKind;
 use moqui_ml_meta::store::need::device_class;
 use moqui_ml_meta::store::Status;
-use moqui_ml_proto::types::PlanReport;
+use moqui_ml_proto::message::Hello;
+use moqui_ml_proto::types::{Fit, FitReport, PlanReport};
 use serde_json::Value as Json;
 
 use super::engine_side::Here;
@@ -171,6 +172,9 @@ pub fn plan_lines(plan: &PlanReport) -> Vec<String> {
         size_text(plan.cache),
         plan.kv_cache
     ));
+    if let Some(vision) = &plan.vision {
+        lines.push(format!("Images: {vision}"));
+    }
     lines
 }
 
@@ -249,6 +253,48 @@ pub fn helper_note(entry: &CatalogEntry, gpus: Option<&[&str]>, installed: &dyn 
         }
     }
     (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// The class of each GPU a helper's hello names, as family_order takes it.
+fn gpu_classes(hello: &Hello) -> Vec<&'static str> {
+    hello
+        .devices
+        .iter()
+        .filter_map(|device| device.kind.known().map(|kind| (kind, device.integrated == Some(true))))
+        .filter(|(kind, _)| *kind != DeviceKind::Cpu)
+        .filter_map(|(kind, integrated)| device_class(kind, integrated))
+        .collect()
+}
+
+/// Why catalog model `name` cannot run here now, at its settings: the helper has no GPU of its kind, or there is no room
+/// for it. The helper is started to ask, and nothing is loaded. `None` when it can, or it is not a catalog model.
+pub fn cannot_run(name: &str) -> Option<String> {
+    let here = crate::local::engine::active().ok()?;
+    let entry = here.catalog().get(name)?;
+    let gpus = here
+        .engine()
+        .hello_within(Duration::from_secs(30), None)
+        .map(|hello| gpu_classes(&hello));
+    let loaded = here.engine().loaded().iter().any(|model| model.id == entry.id);
+    let report = (!loaded).then(|| here.fit_report(name)).flatten();
+    helper_note(entry, gpus.as_deref(), &remote::installed).or_else(|| no_room(&entry.name, report.as_ref()?))
+}
+
+/// Why a model does not fit, by its own plan's refusal or the check of its need.
+fn no_room(name: &str, report: &FitReport) -> Option<String> {
+    if let Some(plan) = &report.plan {
+        return plan.refused.clone();
+    }
+    (report.fit == Fit::TooLarge).then(|| {
+        let free = report
+            .free
+            .map_or_else(String::new, |free| format!(", {} free", size_text(free)));
+        format!(
+            "{name} does not fit on {}: needs {}{free}",
+            report.device.as_deref().unwrap_or("the CPU"),
+            size_text(report.need.total())
+        )
+    })
 }
 
 /// How long ago, for the page: `40 s ago`, `12 min ago`, `3 h ago`.
@@ -335,17 +381,9 @@ pub(super) fn get(parameters: &Parameters, facade: &EntityFacade) -> Out {
             refused.message
         )
     });
-    let hello = engine.and_then(|engine| engine.engine().hello());
-    // each GPU's class, as family_order takes it
-    let gpus: Option<Vec<&str>> = hello.map(|hello| {
-        hello
-            .devices
-            .iter()
-            .filter_map(|device| device.kind.known().map(|kind| (kind, device.integrated == Some(true))))
-            .filter(|(kind, _)| *kind != DeviceKind::Cpu)
-            .filter_map(|(kind, integrated)| device_class(kind, integrated))
-            .collect()
-    });
+    let gpus = engine
+        .and_then(|engine| engine.engine().hello())
+        .map(|hello| gpu_classes(&hello));
     let helper = helper_note(entry, gpus.as_deref(), &remote::installed);
     let fit_text = report.as_ref().map_or_else(String::new, |report| {
         let free = match (report.free, report.total) {
@@ -535,7 +573,7 @@ pub(super) fn create_agent_model(parameters: &Parameters, facade: &EntityFacade)
     let _authz = disable_authz();
     let mut row = facade.make_value("moqui.llm.LlmModel")?;
     row.set("modelId", Value::string(&model_id));
-    row.set("endpointId", Value::string(&endpoint));
+    row.set("llmEndpointId", Value::string(&endpoint));
     row.set("providerModel", Value::string(&entry.id));
     row.set("description", Value::string(format!("Built-in model {}", entry.name)));
     row.set("tier", Value::string(defaults.tier.as_deref().unwrap_or("fast")));

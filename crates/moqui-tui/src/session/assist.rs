@@ -23,10 +23,10 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::{encode, shell, Intent, MenuAct, MenuEntry, Overlay, Prompt, PromptThen, Session, Timer};
-use crate::assist::plan;
 use crate::assist::settings::Settings;
 use crate::assist::state::{is_ended, Effect, Follow};
 use crate::assist::{answered_error, error_text, Act, Area, Assist, Bootstrap, Card, Thread};
+use crate::assist::{plan, tool};
 use crate::edit::{self, Edited, Limits};
 use crate::forms;
 use crate::keys::{Action, Key, KeyPress};
@@ -203,7 +203,10 @@ impl Session {
                 let card = self.assist.thread.approvals[at].clone();
                 let mut lines = vec![card.summary.clone()];
                 if !card.auto.is_empty() {
-                    lines.extend(crate::layout::wrap(&format!("Auto-approve asks you: {}", card.auto), 72));
+                    lines.extend(crate::layout::wrap(
+                        &format!("Auto-approve asks you: {}", card.auto),
+                        72,
+                    ));
                 }
                 let plan = card.plan.as_ref().map(|plan| {
                     lines.push(plan.count());
@@ -213,14 +216,10 @@ impl Session {
                     )
                 });
                 let changes = if plan.is_some() { &[][..] } else { &card.changes[..] };
-                lines.extend(changes.iter().map(|change| {
-                    format!(
-                        "{}: {} → {}",
-                        change.label,
-                        show(&change.current),
-                        show(&change.proposed)
-                    )
-                }));
+                let shown = (self.path(), self.parameters());
+                let agent = self.assist.agent_name();
+                // the box wraps them
+                lines.extend(tool::card_lines(card.tool.as_ref(), changes, &agent, shown));
                 self.overlays.push(Overlay::Confirm(Confirm {
                     kind: ConfirmKind::Approval(AssistApproval {
                         approval_id: card.approval_id,
@@ -230,6 +229,8 @@ impl Session {
                     }),
                     then: Then::Nothing,
                     at: 0,
+                    from: 0,
+                    seen: 0,
                 }));
             }
             Some(Card::Question(at)) => {
@@ -413,6 +414,7 @@ impl Session {
                     self.assist.cursor = prompt.text.chars().count();
                     self.assist.composer = prompt.text;
                 }
+                self.assist.card_pasted.clear();
                 return;
             }
             Key::Enter => !multiline || press.alt || press.ctrl,
@@ -447,14 +449,16 @@ impl Session {
                     ("decision".to_string(), "reject".to_string()),
                     ("feedback".to_string(), text),
                 ]);
+                params.extend(self.pasted_in_card());
                 self.assist_call(&format!("decide:{approval_id}"), "decide", "post", params);
             }
             PromptThen::AssistAnswer { run_id, question_id } => {
-                let params = BTreeMap::from([
+                let mut params = BTreeMap::from([
                     ("runId".to_string(), run_id),
                     ("questionId".to_string(), question_id),
                     ("text".to_string(), text),
                 ]);
+                params.extend(self.pasted_in_card());
                 self.assist_call("answer", "answer", "post", params);
             }
             PromptThen::AssistCode(password) => {
@@ -670,10 +674,18 @@ impl Session {
     ) {
         // a decision carries the decider ticket while one holds, and is kept to send again should it be refused for
         // want of one (over `moqui tui --server`, plans/archive/LLM-A2A-Assist2.md AS18)
-        if matches!(call, "decide" | "allowOnce" | "submitted" | "returnHandoff") {
+        // likewise what turns on Auto-approve, and with a ticket a message and an answer are the user's own words there
+        let decides = matches!(
+            call,
+            "decide" | "allowOnce" | "takeBack" | "submitted" | "returnHandoff"
+        ) || (matches!(call, "mode" | "turn")
+            && parameters.get("mode").is_some_and(|mode| mode == plan::AUTO));
+        if decides || matches!(call, "turn" | "answer") {
             if let Some(ticket) = &self.assist.decider_ticket {
                 parameters.insert("deciderTicket".to_string(), ticket.clone());
             }
+        }
+        if decides {
             self.assist.decider_pending = Some((lane.to_string(), call.to_string(), parameters.clone()));
         }
         self.lanes.push(
@@ -731,10 +743,18 @@ impl Session {
         ])
     }
 
-    /// The screen as the turn's `state`: its path and parameters, as JSON text.
+    /// The screen as the turn's `state`, as JSON text: its path, parameters and title, its record and what it shows (the
+    /// `context` element). The terminal draws no component of its own, so it has no live state of one.
     pub(super) fn page_state(&self) -> String {
-        serde_json::json!({"path": self.path(), "parameters": self.parameters(), "title": self.model().screen.title})
-            .to_string()
+        let mut state = serde_json::json!({"path": self.path(), "parameters": self.parameters(), "title": self.model().screen.title});
+        if let Some((entity, id, label)) = self.screen_record() {
+            state["record"] = serde_json::json!({"entityName": entity, "id": id, "label": label});
+        }
+        let shown = self.screen_state();
+        if !shown.is_empty() {
+            state["state"] = serde_json::json!(shown);
+        }
+        state.to_string()
     }
 
     pub(super) fn read_conversation(&mut self, id: &str) {
@@ -769,7 +789,13 @@ impl Session {
             ("clientMessageId".to_string(), message_id.clone()),
             ("surface".to_string(), "tui".to_string()),
             ("state".to_string(), self.page_state()),
+            // written in the composer here, but for what was pasted into it
+            ("typed".to_string(), "true".to_string()),
         ]);
+        let pasted: Vec<String> = std::mem::take(&mut self.assist.pasted);
+        if !pasted.is_empty() {
+            params.insert("pasted".to_string(), serde_json::json!(pasted).to_string());
+        }
         // a mode chosen before the first message goes with it, and /plan's with its text
         let carried = self
             .assist
@@ -847,8 +873,10 @@ impl Session {
             Ok(value) => value,
             Err(error) => {
                 let call = lane.split(':').next().unwrap_or(lane);
-                if matches!(call, "decide" | "allowOnce" | "submitted" | "returnHandoff")
-                    && result_code.as_deref() == Some("decider_ticket")
+                if matches!(
+                    call,
+                    "decide" | "allowOnce" | "takeBack" | "submitted" | "returnHandoff" | "mode" | "turn"
+                ) && result_code.as_deref() == Some("decider_ticket")
                 {
                     // the key this terminal signs in by is a program's: the user confirms who they are once
                     self.assist.decider_ticket = None;
@@ -899,9 +927,15 @@ impl Session {
             self.decider_confirmed(&value);
             return;
         }
-        if matches!(call, "decide" | "allowOnce" | "submitted" | "returnHandoff") {
-            let decided = self.assist.decider_pending.take();
-            self.plan_decided(lane, decided, &value);
+        if matches!(
+            call,
+            "decide" | "allowOnce" | "takeBack" | "submitted" | "returnHandoff" | "mode" | "turn"
+        ) {
+            let own = self.assist.decider_pending.as_ref().is_some_and(|(of, ..)| of == lane);
+            let decided = if own { self.assist.decider_pending.take() } else { None };
+            if call == "decide" {
+                self.plan_decided(lane, decided, &value);
+            }
         }
         match call {
             "bootstrap" => {
@@ -960,6 +994,8 @@ impl Session {
                 self.mode_answered(lane, &value);
             }
             "allowOnce" => self.allowed_once(),
+            "takeBack" => self.taken_back(&value),
+            "grants" => self.grants_read(lane, &value),
             "follow" | "context" => {
                 if let Some(follow) = value.get("follow").filter(|follow| follow.is_object()) {
                     self.assist.thread.take_follow(follow, &client);
@@ -1235,14 +1271,5 @@ impl Session {
         self.assist.focused = false;
         let name = self.assist.agent_name();
         self.set_message(format!("{name} filled {title} — review, then Enter on Save"), false);
-    }
-}
-
-/// A value of an approval's line: empty shows as `(empty)`.
-fn show(value: &str) -> &str {
-    if value.is_empty() {
-        "(empty)"
-    } else {
-        value
     }
 }

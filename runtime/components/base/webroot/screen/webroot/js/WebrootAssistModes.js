@@ -22,7 +22,7 @@
 
     // localized with the drawer's own when Assist starts (assist.localizeLabels)
     Object.assign(assist.labels, {
-        mode: "Mode", modeChoose: "Choose the mode", modeManual: "Manual", modePlan: "Plan", modePlanFirst: "Plan first", modeAuto: "Auto-approve",
+        mode: "Mode", modeChoose: "Choose the mode", modeManual: "Manual", modePlan: "Plan", modePlanFirst: "Plan first", modeAutoApprove: "Auto-approve",
         modeManualNote: "Looks on its own; asks before each change", modePlanNote: "Looks and plans; changes nothing until you approve",
         modeAutoNote: "Safe changes are approved for you; the others ask",
         modeKeys: "Shift+Tab in the message changes it", modeNextStep: "from the next step", modeNone: "this agent has no modes to choose",
@@ -64,7 +64,7 @@
         isAssist() { const agent = modes.agent(); return ((S().convo && S().convo.agentId) || (agent && agent.agentId) || "assist") === "assist"; },
         label(mode) {
             const labels = assist.labels;
-            return mode === "plan" ? (modes.isAssist() ? labels.modePlanFirst : labels.modePlan) : mode === "auto" ? labels.modeAuto : labels.modeManual;
+            return mode === "plan" ? (modes.isAssist() ? labels.modePlanFirst : labels.modePlan) : mode === "auto" ? labels.modeAutoApprove : labels.modeManual;
         },
         note(mode) { return assist.labels[mode === "plan" ? "modePlanNote" : mode === "auto" ? "modeAutoNote" : "modeManualNote"]; },
         icon(mode) { return ICONS[mode] || ICONS.manual; },
@@ -185,7 +185,7 @@
             if (!command.arg) { modes.choose("plan"); return null; }
             modes.choose("plan", true);
             // one turn with its mode; a text not sent (too long, a file still uploading) leaves the choice to say alone
-            const sent = assist.send(command.arg);
+            const sent = assist.send(command.arg, command.typed);
             modes.tell(S().convo);
             return sent;
         },
@@ -343,7 +343,10 @@
             options() { return modes.list().map((name) => ({ name, label: modes.label(name), note: modes.note(name), icon: modes.icon(name) })); },
             label() { return modes.label(this.mode); },
             icon() { return modes.icon(this.mode); },
-            tip() { return modes.note(this.mode) + " · " + this.labels.modeKeys; },
+            tip() { return modes.note(this.mode) + (this.mode === "auto" && this.judge ? " · " + this.judge.text : "") + " · " + this.labels.modeKeys; },
+            // who judges in Auto-approve, with how it did in our test
+            judge() { return (assist.auto && modes.list().indexOf("auto") >= 0 && assist.auto.judge()) || null; },
+            judgeIcon() { return assist.auto.judgeIcon(this.judge); },
             waits() { return modes.waitsForStep(this.convo); },
             progress() { return modes.progress(this.convo); },
             progressText() { return this.labels.planProgress.replace("{done}", this.progress.done).replace("{count}", this.progress.count); }
@@ -363,7 +366,8 @@
                             '<q-item v-for="option in options" :key="option.name" clickable v-close-popup role="menuitemradio" :aria-checked="option.name === mode ? \'true\' : \'false\'"' +
                                 ' :active="option.name === mode" active-class="m-assist-mode-active" :data-assist-mode="option.name" @click="choose(option.name)">' +
                                 '<q-item-section side><q-icon :name="option.icon" size="xs" :class="\'m-assist-mode--\' + option.name"></q-icon></q-item-section>' +
-                                '<q-item-section><q-item-label>{{option.label}}</q-item-label><q-item-label caption>{{option.note}}</q-item-label></q-item-section>' +
+                                '<q-item-section><q-item-label>{{option.label}}</q-item-label><q-item-label caption>{{option.note}}</q-item-label>' +
+                                    '<q-item-label v-if="option.name === \'auto\' && judge" caption lines="2" :title="judge.text" :data-assist-judge="judge.state"><q-icon :name="judgeIcon" size="xs"></q-icon> {{judge.name ? judge.name + \': \' : \'\'}}{{judge.short}}</q-item-label></q-item-section>' +
                                 '<q-item-section side><q-icon v-if="option.name === mode" name="sym_o_check" size="xs"></q-icon></q-item-section></q-item>' +
                         '</q-list></q-menu></q-btn>' +
                 '</span>' +
@@ -485,8 +489,7 @@
             // another than the conversation's last is named, so the agent takes that one
             goOn() {
                 const last = S().convo.plan;
-                // the plan's title is the agent's
-                assist.send(this.labels.planGoOn + (last && last.artifactId === this.plan.artifactId ? "" : ": " + this.plan.title), true);
+                assist.send(this.labels.planGoOn + (last && last.artifactId === this.plan.artifactId ? "" : ": " + this.plan.title));
             },
             copy() { if (root.navigator && root.navigator.clipboard) root.navigator.clipboard.writeText(modes.document(this.plan)); },
             keep(action) { assist.runResponseAction(action, modes.document(this.plan)); }

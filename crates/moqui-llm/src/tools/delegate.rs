@@ -175,6 +175,7 @@ impl DelegateTool {
         spec.title = remote.name.clone();
         spec.lazy = true;
         spec.may_pause = true;
+        spec.goes_out = true;
         Self(spec, remote)
     }
 
@@ -538,6 +539,7 @@ pub(crate) fn request_approval(
             label: name.clone(),
             current: String::new(),
             proposed: super::format::cut(&plain(value), 2000),
+            ..ChangeRow::default()
         })
         .collect();
     let asked = ApprovalRequest {
@@ -552,9 +554,12 @@ pub(crate) fn request_approval(
         preview: PreviewMode::None,
         handoff: None,
         always_asks: false,
+        place: approval::ActPlace::Live,
+        kept: Json::Null,
         plan_allows: None,
         asks: None,
         facts: Json::Null,
+        document: None,
     };
     match approval::request(ctx, &asked) {
         Requested::Pause(pause) => Err(ToolOutcome::Pause(pause)),
@@ -846,7 +851,7 @@ pub(crate) fn answer_of(ctx: &mut TurnContext<'_>, input: &ToolInput) -> Answere
                 crate::run::held(&facade, &run.run_id, &holder, crate::run::Hold::Lease)?;
                 facade
                     .find(QUESTION)?
-                    .eq("runId", Value::string(&run.run_id))
+                    .eq("agentRunId", Value::string(&run.run_id))
                     .eq("toolCallId", Value::string(&ctx.call.tool_call_id))
                     .eq("statusId", Value::string("AgqOpen"))
                     .disable_authz()

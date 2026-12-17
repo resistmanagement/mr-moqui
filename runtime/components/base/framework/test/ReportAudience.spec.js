@@ -406,8 +406,8 @@ feature(
 feature("a retry sends only the failed recipient, and an uncertain delivery waits to be reconciled", {
     when() {
         const scheduleId = String(reportOf("RDA_OWNER").screenScheduledId)
-        const occurrenceId = String(one("moqui.report.ReportOccurrence", {screenScheduledId: scheduleId}).occurrenceId)
-        const row = userId => one("moqui.report.ReportRecipientDelivery", {occurrenceId, userId})
+        const occurrenceId = String(one("moqui.report.ReportOccurrence", {screenScheduledId: scheduleId}).reportOccurrenceId)
+        const row = userId => one("moqui.report.ReportRecipientDelivery", {reportOccurrenceId: occurrenceId, userId})
         const set = (userId, statusId, reasonCode) =>
             sys(() => {
                 const delivery = row(userId)
@@ -419,7 +419,7 @@ feature("a retry sends only the failed recipient, and an uncertain delivery wait
         set("RDA_FRENCH", "RptDlvFailed", "transport-failure")
         set("RDA_EQUAL", "RptDlvUncertain", "uncertain")
         const revision = as("rda.owner", "get#ReportOccurrence", {occurrenceId}).out?.occurrence?.revision
-        const deliveryIds = ["RDA_FRENCH", "RDA_EQUAL", "RDA_OWNER"].map(userId => String(row(userId).deliveryId))
+        const deliveryIds = ["RDA_FRENCH", "RDA_EQUAL", "RDA_OWNER"].map(userId => String(row(userId).reportRecipientDeliveryId))
         const stale = as("rda.owner", "retry#ReportRecipients", {occurrenceId, deliveryIds, expectedRevision: revision + 5})
         const notOwner = as("rda.equal", "retry#ReportRecipients", {occurrenceId, deliveryIds, expectedRevision: revision})
         capture.clear()
@@ -482,9 +482,9 @@ feature("an occurrence run again sends to nobody who was sent it, and leaves an 
             })
         due()
         const occurrenceId = String(
-            one("moqui.report.ReportOccurrence", {screenScheduledId: scheduleId, occurrenceKind: "scheduled"}).occurrenceId
+            one("moqui.report.ReportOccurrence", {screenScheduledId: scheduleId, occurrenceKind: "scheduled"}).reportOccurrenceId
         )
-        const row = userId => one("moqui.report.ReportRecipientDelivery", {occurrenceId, userId})
+        const row = userId => one("moqui.report.ReportRecipientDelivery", {reportOccurrenceId: occurrenceId, userId})
         const set = (userId, statusId, reasonCode) =>
             sys(() => {
                 const delivery = row(userId)
@@ -507,7 +507,7 @@ feature("an occurrence run again sends to nobody who was sent it, and leaves an 
             french: String(row("RDA_FRENCH").statusId),
             equal: String(row("RDA_EQUAL").statusId),
             ownerAttempts: Number(row("RDA_OWNER").attemptCount),
-            statusId: String(one("moqui.report.ReportOccurrence", {occurrenceId}).statusId)
+            statusId: String(one("moqui.report.ReportOccurrence", {reportOccurrenceId: occurrenceId}).statusId)
         }
     },
     then({sentTo, occurrences, french, equal, ownerAttempts, statusId}) {
@@ -994,14 +994,21 @@ feature("a definition is shared with a group of the saver's own, or one their ow
         )
         const afterRefused = group("rda-share-other")
         const offered = as("rda.other", "find#ShareGroups", {groupIds: ["RDA_WALL", "RDA_TEAM"]}).out
-        // a group the definition already has is kept by a later save, though its owner could not name it now
+        // a group the definition already has is kept by a later save, though its owner could not name it now: saved
+        // unshared, then given the group by a row write (a save with authorization off asks the owner's own grant too)
         sys(() => {
             ec.user.internalLoginUser("rda.other")
             try {
-                call(R + "save#Definition", board("rda-share-kept", "RDA_TEAM"))
+                call(R + "save#Definition", board("rda-share-kept", null))
             } finally {
                 login("john.doe")
             }
+            ec.entity
+                .find("moqui.report.ReportDefinition")
+                .condition("definitionId", "rda-share-kept")
+                .one()
+                .set("userGroupId", "RDA_TEAM")
+                .update()
         })
         const kept = error(as("rda.other", "save#Definition", board("rda-share-kept", "RDA_TEAM", "Kept")))
         const moved = error(as("rda.other", "save#Definition", board("rda-share-kept", "RDA_WALL", "Moved")))

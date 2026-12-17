@@ -310,6 +310,7 @@ fn a_rejection_is_the_feedback_and_runs_nothing() {
         &approval_id,
         &user(),
         &Decision::Reject {
+            pasted: Vec::new(),
             feedback: "Use reject-2 instead".to_string(),
         },
     )
@@ -338,7 +339,7 @@ fn a_rejection_with_feedback_on_a_service_is_a_proposed_lesson_of_the_requester(
     bed.facade
         .find(APPROVAL)
         .unwrap()
-        .eq("approvalId", Value::string(&approval_id))
+        .eq("agentApprovalId", Value::string(&approval_id))
         .update_all([
             ("targetKind".to_string(), Value::string("service")),
             (
@@ -352,6 +353,7 @@ fn a_rejection_with_feedback_on_a_service_is_a_proposed_lesson_of_the_requester(
         &approval_id,
         &user(),
         &Decision::Reject {
+            pasted: Vec::new(),
             feedback: "Close the thing instead of changing it".to_string(),
         },
     )
@@ -380,7 +382,7 @@ fn a_rejection_with_feedback_on_a_service_is_a_proposed_lesson_of_the_requester(
     bed.facade
         .find(APPROVAL)
         .unwrap()
-        .eq("approvalId", Value::string(&approval_id))
+        .eq("agentApprovalId", Value::string(&approval_id))
         .update_all([
             ("targetKind".to_string(), Value::string("service")),
             (
@@ -394,6 +396,7 @@ fn a_rejection_with_feedback_on_a_service_is_a_proposed_lesson_of_the_requester(
         &approval_id,
         &user(),
         &Decision::Reject {
+            pasted: Vec::new(),
             feedback: "Never touch it".to_string(),
         },
     )
@@ -415,7 +418,7 @@ fn arguments_that_do_not_hash_to_the_approved_ones_run_nothing() {
     bed.facade
         .find(APPROVAL)
         .unwrap()
-        .eq("approvalId", Value::string(&approval_id))
+        .eq("agentApprovalId", Value::string(&approval_id))
         .update_all([(
             "argumentsJson".to_string(),
             Value::string(json!({"key": "mismatch-2"}).to_string()),
@@ -476,7 +479,7 @@ fn an_approval_expires_and_its_run_fails() {
     bed.facade
         .find(APPROVAL)
         .unwrap()
-        .eq("approvalId", Value::string(&approval_id))
+        .eq("agentApprovalId", Value::string(&approval_id))
         .update_all([("expireDate".to_string(), past.clone())])
         .unwrap();
     // a decision after the expiry is refused and expires it
@@ -488,7 +491,7 @@ fn an_approval_expires_and_its_run_fails() {
     bed.facade
         .find(crate::run::RUN)
         .unwrap()
-        .eq("runId", Value::string(&run_id))
+        .eq("agentRunId", Value::string(&run_id))
         .update_all([("pauseExpireDate".to_string(), past)])
         .unwrap();
     assert_eq!(run::lease::expire_pauses(&bed.factory).unwrap(), 1);
@@ -657,7 +660,7 @@ fn a_hand_off_returned_to_assist_saves_what_it_proposed() {
     bed.facade
         .find(HANDOFF)
         .unwrap()
-        .eq("handoffId", Value::string(&expiring_id))
+        .eq("agentHandoffId", Value::string(&expiring_id))
         .update_all([("expireDate".to_string(), run::stamp(run::now_millis() - 1000))])
         .unwrap();
     assert!(matches!(
@@ -712,7 +715,7 @@ fn a_hand_off_that_expires_is_abandoned_and_the_run_goes_on() {
     bed.facade
         .find(crate::run::RUN)
         .unwrap()
-        .eq("runId", Value::string(&run_id))
+        .eq("agentRunId", Value::string(&run_id))
         .update_all([("pauseExpireDate".to_string(), run::stamp(run::now_millis() - 1000))])
         .unwrap();
     assert_eq!(run::lease::expire_pauses(&bed.factory).unwrap(), 1);
@@ -785,7 +788,7 @@ fn a_background_agent_writes_by_policy_and_a_read_capped_one_gets_no_approval() 
         .facade
         .find(APPROVAL)
         .unwrap()
-        .eq("runId", Value::string(&started.run_id))
+        .eq("agentRunId", Value::string(&started.run_id))
         .one()
         .unwrap()
         .map(|row| ApprovalView::of(&row))
@@ -849,7 +852,7 @@ fn a_background_agent_writes_by_policy_and_a_read_capped_one_gets_no_approval() 
         .facade
         .find(APPROVAL)
         .unwrap()
-        .eq("runId", Value::string(&reader.run_id))
+        .eq("agentRunId", Value::string(&reader.run_id))
         .list()
         .unwrap();
     assert!(none.is_empty());
@@ -956,7 +959,7 @@ fn call_status(bed: &Bed, run_id: &str) -> String {
         .facade
         .find(run::TOOL_CALL)
         .unwrap()
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .list()
         .unwrap();
     text_of(&rows.values()[0], "statusId").unwrap()
@@ -992,7 +995,7 @@ fn stopped_mid_write(bed: &Bed, key: &str, attempt: i64, cancel: bool) -> (Strin
         .facade
         .find(run::RUN)
         .unwrap()
-        .eq("runId", Value::string(&run_id))
+        .eq("agentRunId", Value::string(&run_id))
         .one()
         .unwrap()
         .unwrap();
@@ -1246,6 +1249,28 @@ fn a_mesh_decider_decides_only_inside_an_unlocked_admin_session() {
     bed.ctx.set_agent_origin(None);
     let decider = Decider::mesh(&bed.facade, "S1").unwrap();
     assert_eq!((decider.user_id(), decider.channel()), (USER, Channel::Mesh));
+    // a landing is approved by neither a line of a mesh nor a room's card, which do not show it whole
+    let kind = |kind: &str| {
+        let row = bed
+            .facade
+            .find(APPROVAL)
+            .unwrap()
+            .eq("agentApprovalId", Value::string(&approval_id));
+        row.update_all(vec![("targetKind".to_string(), Value::string(kind))])
+            .unwrap();
+    };
+    let was = view(&bed, &approval_id).target_kind.as_str();
+    kind("landing");
+    let in_room = Decider {
+        channel: Channel::Chat,
+        ..decider.clone()
+    };
+    for decider in [&decider, &in_room] {
+        let refused = decide(&bed.factory, &approval_id, decider, &approve()).unwrap_err();
+        assert!(refused.to_string().contains("where the whole of it shows"), "{refused}");
+    }
+    assert_eq!(view(&bed, &approval_id).status, ApprovalStatus::Pending);
+    kind(was);
     let decided = decide(&bed.factory, &approval_id, &decider, &approve()).unwrap();
     assert_eq!(decided.status, ApprovalStatus::Approved);
     assert_eq!(run::wait_for(&bed.factory, &run_id, WAIT).unwrap(), RunState::Completed);

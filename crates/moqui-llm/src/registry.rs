@@ -227,7 +227,7 @@ impl Registry {
 
     pub fn apply_endpoint_rows(&mut self, rows: &[EntityValue]) {
         for row in rows {
-            let Some(id) = text_of(row, "endpointId") else {
+            let Some(id) = text_of(row, "llmEndpointId") else {
                 continue;
             };
             let protocol = match text_of(row, "protocol") {
@@ -313,7 +313,7 @@ impl Registry {
             };
             let (mut model, source) = match self.models.remove(&id) {
                 Some(known) => (known.conf, known.source.with_row()),
-                None => match text_of(row, "endpointId") {
+                None => match text_of(row, "llmEndpointId") {
                     Some(endpoint) => (ModelConf::new(&id, endpoint, ""), Source::Database),
                     None => {
                         self.problems.push(format!(
@@ -323,7 +323,7 @@ impl Registry {
                     }
                 },
             };
-            set_text(&mut model.endpoint, text_of(row, "endpointId"));
+            set_text(&mut model.endpoint, text_of(row, "llmEndpointId"));
             set_text(&mut model.name, text_of(row, "providerModel"));
             if let Some(text) = text_of(row, "tier") {
                 match Tier::parse(&text) {
@@ -623,7 +623,7 @@ impl Registry {
     /// Where a call goes when `target`'s endpoint could not be reached at call time (a connect error or a timeout, not
     /// an answer of the model; plans/archive/Chat-Mesh.md §4.5): its binding's fallback when that is another model that
     /// can take a call, else the first usable model on another endpoint marked `local`, of the same tier first. Its
-    /// `fell_back_from` names `target`'s model. None when there is nowhere else to go.
+    /// `fell_back_from` names `target`'s model, or the one that stood in for already. None when there is nowhere else to go.
     pub fn unreachable_fallback(&self, target: &Target, local_only: bool) -> Option<Target> {
         let local_only = self.local_only(target.feature.as_deref(), local_only);
         let to = |model_id: &str| {
@@ -632,7 +632,8 @@ impl Registry {
                 .filter(|next| next.endpoint.id != target.endpoint.id)
                 .map(|mut next| {
                     next.feature = target.feature.clone();
-                    next.fell_back_from = Some(target.model.id.clone());
+                    let first = target.fell_back_from.as_ref().unwrap_or(&target.model.id);
+                    next.fell_back_from = Some(first.clone()).filter(|first| *first != next.model.id);
                     next
                 })
         };

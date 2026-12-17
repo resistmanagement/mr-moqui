@@ -249,6 +249,9 @@ pub struct ServiceDef {
     /// `read-only`: the service only reads (and may set the user's context), so a server-static screen's always-actions
     /// may call it. MR Moqui only.
     pub read_only: bool,
+    /// `outside-effect`: what the service does outside the database, which the read fence and a sim refuse before it runs
+    /// ([`crate::entity::fence`]). MR Moqui only.
+    pub outside_effect: Option<crate::entity::fence::Effect>,
     pub timeout: Option<Duration>,
     pub semaphore: SemaphoreMode,
     pub semaphore_name: Option<String>,
@@ -297,6 +300,7 @@ impl ServiceDef {
             transaction_declared: false,
             no_tx_cache: false,
             read_only: false,
+            outside_effect: None,
             timeout: None,
             semaphore: SemaphoreMode::None,
             semaphore_name: None,
@@ -685,6 +689,20 @@ fn note_lookup(name: &str) {
             }
         }
     });
+}
+
+/// The verbs of a service that only reads by its name. `setup` is not one: a setup service may write (a personal key,
+/// an ACME name), and one that only fills the context says `read-only="true"` (Big-Reviews1 B1-8).
+const READING_VERBS: [&str; 3] = ["get", "find", "search"];
+
+/// Whether a call of the service `name` only reads: its verb is get, find or search, or its definition says
+/// `read-only="true"`. What a server-static screen's report takes for no side effect, and what Assist may open
+/// (`screen::reads`).
+pub fn reads_only(name: &str) -> bool {
+    // `a.b.Services.get#Thing` and the entity-auto `find#a.b.Thing` both have their verb before the `#`
+    let head = name.split_once('#').map_or(name, |(head, _)| head);
+    let verb = head.rsplit('.').next().unwrap_or(head);
+    READING_VERBS.contains(&verb) || find(name).is_some_and(|def| def.read_only)
 }
 
 /// A service of the entered context's factory, or of the service overlay held on this thread (`super::overlay`).
@@ -1711,6 +1729,7 @@ fn load_service(prefix: &str, node: &MNode, failures: &mut Vec<String>) -> Optio
         transaction_declared: node.attribute("transaction").is_some_and(|value| !value.is_empty()),
         no_tx_cache: bool_attr(node, "no-tx-cache", false),
         read_only: bool_attr(node, "read-only", false),
+        outside_effect: outside_effect_of(node),
         timeout,
         semaphore: semaphore_of(node),
         semaphore_name: node.attribute("semaphore-name"),
@@ -1762,6 +1781,18 @@ fn kind_of(type_name: &str, location: &str) -> ServiceKind {
 fn is_groovy_location(location: &str) -> bool {
     let path = location.split(['?', '#']).next().unwrap_or(location);
     path.to_ascii_lowercase().ends_with(".groovy")
+}
+
+/// The `outside-effect` of a service. A value that is none of them is logged and taken as a program of the host, so a
+/// misspelled one refuses rather than lets through.
+fn outside_effect_of(node: &MNode) -> Option<crate::entity::fence::Effect> {
+    let value = node.attribute("outside-effect").filter(|value| !value.is_empty())?;
+    Some(crate::entity::fence::Effect::parse(&value).unwrap_or_else(|| {
+        tracing::error!(
+            "outside-effect={value:?} of a service is not resource, process, sql, remote-call, mail or print"
+        );
+        crate::entity::fence::Effect::Process
+    }))
 }
 
 fn authenticate_of(node: &MNode) -> Authenticate {
@@ -1856,6 +1887,22 @@ fn is_expression_attr(key: &str) -> bool {
 
 fn check_javascript(service: &str, text: &str) -> Result<(), String> {
     crate::script::parse_js(text).map_err(|err| format!("service {service} {err}"))
+}
+
+/// A definition with the `in-parameters` of `list` alone, for a screen's agent tool: its schema and the check of its
+/// input are then those of a service ([`super::call::ToolService`]). It is not registered and never called.
+pub(crate) fn tool_definition(name: &str, list: &MNode) -> Result<ServiceDef, String> {
+    let mut errors = Vec::new();
+    if !expressions_ok(name, list, &mut errors) {
+        return Err(errors.join("; "));
+    }
+    Ok(ServiceDef {
+        kind: ServiceKind::Inline,
+        service_type: "inline".to_string(),
+        validate_input: true,
+        in_params: parse_param_list(list),
+        ..ServiceDef::implicit(name, "", "")
+    })
 }
 
 fn parse_param_list(node: &MNode) -> Vec<ParamDef> {

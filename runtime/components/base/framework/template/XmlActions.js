@@ -223,11 +223,22 @@
         return `compare(${attr(node, "field")}, ${op}, ${value}, ${toField}, ${format}, ${type})`;
     };
 
+    // A success message is not written while an error stands: it would say "Access token revoked" beside the failure of
+    // the call that was to revoke it (Big-Reviews1 A2-3). A type with `${}` is expanded, and tested so. A script's
+    // addMessage(text, 'success') stays as written.
     const messageCall = (error, isPublic, type, text) => {
         const expanded = expandExpr(text);
         if (error) return `ec.message.addError(${expanded});`;
-        if (isPublic) return `ec.message.addPublic(${expanded}, ${jsString(type || "info")});`;
-        return `ec.message.addMessage(${expanded}, ${jsString(type || "info")});`;
+        const add = isPublic ? "addPublic" : "addMessage";
+        const kind = type || "info";
+        if (kind.indexOf("${") >= 0) return js`
+            if (true) {
+                const mq_message_type = ${literalOrExpand(kind)};
+                if (mq_message_type !== "success" || !ec.message.hasError()) ec.message.${add}(${expanded}, mq_message_type);
+            }
+        `;
+        const call = `ec.message.${add}(${expanded}, ${jsString(kind)});`;
+        return kind === "success" ? `if (!ec.message.hasError()) ${call}` : call;
     };
 
     // Join the sources of an and/or/not group, or true when it is empty.
@@ -299,6 +310,8 @@
         let flags = 0;
         if (attr(node, "disable-authz") === "true") flags |= 1;
         if (attr(node, "multi") === "true") flags |= 2;
+        // optional="true": the call answers {out, failure} (service/optional.rs, Big-Reviews1 4.6)
+        if (attr(node, "optional") === "true") flags |= 64;
         if (has(node, "transaction")) {
             if (tx === "ignore") flags |= 4;
             if (tx === "force-new" || tx === "force-cache") flags |= 8;
@@ -376,7 +389,17 @@
         "service-call": stmt((node) => {
             const name = attr(node, "name");
             const isAsync = has(node, "async") && attr(node, "async") !== "false";
-            const call = serviceCallChain(node, isAsync);
+            const optional = attr(node, "optional") === "true" && !isAsync;
+            // An optional call answers {out, failure}: its results when it worked, else why not, its errors taken back
+            // (service/optional.rs). failure-field is set to the failure, null when it worked.
+            const call = optional ? "mq_optional.out" : serviceCallChain(node, isAsync);
+            const failureField = attr(node, "failure-field");
+            const optionalLines = optional
+                ? js`
+                    var mq_optional = ${serviceCallChain(node, isAsync)};
+                    ${failureField ? `${failureField} = mq_optional.failure;` : ""}
+                `
+                : "";
             const outMap = attr(node, "out-map");
             let callLines;
             if (outMap && !isAsync) {
@@ -391,6 +414,8 @@
                     `
                     : add
                     ? `if (call_service_result != null) ${outMap} = Object.assign({}, ${outMap} || {}, call_service_result);`
+                    : optional
+                    ? `if (call_service_result != null) ${outMap} = call_service_result;`
                     : `${outMap} = call_service_result;`;
                 callLines = js`
                     var call_service_result = ${call};
@@ -408,9 +433,17 @@
                 : jsonResponse === "true"
                     ? "ec.web.sendJsonResponse(call_service_result);"
                     : `ec.web.sendJsonResponse(call_service_result == null ? null : call_service_result[${jsString(jsonResponse)}]);`;
-            const errorLines = attr(node, "ignore-error") === "true"
+            // ignore-error takes back only the errors of its own call. With an error standing before it the call does not
+            // run (`Found error(s) before service`), and that earlier error (a guard's refusal) stays (Big-Reviews1 NEW-1).
+            const ignoreError = attr(node, "ignore-error") === "true";
+            const before = ignoreError ? "const mq_error_before = ec.message.hasError();" : optionalLines;
+            // an optional call leaves no error of its own, so an error now stood before it (a guard's refusal, which
+            // kept it from running): the actions return there, as after a plain call, so nothing after it runs
+            const errorLines = optional
+                ? "if (ec.message.hasError()) return;"
+                : ignoreError
                 ? js`
-                    if (ec.message.hasError()) {
+                    if (!mq_error_before && ec.message.hasError()) {
                         ec.logger.warn(${jsString(`Ignoring error running service ${name}: `)} + ec.message.getErrorsString());
                         ec.message.clearErrors();
                     }
@@ -419,6 +452,7 @@
             // The JSON goes out before the error check, as in Java, so a failed call answers with its errors.
             return js`
                 if (true) {
+                    ${before}
                     ${callLines}
                     ${sendJson}
                     ${errorLines}
@@ -655,9 +689,12 @@
                 (node.text || "").replace(/[ \t]*\r?\n\s*/g, " "))),
         "check-errors": stmt(() => "if (ec.message.hasError()) return;"),
         "return": stmt((node) => {
+            // error="true" with no message still refuses: a generic error when none stands, so the guarded screen stops
+            // and a refusal already said is not said twice (Big-Reviews1 A2-9)
+            const isError = attr(node, "error") === "true";
             const message = has(node, "message") && attr(node, "message") !== ""
-                ? messageCall(attr(node, "error") === "true", attr(node, "public") === "true", attr(node, "type"), attr(node, "message"))
-                : "";
+                ? messageCall(isError, attr(node, "public") === "true", attr(node, "type"), attr(node, "message"))
+                : isError ? `if (!ec.message.hasError()) ec.message.addError(${expandExpr("This is not available to you")});` : "";
             return js`
                 ${message}
                 return;

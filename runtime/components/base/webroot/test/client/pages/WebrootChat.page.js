@@ -480,6 +480,16 @@ test("an agent's room card: any member decides an approval, only the requester a
     const outside = event({ assist: Object.assign({}, approval.assist, { moderatorsDecide: true }) });
     assert.equal(chat.assistCard(outside, "bob").moderatorsDecide, "A moderator of the room decides this",
         "a remote member's card says who decides it");
+    // a landing's card has not the whole of it: the requester approves it in Assist, and a failure stands out
+    const landing = event({ assist: Object.assign({}, approval.assist, { inAssist: true, rows: [{ label: "Specs", proposed: "1 failed", origin: "failed" }] }) });
+    assert.equal(chat.assistCard(landing, "ann").inAssist, "The whole of it, and Approve, are in Assist.");
+    assert.equal(chat.assistCard(landing, "bob").inAssist, "Ann approves this in Assist");
+    assert.ok(chat.assistCard(landing, "ann").rows[0].failed && !forBob.inAssist);
+    // what an agent's worker waits with: the person who asked opens it in Assist, and nobody decides it here
+    const waits = event({ assist: { kind: "waiting", conversationId: "C1", itemId: "T1-1", requesterUserId: "ann", requesterName: "Ann", title: "Decision needed", summary: "A worker waits for Ann", state: "pending" } });
+    const [annWaits, bobWaits] = [chat.assistCard(waits, "ann"), chat.assistCard(waits, "bob")];
+    assert.ok(annWaits.openInAssist && !annWaits.waiting && !annWaits.canDecide && !annWaits.canAnswer);
+    assert.deepEqual([bobWaits.openInAssist, bobWaits.canDecide, bobWaits.waiting], [false, false, "Waiting for Ann"]);
     const decided = event({ assist: Object.assign({}, approval.assist, { state: "executed", decidedBy: { userId: "bob", name: "Bob" } }) });
     const shown = chat.assistCard(decided, "ann");
     assert.ok(!shown.canDecide && !shown.pending);
@@ -494,6 +504,8 @@ test("an agent's room card: any member decides an approval, only the requester a
     const reply = chat.assistCard(event({ assist: { kind: "reply", runId: "R9", conversationId: "C9", requesterUserId: "ann" } }), "ann");
     assert.equal(reply.state, "done");
     assert.ok(reply.canViewRun);
+    const seen = chat.assistCard(event({ assist: { kind: "reply", requesterUserId: "ann", pictures: [{ name: "plan.png", chatAttachmentId: "1" }, { name: "Bob", screen: true }] } }), "bob");
+    assert.equal(seen.pictures, "Pictures it was given: plan.png, Bob's shared screen", "for everyone in the room");
 });
 
 test("a form question is answered in the room by the person who asked, unless a field picks a record", () => {
@@ -1806,9 +1818,9 @@ test("an invite link's expiry and uses read as words, its state follows them, an
     assert.equal(invites.expiryText(now + 7 * 86400000, now), "Ends in 7 days");
     assert.equal(invites.usesText(3, null), "3 used");
     assert.equal(invites.usesText(3, 10), "3 of 10 used");
-    assert.equal(invites.linkState({ expiryDate: now - 1 }, now), "expired");
+    assert.equal(invites.linkState({ expireDate: now - 1 }, now), "expired");
     assert.equal(invites.linkState({ maxUses: 5, useCount: 5 }, now), "usedUp");
-    assert.equal(invites.linkState({ maxUses: 5, useCount: 4, expiryDate: null }, now), "ok");
+    assert.equal(invites.linkState({ maxUses: 5, useCount: 4, expireDate: null }, now), "ok");
     assert.equal(invites.urlOf("/join/abc", "https://chat.example.com/"), "https://chat.example.com/join/abc");
     assert.deepEqual(invites.EXPIRY_CHOICES.map((choice) => choice.value), [1, 24, 168, 720, 0]);
 });

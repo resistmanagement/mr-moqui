@@ -338,7 +338,7 @@ fn a_tools_picture_is_stored_with_its_result_and_goes_with_the_conversation() {
     let kept = artifacts();
     assert_eq!(kept.len(), 1, "the broken one is not kept");
     assert_eq!(text_of(&kept[0], "artifactKind").as_deref(), Some("image"));
-    let artifact_id = text_of(&kept[0], "artifactId").unwrap();
+    let artifact_id = text_of(&kept[0], "agentArtifactId").unwrap();
     let location = format!("dbresource://agent/files/{USER}/{artifact_id}/image/2576.png");
     assert!(bed.facade.read_db_resource_bytes(&location).unwrap().is_some());
 
@@ -453,10 +453,14 @@ fn another_side_takes_the_reasoning_made_with_the_old_one_along() {
 fn a_picture_not_read_is_never_sent_as_something_else() {
     let bed = bed("unread", r#"image-max-side="500" reasoning-replay="all""#);
     let _entered = bed.ctx.enter();
+    // ids of its own, as the reads that fail are named by them to every test of the process
+    let ids = [("seqName", "moqui.agent.AgentArtifact"), ("seqNum", "7700000")];
+    row(&bed.facade, "moqui.entity.SequenceValueItem", &ids);
     see(&bed);
     let conversation_id = turn(&bed, None, &json!({}));
     let before = results(&bed);
     let id = image_ids(&bed, &conversation_id)[0].clone();
+    assert!(id.starts_with("77"), "{id}");
     // the step's own read, and the first attempt of its call
     moqui_lib::sync::lock(&store::FAIL_ONCE).extend([id.clone(), id.clone()]);
     turn(&bed, Some(&conversation_id), &json!({}));
@@ -611,14 +615,14 @@ fn a_pdf_without_a_browser_says_what_to_do() {
         &bed.facade,
         "moqui.agent.AgentArtifact",
         &[
-            ("artifactId", "900"),
+            ("agentArtifactId", "900"),
             ("artifactKind", "file"),
             ("conversationId", "C1"),
         ],
     );
     let data = json!({"userId": USER, "mediaType": "application/pdf", "fileName": "scan.pdf"}).to_string();
     let mut part = bed.facade.make_value("moqui.agent.AgentArtifactPart").unwrap();
-    part.set("artifactId", Value::string("900"));
+    part.set("agentArtifactId", Value::string("900"));
     part.set("partSeq", Value::I64(1));
     part.set("dataJson", Value::string(data));
     part.create(&bed.facade).unwrap();

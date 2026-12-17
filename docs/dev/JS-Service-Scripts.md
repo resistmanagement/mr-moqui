@@ -137,6 +137,11 @@ returns a map, which `putAll` sets in the context so that the declared out-param
 
 `<script location="..."/>` in actions runs a file the same way and discards its value.
 
+The helpers scripts share (`blank`, `text`, `toMillis`, `find`, `enumText`, `call` and the rest) are the framework's
+script library, imported by destructuring and never copied:
+`const {blank, find} = ec.resource.script("component://framework/service/org/moqui/ScriptLib.js")`
+([JS-Globals, The script library](JS-Globals.md#the-script-library)).
+
 ## Calling other services
 
 A script calls a service through a builder on `ec.service`; an XML `service-call` compiles to the same call. The
@@ -179,7 +184,8 @@ A service fails in one of three ways, and in each the caller gets a results map 
   empty map at once, with a warning in the log. `.ignorePreviousError(true)` sets the earlier errors aside for the
   call and puts them back after it.
 - **An XML `service-call` returns from the actions** when the call leaves an error (`if (ec.message.hasError())
-  return;`), unless it has `ignore-error="true"`, which logs and clears the errors.
+  return;`), unless it has `ignore-error="true"`, which logs and clears the errors of its own call (an error that stood before
+  it, and kept it from running, stays).
 - **`throwOnError(true)`** makes a failed body throw in the caller instead of only recording the error.
 - **An authorization failure** is always thrown on to the caller.
 - **`softValidate(true)`** turns the validation errors of that call into messages of type `danger`.
@@ -188,6 +194,27 @@ A service fails in one of three ways, and in each the caller gets a results map 
 
 Clearing the errors does not clear the transaction's rollback mark; see [A probe
 call](../logic/Services.md#a-probe-call) for a call whose failure the caller gets past.
+
+### An optional call
+
+A read the page can do without (a side panel's count, a record another user may hide) is an optional call:
+`<service-call optional="true" failure-field="failure" .../>` in XML actions, `ec.service.sync().name(...).optional().call()`
+in a script, which answers `{out, failure}` (`service/optional.rs`, Big-Reviews1 4.6).
+
+- It runs in a transaction of its own (a new one, or with a declared `transaction="ignore"` none, the caller's suspended),
+  so its failure rolls back only its own work and never marks the caller's. So it does not see what the caller wrote
+  and has not committed, and it must not write or lock a row the caller wrote: it would wait on the caller's suspended
+  transaction, which goes on only after it. It is never a multi call, whose rows run in the caller's transaction.
+- With errors standing before it, it does not run, they stay and the failure is `skipped`, as any call; in XML actions
+  the actions then return there, as after a plain call, so nothing after it runs past a guard's refusal.
+- When it refuses or fails, the errors it added are taken back, the earlier ones stay, and the calls skipped under it are
+  not counted as skips (a screen's report errors still keep its widgets). Its caller gets no results: `out` is null and an
+  `out-map` is left as it was.
+- `failure` tells why: `refusal` (an error or validation error it added, or a thrown text with a code, `RECORD_UNAVAILABLE:
+  ...` or one of the services' single-word codes: for the optional call only, where a plain call records it as a fault),
+  `unauthorized` (the framework's authorization refusal too, which it catches), `authenticationRequired`, `fault` or
+  `skipped`. A library's own codes (`SQLITE_`, `ER_`, `ERR_`, `SQL_`, `PG_`, `MYSQL_`) are faults, not refusal codes. `code` is a refusal's code, `reason` its words (at most 300 characters), or for the others a fixed sentence that
+  a page may show: the fault's own text stays in the log, and the request gets one `warning` message for all its faults.
 
 ## Transactions
 
@@ -205,6 +232,13 @@ The `transaction` attribute of the service says what its call does with the tran
 `transaction-timeout` is in seconds. `no-tx-cache="true"` writes the held rows and turns the cache off for the rest
 of the transaction. A `transaction` attribute on a `service-call`, or the builder's options, overrides the
 definition for that call.
+
+`outside-effect` says what a service written in Rust does outside the database: `resource` (writes or removes files),
+`process` (runs a program, or changes what the server runs: its conf, a listener, a component), `remote-call`, `sql` (a
+database other than through the entity facade), `live` (changes a document people have open, before it is written),
+`mail` or `print`. Such a service is refused before it runs wherever nothing may be changed
+([the read fence](../security/Attack-Surface-AI.md#the-read-fence)) and in a try in the sim. A service whose script writes
+through `ec.resource`, mail or HTTP needs none, since those refuse themselves.
 
 A service that refuses with an error and is called from a `pre-service` SECA rule needs `transaction="force-new"`.
 Otherwise it joins the guarded service's transaction and marks it rollback-only, and the user sees "Transaction marked

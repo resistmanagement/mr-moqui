@@ -218,7 +218,8 @@ datamatrix = { version = "0.3.3", default-features = false }
 # Dates, times and zones everywhere. 1.0: gix, russh-sftp, revue and huskarl are on it too, so the graph has one jiff.
 jiff = "1"
 regex = "1"
-# The release tools (crates/moqui-release): JUnit reports and component.xml, and version numbers. Already in the graph.
+# The release tools (crates/moqui-release): JUnit reports and component.xml, and version numbers; the ods guard of
+# moqui-core (service/spreadsheet_guard.rs). Already in the graph under calamine.
 quick-xml = "0.42"
 semver = "1"
 # serde is already in the crate's default set. Named so it stays if defaults change.
@@ -378,7 +379,7 @@ protox = "0.10"
 getrandom = { version = "0.4", features = ["std"] }
 # The script engine, in safe Rust (plans/archive/Script-Engine-Oxide.md). The moqui fork, by exact revision;
 # local work on the fork patches it to ../quickjs-oxide outside committed files. Declares rust-version 1.99.
-quickjs-oxide = { git = "https://github.com/moqui/quickjs-oxide", rev = "a93acb6abd695539873c8a79a12fce73b4fbb09e", default-features = false }
+quickjs-oxide = { git = "https://github.com/moqui/quickjs-oxide", rev = "292a275855d9706a4309f5350799e462c5ec08b3", default-features = false }
 # 0.159.0 declares rust-version 1.98.0.
 oxc_parser = "0.161"
 # The parser's arena, kept per thread and reset after each parse. Already in the tree under oxc_parser.
@@ -446,20 +447,20 @@ gix-pack = { version = "0.78", default-features = false, features = ["generate",
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 
 # --- moqui-host ---
-# rt-multi-thread is for axum. The database clients are blocking and use no runtime (crates/moqui-host/src/db). No
+# rt-multi-thread is for axum. The database clients are blocking and use no runtime (crates/moqui-drivers/src). No
 # features here: each member names its own (moqui-lib's abortable HTTP open takes only rt, net and time).
 tokio = { version = "1" }
-# Defaults are tls-native-tls and theseus. No feature downloads or bundles the archive: crates/moqui-host/build.rs
-# stages it and db/embedded.rs unpacks it, so the crate's build script links no TLS stack.
+# Defaults are tls-native-tls and theseus. No feature downloads or bundles the archive: crates/moqui-drivers/build.rs
+# stages it and crates/moqui-drivers/src/embedded.rs unpacks it, so the crate's build script links no TLS stack.
 postgresql_embedded = { version = "0.22", default-features = false, features = ["blocking"] }
-# Unpacking the staged Postgres archive (crates/moqui-host/build.rs, db/embedded.rs). Already in the graph under
-# postgresql_embedded. xattr stays off.
+# Unpacking the staged Postgres archive (crates/moqui-drivers/build.rs, crates/moqui-drivers/src/embedded.rs). Already
+# in the graph under postgresql_embedded. xattr stays off.
 tar = { version = "0.4", default-features = false }
 # Links the libxml2 forwarding library of embedded-postgres at build time (crates/moqui-drivers/build/xmlshim.rs), so
 # an install needs no C compiler. Already in the graph as a build dependency of ring and others.
 cc = "1"
-# The Postgres wire protocol (message encoding and parsing, SCRAM) and its type oids, for moqui-host's blocking client.
-# Values are encoded and decoded by moqui-host, so no type features.
+# The Postgres wire protocol (message encoding and parsing, SCRAM) and its type oids, for moqui-drivers' blocking
+# client. Values are encoded and decoded by moqui-drivers, so no type features.
 postgres-protocol = "0.6"
 postgres-types = { version = "0.2", default-features = false }
 fallible-iterator = "0.2"
@@ -625,8 +626,8 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 # file, not copied (QStorage::from_mapped, Content::from_mmap; upstream's #4061 and #3785, ported,
 # plans/Candle-Upstream.md B), and fused ops for Gated DeltaNet, hyper-connections, decoder steps and gated attention
 # (candle_nn::gated_delta_net, hyper_connection, fused). candle-nn comes from the same workspace.
-candle-core = { git = "https://github.com/moqui/candle", rev = "b014f5c13e1d3007c92954700520f4378df5e494" }
-candle-nn = { git = "https://github.com/moqui/candle", rev = "b014f5c13e1d3007c92954700520f4378df5e494" }
+candle-core = { git = "https://github.com/moqui/candle", rev = "ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1" }
+candle-nn = { git = "https://github.com/moqui/candle", rev = "ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1" }
 stun-proto = { git = "https://github.com/moqui/stun-proto", rev = "051ca03ff92d04998cfec70a735d23369117b9c9" }
 stun-types = { git = "https://github.com/moqui/stun-proto", rev = "051ca03ff92d04998cfec70a735d23369117b9c9" }
 # yrs 0.28.2 at moqui's fork, branch moqui/0.28.2-decode-bounds (docs/Build-Test.md Forks): an update's values nest at

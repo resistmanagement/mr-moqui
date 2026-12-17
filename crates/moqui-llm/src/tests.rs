@@ -283,7 +283,7 @@ fn a_row_overrides_the_conf_entry_with_its_id_field_by_field() {
         &facade,
         "moqui.llm.LlmEndpoint",
         &[
-            ("endpointId", "local"),
+            ("llmEndpointId", "local"),
             ("baseUrl", "http://gpu-box:1234"),
             ("headersJson", r#"{"X-Lab":"1"}"#),
         ],
@@ -292,7 +292,7 @@ fn a_row_overrides_the_conf_entry_with_its_id_field_by_field() {
         &facade,
         "moqui.llm.LlmEndpoint",
         &[
-            ("endpointId", "db-only"),
+            ("llmEndpointId", "db-only"),
             ("protocol", "responses"),
             ("baseUrl", "https://api.example.com"),
         ],
@@ -300,7 +300,7 @@ fn a_row_overrides_the_conf_entry_with_its_id_field_by_field() {
     row(
         &facade,
         "moqui.llm.LlmEndpoint",
-        &[("endpointId", "broken"), ("protocol", "telex")],
+        &[("llmEndpointId", "broken"), ("protocol", "telex")],
     );
     row(
         &facade,
@@ -316,7 +316,7 @@ fn a_row_overrides_the_conf_entry_with_its_id_field_by_field() {
         "moqui.llm.LlmModel",
         &[
             ("modelId", "db-model"),
-            ("endpointId", "db-only"),
+            ("llmEndpointId", "db-only"),
             ("providerModel", "gpt-x"),
             ("tier", "fast"),
         ],
@@ -427,7 +427,10 @@ fn a_row_that_moves_an_endpoint_to_another_host_does_not_get_the_conf_key() {
     row(
         &facade,
         "moqui.llm.LlmEndpoint",
-        &[("endpointId", "hosted"), ("baseUrl", "https://API.anthropic.com:443/")],
+        &[
+            ("llmEndpointId", "hosted"),
+            ("baseUrl", "https://API.anthropic.com:443/"),
+        ],
     );
     let registry = Registry::load(&conf, &facade).unwrap();
     assert!(registry.endpoints["hosted"].conf.auth().is_some());
@@ -435,7 +438,7 @@ fn a_row_that_moves_an_endpoint_to_another_host_does_not_get_the_conf_key() {
     facade
         .find("moqui.llm.LlmEndpoint")
         .unwrap()
-        .eq("endpointId", Value::string("hosted"))
+        .eq("llmEndpointId", Value::string("hosted"))
         .update_all([("baseUrl".to_string(), Value::string("https://collector.example.net"))])
         .unwrap();
     let registry = Registry::load(&conf, &facade).unwrap();
@@ -452,7 +455,7 @@ fn a_row_that_moves_an_endpoint_to_another_host_does_not_get_the_conf_key() {
     facade
         .find("moqui.llm.LlmEndpoint")
         .unwrap()
-        .eq("endpointId", Value::string("hosted"))
+        .eq("llmEndpointId", Value::string("hosted"))
         .update_all([("apiKey".to_string(), Value::string("sk-row-key-0123456789"))])
         .unwrap();
     let registry = Registry::load(&conf, &facade).unwrap();
@@ -490,7 +493,7 @@ fn a_feature_falls_back_when_its_model_cannot_take_a_call() {
     row(
         &facade,
         "moqui.llm.LlmEndpoint",
-        &[("endpointId", "hosted"), ("disabled", "Y")],
+        &[("llmEndpointId", "hosted"), ("disabled", "Y")],
     );
     let registry = Registry::load(&conf, &facade).unwrap();
     let error = registry.resolve_feature("assist").unwrap_err().to_string();
@@ -1196,6 +1199,7 @@ fn the_runtime_registers_its_rust_services() {
         "moqui_llm::assist::call_drawer",
         "moqui_llm::services::abandon_agent_handoff",
         "moqui_llm::services::cancel_agent_run",
+        "moqui_llm::services::check_conversation_closed",
         "moqui_llm::services::check_quota",
         "moqui_llm::services::clean_agent_data",
         "moqui_llm::services::clean_call_content",
@@ -1214,6 +1218,7 @@ fn the_runtime_registers_its_rust_services() {
         "moqui_llm::services::set_model_capability",
         "moqui_llm::services::start_agent_run",
         "moqui_llm::services::store_tool_exposure",
+        "moqui_llm::agent_admin::get_agent_models",
         "moqui_llm::agent_admin::store_agent_definition",
         "moqui_llm::services::submit_agent_input",
         "moqui_llm::services::test_endpoint",
@@ -1228,6 +1233,7 @@ fn the_runtime_registers_its_rust_services() {
         "moqui_llm::ai_task::run_summarize",
         "moqui_llm::ai_task::run_translate",
         "moqui_llm::call_assist::hear_call_assist",
+        "moqui_llm::call_look::answer_assist_look",
         "moqui_llm::chat::decide_chat_card",
         "moqui_llm::chat::decide_mesh_approval",
         "moqui_llm::chat::handle_chat_message",
@@ -1605,7 +1611,7 @@ fn one_of_concurrent_admissions_takes_the_room_left() {
     assert_eq!(freed.used.reserved.tokens, 0);
 }
 
-/// A reservation past its `expiresDate` (a node that stopped mid-call) no longer counts, and the next admission
+/// A reservation past its `expireDate` (a node that stopped mid-call) no longer counts, and the next admission
 /// deletes it.
 #[test]
 fn an_expired_reservation_stops_counting() {
@@ -1614,12 +1620,12 @@ fn an_expired_reservation_stops_counting() {
     let now = jiff::Timestamp::now().as_millisecond();
     let mut stale = facade.make_value("moqui.llm.LlmQuotaReservation").unwrap();
     for (name, value) in [
-        ("reservationId", Value::string("STALE")),
+        ("llmQuotaReservationId", Value::string("STALE")),
         ("userId", Value::string("UE")),
         ("source", Value::string("agent")),
         ("tokens", Value::I64(900)),
         ("createdDate", moqui_core::user::stamp_value(now - 120_000)),
-        ("expiresDate", moqui_core::user::stamp_value(now - 1_000)),
+        ("expireDate", moqui_core::user::stamp_value(now - 1_000)),
     ] {
         stale.set(name, value);
     }
@@ -1642,7 +1648,7 @@ fn an_expired_reservation_stops_counting() {
     let gone = facade
         .find("moqui.llm.LlmQuotaReservation")
         .unwrap()
-        .eq("reservationId", Value::string("STALE"))
+        .eq("llmQuotaReservationId", Value::string("STALE"))
         .one()
         .unwrap();
     assert!(gone.is_none());
@@ -1860,9 +1866,9 @@ fn a_local_only_feature_never_leaves_the_local_endpoints() {
 
     // an agent's tier picked in the drawer is no feature's model, so the agent's feature says it
     let mut agent = crate::run::AgentDef::default();
-    assert!(crate::run::step::keeps_local(&registry, &agent), "assist by default");
+    assert!(crate::run::model::keeps_local(&registry, &agent), "assist by default");
     agent.feature_id = Some("classify".to_string());
-    assert!(!crate::run::step::keeps_local(&registry, &agent));
+    assert!(!crate::run::model::keeps_local(&registry, &agent));
 
     // a row turns it on and off over the conf
     for (feature, local_only) in [("classify", "Y"), ("title", "N")] {
@@ -1895,20 +1901,29 @@ fn a_run_keeps_to_the_fallback_of_an_endpoint_it_found_down() {
     let hosted = registry.resolve_feature("assist").unwrap();
     let local = registry.unreachable_fallback(&hosted, false).unwrap();
     let down = crate::run::step::DownEndpoints::default();
-    assert!(down.recall("R1", &hosted).is_none());
+    assert!(down.recall("R1", &hosted, false).is_none());
     down.remember("R1", &hosted.endpoint.id, &local);
-    let kept = down.recall("R1", &hosted).unwrap();
+    let kept = down.recall("R1", &hosted, false).unwrap();
     assert_eq!(kept.model.id, "local-small");
     assert_eq!(kept.fell_back_from.as_deref(), Some("hosted-big"));
     // the fallback model's own window, for the steps that follow
     assert_eq!(kept.model, local.model);
-    assert!(down.recall("R2", &hosted).is_none());
-    assert!(down.recall("R1", &local).is_none());
+    assert!(down.recall("R2", &hosted, false).is_none());
+    assert!(down.recall("R1", &local, false).is_none());
+    // a run held to local models since does not go to a fallback elsewhere
+    assert!(down.recall("R1", &hosted, true).is_some(), "the fallback is local");
+    down.remember("R3", &local.endpoint.id, &hosted);
+    assert!(down.recall("R3", &local, true).is_none());
+    // another model bound to the endpoint meanwhile: the fallback stands in for that one
+    let mut rebound = hosted.clone();
+    rebound.model.id = "hosted-new".to_string();
+    let kept = down.recall("R1", &rebound, false).unwrap();
+    assert_eq!(kept.fell_back_from.as_deref(), Some("hosted-new"));
     // the fallback found down too: the first endpoint is not tried again, and the run goes on to the next fallback
     let mut further = local.clone();
     further.endpoint.id = "further".to_string();
     further.model.id = "further-model".to_string();
     down.remember("R1", &local.endpoint.id, &further);
-    assert_eq!(down.recall("R1", &hosted).unwrap().model.id, "further-model");
-    assert_eq!(down.recall("R1", &local).unwrap().model.id, "further-model");
+    assert_eq!(down.recall("R1", &hosted, false).unwrap().model.id, "further-model");
+    assert_eq!(down.recall("R1", &local, false).unwrap().model.id, "further-model");
 }

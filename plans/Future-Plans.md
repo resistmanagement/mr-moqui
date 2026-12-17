@@ -176,9 +176,9 @@ After them:
   routing, a status flow), starting with the comparison of a bound Excalidraw board against Vue Flow, maxGraph and
   diagram-js on two models; it needs a plan of its own (a proposal first). Dev-HEMP's stories on a board wait for it.
 - End-to-end encrypted boards: Yjs updates sealed with a room key, the server keeping only ciphertext and no preview.
-- Board templates (a retrospective, a flow, a week's plan) in a templates space; Assist writing Mermaid for a board as a
-  kept-source frame; a presenter's timer and voting; export to PDF with the page's print layout; share and annotation
-  on iOS.
+- Board templates (a retrospective, a flow, a week's plan) in a templates space; a presenter's timer and voting; export to
+  PDF with the page's print layout; share and annotation on iOS. Assist drawing on a board, Mermaid included, is in
+  [Assist-Upgrades2](Assist-Upgrades2.md#j4-whiteboards).
 - Several shares on the stage at once (one at a time with take over is built).
 - A board drawn in place in IronStone Knowledge (it opens Comms' board editor now).
 - The Android screen share keeps its crypto device for the share: a page that registers its device again mid-call
@@ -526,6 +526,76 @@ the interrupt of a blocked upstream call, and the `a2a` and `mcp` scopes of `Llm
   server and JWTs from an external identity provider through the general JWT tooling SSO will need; cluster-wide
   gateway limits need a shared store, and the first plan chose none.
 
+## Assist after the upgrades
+
+Left by [Assist-Upgrades](archive/Assist-Upgrades.md), archived 2026-12-16. Its next work is in
+[Assist-Upgrades2](Assist-Upgrades2.md), the tools that draw first: a screen defines tools for agents (its
+[part J](Assist-Upgrades2.md#j-screen-tools)), for whiteboards, sheets, calendars, dashboards and chat. Guide
+[Assist](../docs/ai/Assist.md).
+- **More screens with tools of their own**, when those have shown their worth, by what a user would ask there:
+  - the timeline (one contract for Projects' Timeline, the production schedule and the shift roster): move an item, add a
+    dependency, say what is overbooked;
+  - the backlog (rank, plan a sprint to its capacity) and the team planner (who can take this work);
+  - My time (fill the week from the calendar), the skills matrix, pages of Knowledge and Notes, and maps.
+- **Writes from the user's own page** (its D5): today Assist never sends one. A button that would is shown to the user, or
+  the change is made with `screen`.
+- **A picture already read** answers the next question on it at once: on Qwen4 each new conversation encodes its pictures
+  again (1.0 s for 1080p on the RTX 5070 Ti). Kept by the image's hash, and only for who may see it.
+- **Screenshots for an account with `ipAllowed`**: the server signs in from loopback for a picture, so an account that does
+  not allow it gets none, and is told so.
+
+## Data for local models only
+
+The user, 2026-12-16. Local models only is a rule about an agent or a feature today, not about data: nothing keeps an agent on a
+remote model from reading a private record itself, and `ai-opt-out` keeps a field from every model, local ones too.
+[Assist-Upgrades2](Assist-Upgrades2.md) F5 has the other half: a local worker's answer waits for its user before a
+remote manager reads it.
+- **A mark one step below `ai-opt-out`**: on a field, a section, a screen, a drive or a folder, a mail account, a chat room, a
+  wiki space. An agent on a remote model is told by its tools that a local worker can read this, so it delegates. One on a
+  local model reads it, and its conversation is held to local models from then on.
+- **What is made from it** carries the mark, or is not made: a record or a file that a held run writes, the index's embeddings, a
+  summary, a picture. This is the hard part, and it decides how far the mark can be promised.
+- **Where it shows**: on the page, in the drawer, and in the local server's log of what was kept back.
+- To decide: whether an administrator alone sets it, or an owner on their own things too.
+
+## What local models cost
+
+The user, 2026-12-17. A call of a local model has no price, so Usage shows no cost, but its cost is in other GL accounts: the
+depreciation of the machine or its rent, and the energy. Nothing takes that apart by model, user or purpose yet.
+- **What there is**: each call's tokens, time, model, user and run (`LlmCall`); prices per million tokens on every model,
+  local ones too (`LlmModel`), so an internal rate set by hand is possible now; assets and their depreciation, and
+  supplier bills, in Mantle.
+- **Energy**: measured where it can be (an NVIDIA GPU reports its power draw, and `nvidia-smi` is already asked for its memory;
+  a server's management board, a rack's power unit or a metering plug for the whole machine), else estimated from the
+  time that the model worked. A reading is a time series like the others of Monitoring, with the price of a kWh by date.
+- **Two questions with two answers**: what one more call costs, mostly energy; and each call's share of the whole, with the
+  hours in which the machine is idle. The second compares with a provider's price, and depends on how busy the machine is.
+- **Sharing it out**: several calls run at once on one GPU, and speech, search and builds use the same machine. By the time
+  each held the GPU, or by tokens, with input, cached input and output weighed apart.
+- **In the books**: an allocation from depreciation, rent and energy to the departments or projects that used it, as a
+  journal that can be reviewed, not a cost made up for each call.
+
+## Assist: images in Files and Knowledge
+
+Left out of [Assist-Upgrades](archive/Assist-Upgrades.md) (H, item 5) by the user, 2026-12-16, since it adds to the file entities
+the [data model review](archive/Data-Model-Review.md) is changing. Assist describes a picture, for search and as its alternative
+text. What was found, read at a339aea8a:
+
+- **When**: on request (a button and a service); for new pictures by a setting, off by default, in a job with a daily limit
+  that runs as the uploader (`upload#Resource`, `capture#File`, `upload#WikiPageAttachment`).
+- **Where it is kept**: no field fits, since `DbResource` has none and a git drive's file has no row. So an entity by path,
+  as `ResourceFavorite` and `ResourceTagMember` are: `moqui.resource.ResourceDescription` with the location and its hash, the
+  description, whether AI made it (no longer once a person edits it) and the version it describes. Not by the bytes' hash:
+  one user's words would show on another's equal file.
+- **It follows its file**: `move#DriveMetadata` and `remove#DriveMetadata` for drives; `move#WikiPage`,
+  `copy#WikiPageFiles`, `delete#WikiPageAttachment` and the trash for pages.
+- **Used in**: the `MoquiDriveFile` search document (`extractedText` is null for an image, so no new field); the alt text of
+  `render#WikiPage` where a picture has none; the lists of files and attachments.
+- **To decide**: what `ai-opt-out` is for a file. Today it is of screens, forms and fields; the proposal is a flag on the
+  drive and on the wiki space. Left out in any case: records drives, mirrors, the trash, vaults and encrypted places.
+- **The button** is mr-boss's (`screen/Commons/Files.qvue`, `Knowledge.qvue`). The model call is a completion with images and
+  a schema, as `ec.llm.extract` makes; a model that does not see is refused with the reason.
+
 ## Assist presenter
 
 From [Assist-Presenter](archive/Assist-Presenter.md), archived 2026-12-02 with AP0 run and AP1 to AP3 built and
@@ -542,11 +612,9 @@ archived plan:
   check or CAPTCHA detected in the worker (today only the prompt says to stop), and a check that an untrusted page
   cannot reach the content tab's WebRTC. It waits for [Release-Checks](Release-Checks.md) RC1's watch of the server's
   Chromium and a Stable or distribution Chromium (a snapshot misses Stable's security merges).
-- **AP6, vision** (§2.7, D7): image input in the gateway and the runtime, `browser.screenshot`, a provider's
-  computer-use tool, acts by coordinates; a screenshot of each act kept with the run (`@act-screenshots` again).
-  The same image input would serve a capture of the user's page for Assist (a screenshot, or its sanitized DOM), opt in
-  per user and under the permissions of the page. `vision` is already a model capability an administrator sets
-  (2026-12-15); nothing reads it yet.
+- **AP6, vision** (§2.7, D7): image input and the `browser` tool's `screenshot` are built
+  ([Assist-Upgrades](archive/Assist-Upgrades.md) E and H). Left: a provider's computer-use tool, acts by coordinates, and a
+  screenshot of each act kept with the run (`@act-screenshots` again).
 - **AP7, voice** (§2.13, D14): requests from directors' captions, the `speak` binding and the speech worker. Taken
   over and widened by [Machine-Learning §2.8](archive/Machine-Learning.md#28-assist-in-calls).
 - **AP8, unattended runs** (§2.14): triggers of presenter profiles with kept screenshots and inbox approvals.
@@ -680,6 +748,19 @@ bindings' own tests and `ironcalc_base` on `wasm32-wasip2`, which upstream's CI 
   terminal lets the panel win).
 - **Code size:** `crates/moqui-calc/src/service.rs` (about 1,700 lines) and `room.rs` (about 1,960) are past
   Practices-Rust's split point.
+
+## Data model
+
+From the [data model review](archive/Data-Model-Review.md) (archived), for after 0.1.0, when a change keeps an older
+member working ([Build-Test, Changing the model after 0.1.0](../docs/Build-Test.md#changing-the-model-after-010)):
+
+- **Trash without the JSON copy.** `ResourceTrash.attachmentRowJson` (the whole original record) goes once restore covers
+  every content type with typed references ([Framework-Content 3.1](archive/data-model-review/Framework-Content.md#31-content-m1-q2-how-record-files-work-today)); after 0.1.0 the field is
+  deprecated, not removed.
+- **A seed's deletes in an upgrade.** A reloaded seed only adds rows: removing a filter set from a capability bundle's
+  binding (`CapabilityBundleArtifactFilter`), or any seed row, needs a delete the upgrade states.
+- **The import's open shape.** An order item's reference to a financial account transaction is not deferred; no real
+  source has had one. Defer it when one does ([import](archive/data-model-review/import/README.md)).
 
 ## Messaging — runtime-reflective FlatBuffers ([Messaging.md](proposals/Messaging.md), 1286 lines)
 Binary request/response and WebSocket document subscriptions using FlatBuffers `.bfbs` schemas generated at runtime from service, screen-transition and Data Document definitions, with a Rust reflective reader, a browser reader/writer on Emscripten WASM, shared message buffers and large-scale fan-out. JSON and other contracts stay. Status: roadmap shows 0 of 6 phases done. Today `moqui-browser` speaks JSON ([`crates/moqui-browser/src/api.rs`](../crates/moqui-browser/src/api.rs)) and cites this plan for the binary forms. Prerequisites in place: Wasm browser build, cached QuickJS service functions, committed-update path. Go/no-go gates are in §19; capacity model in §12–13.

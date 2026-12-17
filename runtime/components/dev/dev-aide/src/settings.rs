@@ -13,7 +13,7 @@
  */
 
 //! The dev-aide settings (plans/archive/design-dev-aide.md 16): the conf's `dev-aide` element, with what Settings stores over it as
-//! instance preferences (plans/Data-Model-Review.md M4, #23): the `moqui.server.InstancePreference` rows
+//! instance preferences (plans/archive/Data-Model-Review.md M4, #23): the `moqui.server.InstancePreference` rows
 //! `devaide.siteComponents` and `devaide.networkGit`, registered by the component's `data/DevAideSettingsData.xml`.
 
 use std::path::PathBuf;
@@ -23,6 +23,8 @@ use moqui_core::context::ExecutionContextFactory;
 use moqui_core::entity::EntityFacade;
 use moqui_lib::node::MNode;
 use moqui_lib::object::Value;
+
+use crate::container_run::agent::Limits;
 
 pub const PREFERENCE: &str = "moqui.server.InstancePreference";
 
@@ -55,6 +57,11 @@ pub struct Settings {
     pub local_run_timeout_minutes: u64,
     pub local_run_limit: usize,
     pub local_run_copy_mb: u64,
+    /// An agent's specs and commands in a container (container_run/agent.rs): `true`, `false`, or empty for on but on a
+    /// shared server; the image; and the limits.
+    pub agent_container: String,
+    pub agent_image: String,
+    pub(crate) agent_run: Limits,
 }
 
 impl Settings {
@@ -79,7 +86,7 @@ impl Settings {
                 .filter(|command| !command.is_empty())
                 .unwrap_or_else(|| "git".into()),
             git_read_timeout: seconds("git-read-timeout", 15),
-            git_network_timeout: seconds("git-network-timeout", 300),
+            git_network_timeout: seconds("git-network-timeout-seconds", 300),
             git_write_timeout: seconds("git-write-timeout", 120),
             max_edit_bytes: attr("max-edit-bytes").parse().unwrap_or(2_097_152),
             roots: Vec::new(),
@@ -89,6 +96,16 @@ impl Settings {
             local_run_timeout_minutes: attr("local-run-timeout-minutes").parse().unwrap_or(60),
             local_run_limit: attr("local-run-limit").parse().unwrap_or(2),
             local_run_copy_mb: attr("local-run-copy-mb").parse().unwrap_or(1024),
+            agent_container: attr("agent-container"),
+            agent_image: attr("agent-image"),
+            agent_run: Limits {
+                memory_mb: attr("agent-run-memory-mb").parse().unwrap_or(4096),
+                cpus: attr("agent-run-cpus").parse().unwrap_or(4.0),
+                pids: attr("agent-run-pids").parse().unwrap_or(1024),
+                timeout_minutes: attr("agent-run-timeout-minutes").parse().unwrap_or(10),
+                disk_mb: attr("agent-run-disk-mb").parse().unwrap_or(4096),
+                at_once: attr("agent-run-limit").parse().unwrap_or(4),
+            },
         };
         if let Ok(conf) = MNode::parse_shared("moqui-conf", &factory.conf_text()) {
             for element in conf.named_iter("dev-aide") {

@@ -579,6 +579,7 @@ fn sync_input(
     let _set_aside = options.ignore_previous_error.then(ErrorsAside::push);
     if has_error() {
         tracing::warn!(service = %label, "Found error(s) before service {label}, so not running service");
+        note_skipped_call();
         return Ok(BTreeMap::new());
     }
     // A transaction marked for rollback runs no more services, unless this one runs in a new transaction.
@@ -586,6 +587,7 @@ fn sync_input(
         if let Some(tx) = facade.as_ref().and_then(|facade| facade.default_transactions().ok()) {
             if tx.is_rollback_only() {
                 tracing::warn!(service = %label, "Transaction marked for rollback, not running service {label}");
+                note_skipped_call();
                 if !options.ignore_previous_error && !has_error() {
                     // With no error recorded, what marked it is not known to be a refusal (a deadline, a statement
                     // error a body caught, a fault taken back): a fault, so a client tries again (MD5-5).
@@ -634,6 +636,8 @@ fn sync_input(
         }
         Err(err) if err.kind() == crate::context::ErrorKind::Validation => {
             tracing::warn!(service = %def.name, "not run, input failed validation: {}", err.message());
+            // not run, so no results: a guard whose input the request controls did not answer (MessageFacade::skipped_calls)
+            note_skipped_call();
             return Ok(BTreeMap::new());
         }
         Err(err) => return Err(err),
@@ -720,6 +724,7 @@ fn sync_input(
         super::seca::run_seca_rules(&def.name, "pre-service", &mut cleaned, None).map_err(script_err)?;
         if has_error() {
             tracing::warn!(service = %def.name, "errors before the service ran, so it was not run");
+            note_skipped_call();
             return Ok(());
         }
         let ran = execute(&def, &cleaned, &facade, options.generic, command);
@@ -1063,6 +1068,12 @@ fn auth_credentials(parameters: &BTreeMap<String, Value>) -> Option<(String, Str
         }
     }
     (!username.is_empty() && !password.is_empty()).then_some((username, password))
+}
+
+/// A call skipped for a held error returns no results: the message facade counts it, so a screen does not show widgets
+/// whose guard did not run (`MessageFacade::skipped_calls`).
+fn note_skipped_call() {
+    crate::context::ExecutionContext::with_current(|ctx| ctx.message().note_skipped_call());
 }
 
 fn add_error(message: &str) {
@@ -1496,6 +1507,41 @@ impl ToolService {
         cleaned
     }
 
+    /// The names of its in-parameters, with `auto-parameters` expanded. None for an implicit entity-auto service.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the `auto-parameters` cannot be expanded.
+    pub(crate) fn parameter_names(&self, facade: Option<&EntityFacade>) -> Result<Vec<String>, Error> {
+        Ok(validate::declared_in(&self.def, facade)?
+            .iter()
+            .filter(|param| !param.name.is_empty() && param.required != super::define::Required::Disabled)
+            .map(|param| param.name.clone())
+            .collect())
+    }
+
+    /// The same service without the in-parameters `names`, for the schema and the check of a call that does not give
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::parameter_names`].
+    pub(crate) fn without(
+        &self,
+        names: &std::collections::BTreeSet<String>,
+        facade: Option<&EntityFacade>,
+    ) -> Result<Self, Error> {
+        let declared = validate::declared_in(&self.def, facade)?;
+        let mut def = (*self.def).clone();
+        def.in_params = declared
+            .iter()
+            .filter(|param| !names.contains(&param.name))
+            .cloned()
+            .collect();
+        def.expanded_in = validate::ExpandedParams::default();
+        Ok(Self { def: Arc::new(def) })
+    }
+
     /// The JSON schema of the in-parameters.
     ///
     /// # Errors
@@ -1556,6 +1602,10 @@ fn execute(
     generic: bool,
     command: bool,
 ) -> Result<BTreeMap<String, Value>, LibError> {
+    // what it does outside the database is refused whole, before a part of it is done
+    if let Some(effect) = def.outside_effect {
+        crate::entity::fence::check_effect(effect, &def.name)?;
+    }
     match def.kind {
         ServiceKind::Rust => match def.rust_fn {
             Some(run) => run(parameters, facade),
@@ -2127,7 +2177,7 @@ pub(crate) fn store_entity(
 ) -> Result<BTreeMap<String, Value>, LibError> {
     // Only the data loader and the ETL loader call this. Their other paths (an upsert, a create-or-update with dummy
     // foreign keys) write the creation fields the source gives, whoever runs the load, so this path does too: which
-    // path a record takes must not decide whether its history is kept (plans/Data-Model-Review.md D6).
+    // path a record takes must not decide whether its history is kept (plans/archive/Data-Model-Review.md D6).
     let call = AutoCall {
         trusted_load: true,
         from_request: from_request(),

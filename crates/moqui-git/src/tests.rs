@@ -214,18 +214,41 @@ fn a_local_repository_is_a_bare_repository_on_disk() {
         commit.message_raw_sloppy().to_string().lines().next(),
         Some("Delete archive/a.md")
     );
-    let row = fixture
-        .entity
-        .find(super::GIT_REPOSITORY)
-        .unwrap()
-        .eq("repositoryId", Value::string("notes"))
-        .one()
-        .unwrap()
-        .unwrap();
-    assert_eq!(super::text(row.get("headCommitId")), Some(head.to_string()));
+    // the head is the repository's state (GitRepositoryState), not its configuration row (D4)
+    let read = |name: &str| {
+        let _rows = super::rows_guard();
+        fixture
+            .entity
+            .find(name)
+            .unwrap()
+            .eq("repositoryId", Value::string("notes"))
+            .use_cache(false)
+            .one()
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        super::text(read(super::GIT_REPOSITORY_STATE).get("headCommitId")),
+        Some(head.to_string())
+    );
     if let Some(log) = git(&["--git-dir", &path.to_string_lossy(), "log", "--format=%s", "main"]) {
         assert_eq!(log.lines().count(), 5, "{log}");
     }
+    // a commit moves the state's head and leaves the repository's row (its lastUpdatedStamp) as it was
+    let stamp = |row: &EntityValue| row.get("lastUpdatedStamp").map(moqui_lib::object::to_plain_string);
+    let before = stamp(&read(super::GIT_REPOSITORY));
+    resources.write_bytes("git://notes/notes/c.md", b"one more\n").unwrap();
+    let after = read(super::GIT_REPOSITORY_STATE);
+    assert_ne!(
+        super::text(after.get("headCommitId")),
+        Some(head.to_string()),
+        "a new head"
+    );
+    assert_eq!(
+        stamp(&read(super::GIT_REPOSITORY)),
+        before,
+        "the repository's row is not written"
+    );
 }
 
 /// An import from a caller's http(s) source connects only to a public address, the kind its source was checked for: a
@@ -955,7 +978,7 @@ fn gc_deletes_what_no_ref_reaches_and_repacks_the_rest() {
         let _rows = super::rows_guard();
         let row = fixture
             .entity
-            .find(super::GIT_REPOSITORY)
+            .find(super::GIT_REPOSITORY_STATE)
             .unwrap()
             .eq("repositoryId", Value::string("gc"))
             .one()
@@ -1084,18 +1107,12 @@ fn lfs_files_through_git_locations_are_content_blobs_behind_pointers() {
     };
     assert_eq!(store.update_refs(&[edit], true).unwrap(), [RefOutcome::Updated]);
     {
-        // as a push would leave it
+        // as a push would leave it (the head is the repository's state)
         let _rows = super::rows_guard();
-        let mut row = fixture
-            .entity
-            .find(super::GIT_REPOSITORY)
-            .unwrap()
-            .eq("repositoryId", Value::string("site"))
-            .one()
-            .unwrap()
-            .unwrap();
+        let mut row = EntityValue::make(&fixture.entity, super::GIT_REPOSITORY_STATE).unwrap();
+        row.set("repositoryId", Value::string("site"));
         row.set("headCommitId", Value::string(before.to_string()));
-        row.update(&fixture.entity).unwrap();
+        row.create_or_update(&fixture.entity).unwrap();
     }
     provider.refresh("site");
     let month_ago = jiff::Timestamp::now().as_millisecond() - 30 * 24 * 60 * 60 * 1000;
@@ -1580,4 +1597,76 @@ fn a_repository_left_at_its_old_relative_place_is_refused_naming_both_places() {
     // a db repository's refused localPath falls back to runtime/git/<id>
     define(&fixture.entity, "dbkept", "db", Some(Path::new("/etc/moqui.git")), None);
     assert_eq!(provider.definition("dbkept").unwrap().path, runtime.join("git/dbkept"));
+}
+
+/// `fetch#AllGitRepositories` fetches a remote whose `remoteUrl` is not https only while its `trustedRemoteUrl` is that
+/// URL, which the GitRepositoryRemoteUrl rule (Git.eecas.xml) sets for a holder of GIT_REPOSITORY_ADMIN or the system: a
+/// row written without the rule (here with entity ECAs off) is skipped with an error, as a failure, and is not fetched.
+#[test]
+fn the_fetch_job_skips_a_host_remote_not_stored_by_its_rule() {
+    if git(&["--version"]).is_none() {
+        eprintln!("skipped: a file:// fetch runs git-upload-pack, and git is not on the PATH");
+        return;
+    }
+    let fixture = fixture_conf(
+        "fetch-due-host",
+        Some(r#"<moqui-conf><git-server webhook-private-network="true"/></moqui-conf>"#),
+    );
+    let _entered = fixture.context.enter();
+    let source = fixture.dir.join("source.git");
+    define(&fixture.entity, "source", "local", Some(&source), None);
+    let resources = fixture.context.factory().resource();
+    resources.write_bytes("git://source/doc.md", b"v1\n").unwrap();
+    let url = format!("file://{}", source.display());
+    define(
+        &fixture.entity,
+        "planted",
+        "remote",
+        Some(&fixture.dir.join("planted.git")),
+        Some(&url),
+    );
+    let set = |id: &str, field: &str, value: Value| {
+        let mut row = fixture
+            .entity
+            .find(super::GIT_REPOSITORY)
+            .unwrap()
+            .eq("repositoryId", Value::string(id))
+            .one()
+            .unwrap()
+            .unwrap();
+        row.set(field, value);
+        row.update(&fixture.entity).unwrap();
+    };
+    set("planted", "fetchIntervalMinutes", Value::I64(5));
+    let provider = crate::provider(fixture.context.factory()).expect("git provider");
+    let (fetched, failed) = provider.fetch_due().unwrap();
+    assert!(fetched.is_empty(), "{fetched:?}");
+    assert_eq!(failed, ["planted"]);
+    assert!(!fixture.dir.join("planted.git").join("HEAD").exists(), "not fetched");
+    // another URL marked trusted is no mark for this one
+    set("planted", "trustedRemoteUrl", Value::string("file:///elsewhere.git"));
+    assert_eq!(provider.fetch_due().unwrap().1, ["planted"]);
+    set("planted", "trustedRemoteUrl", Value::string(&url));
+    let (fetched, failed) = provider.fetch_due().unwrap();
+    assert_eq!(
+        (fetched.as_slice(), failed.len()),
+        (["planted".to_string()].as_slice(), 0)
+    );
+}
+
+#[test]
+fn an_http_url_is_one_by_its_scheme() {
+    for url in ["https://git.example.com/x.git", " HTTP://h/x", "Https://h/x"] {
+        assert!(super::http_url(url), "{url}");
+    }
+    for url in [
+        "file:///srv/x.git",
+        "ssh://git@h/x.git",
+        "git@h:x.git",
+        "/srv/x.git",
+        "git://h/x",
+        "httpsx://h",
+    ] {
+        assert!(!super::http_url(url), "{url}");
+    }
 }

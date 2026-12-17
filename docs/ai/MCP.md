@@ -25,7 +25,7 @@ The server is off by default; while it is off `/mcp` and its documents answer 40
 <llm-facade>
     <mcp server-enabled="false" protocol-version="2026-07-28" tools-ttl-ms="300000" agent="mcp"
             public-url="" trust-forwarded-headers="false" request-state-key=""
-            approval-wait="20" max-direct-tools="40" turn-minutes="30" turn-replies="3"/>
+            approval-wait-seconds="20" max-direct-tools="40" turn-minutes="30" turn-replies="3"/>
 </llm-facade>
 ```
 
@@ -45,11 +45,11 @@ The server is off by default; while it is off `/mcp` and its documents answer 40
   single node without either a random key of the process (a waiting write must then be retried before a restart).
 - `public-url` is the base URL of the approval links and the documents; without it the request's scheme and `Host`, and
   a believed proxy's forwarded headers only with `trust-forwarded-headers="true"`, as A2A takes them.
-- `approval-wait` is how long a retry of a call whose approval is still pending waits for the decision (seconds); a
+- `approval-wait-seconds` is how long a retry of a call whose approval is still pending waits for the decision; a
   write handed off with Edit in screen counts as pending until the user's own save (or its abandonment).
 - `tools-ttl-ms` is the freshness hint of `tools/list` and `server/discover`, and how long the server keeps a caller's
   built tool list (what a call runs is checked again as it runs).
-- `call-timeout` and `client-enabled` are the MCP client's (13.12).
+- `call-timeout-seconds` and `client-enabled` are the MCP client's (13.12).
 - `turn-minutes` and `turn-replies` bound a remote chat member's turn ([Remote chat members](#remote-chat-members)), read
   on each call.
 
@@ -188,6 +188,9 @@ Every result has `resultType` and `_meta["io.modelcontextprotocol/serverInfo"]`.
 
 - the read tools `data`, `discover`, `screen` (when the host has screen sessions), `search` and `skill`, as the registry has them
   for the `mcp` surface, whose one capability is `approval.link` (no `screen.follow`, no `write_ui`, no `ask`);
+- `run_tool`, wherever `screen` is: it runs the [tools a screen defines](Assist.md#screen-tools) on the page its `screen`
+  names (`/apps/...?id=1`), a read at once, while each write waits for approval, since an MCP call has no conversation to
+  allow a document in;
 - on a dev instance with the dev-aide loaded, for a caller with a Dev AIDE permission (`DEV_AIDE_VIEW`,
   `DEV_AIDE_EXTEND` or `DEV_AIDE`), the dev tools a component registers for MCP (`ToolSpec.mcp`, the `dev.aide`
   capability): `artifact` (find, describe, refs of one reference type or prefix with `refType`, at, and `trace`: the
@@ -267,7 +270,7 @@ canonical JSON), the approval's expiry and a nonce. On the retry (the same name 
 `inputResponses`) the MAC is checked first, then the version, the expiry, the principal and the request; any failure is
 `-32602` and nothing runs. Then the approval:
 
-- **pending**: the retry waits up to `approval-wait` for the decision and answers `input_required` again with the same
+- **pending**: the retry waits up to `approval-wait-seconds` for the decision and answers `input_required` again with the same
   state and no new elicitation (the SDK retries such an answer at once); `inputResponses.approval.action` `decline` or
   `cancel` is an error result instead, the approval left pending until it expires.
 - **approved**: the run goes on here, once: Approved moves to Executing conditionally, the arguments are hashed again
@@ -511,10 +514,10 @@ The code is `crates/moqui-llm/src/mcp/client.rs` (the client), `crates/moqui-llm
   link: the remote's owner approves there, then Done here runs the call once.
 - **Addresses and credentials**: as for remote agents in [A2A](A2A.md#delegating-to-remote-agents): admin URLs only,
   https and no internal address unless `allowPrivateNetwork` (and http only to an internal host), internal addresses refused at connect time, no redirects,
-  the row's `timeoutSeconds` (else `call-timeout`); `authJson` encrypted and never shown. With `perUserAuth` each user
+  the row's `timeoutSeconds` (else `call-timeout-seconds`); `authJson` encrypted and never shown. With `perUserAuth` each user
   calls with their own token (`AgentMcpUserToken.tokenJson`, the same shapes), and a user without one gets no tools of
   that server.
-- **Conf**: `<mcp client-enabled="true" call-timeout="60" tools-ttl-ms="300000" max-result-bytes="1000000"/>`.
+- **Conf**: `<mcp client-enabled="true" call-timeout-seconds="60" tools-ttl-ms="300000" max-result-bytes="1000000"/>`.
 
 Tested in `crates/moqui-llm/src/tools/remote_tests.rs` against fixture servers on loopback (a 2026-07-28 server, a
 legacy one with sessions and event streams, the fence and sim refusals, the SSRF limits) and in

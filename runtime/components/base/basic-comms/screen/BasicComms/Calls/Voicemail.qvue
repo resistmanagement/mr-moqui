@@ -34,7 +34,7 @@ along with this software (see the LICENSE.md file). If not, see
         <div v-if="voicemail.hasAudio">
             <audio ref="player" controls preload="metadata" style="width:100%" :src="audioUrl(true)" @play="played"></audio>
         </div>
-        <q-banner v-else dense rounded class="m-tonal text-warning">{{t('The audio was not stored.')}} {{voicemail.lastErrorText || ''}}</q-banner>
+        <q-banner v-else dense rounded class="m-tonal text-warning">{{t('The audio was not stored.')}} {{voicemail.lastError || ''}}</q-banner>
         <q-card flat bordered>
             <q-card-section>
                 <div class="text-subtitle2 q-mb-xs">{{t('Transcript')}}</div>
@@ -66,7 +66,7 @@ along with this software (see the LICENSE.md file). If not, see
 </div></template>
 
 <script>
-const t = (text) => (moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text);
+const t = (text) => moqui.t(text);
 module.exports = {
     name: 'Voicemail',
     data() { return { voicemail: null, loaded: false, canCall: false, markedOnPlay: false }; },

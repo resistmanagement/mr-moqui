@@ -33,6 +33,7 @@
 pub mod apps;
 pub mod ask;
 pub mod browser;
+pub mod call_screen;
 pub mod catalog;
 pub mod data;
 pub mod dates;
@@ -42,6 +43,9 @@ pub mod format;
 pub mod lazy;
 pub mod live;
 pub mod mcp_client;
+pub mod page;
+pub mod page_looks;
+pub(crate) mod page_picture;
 pub mod plan;
 mod plan_try;
 pub mod present;
@@ -50,13 +54,15 @@ pub mod repair;
 pub mod rule;
 pub mod schema;
 pub mod screen;
+mod screen_find;
+pub mod screen_tool;
 pub mod search;
 pub mod skill;
 pub mod spill;
 pub mod suggest;
+pub mod tasks;
 pub mod title;
 pub mod ui;
-pub mod worker;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
@@ -152,9 +158,18 @@ pub mod caps {
     /// An MCP client may start and direct a presenter itself (the `present` tool): the host's presenter hooks say this
     /// node can ([`crate::presenter::controls`]).
     pub const PRESENT: &str = "presenter.control";
+    /// The tab that follows the conversation answers for its page ([`page`]): a drawer whose client says so with its
+    /// turn (`pageView`).
+    pub const PAGE: &str = "page";
     /// The user may turn Plan on ([`crate::approval::mode`]): the agent may present a plan (`present_plan`), in every
     /// mode, so its tool list does not change with the mode.
     pub const PLAN: &str = "plan";
+    /// The run may give tasks to other agents ([`tasks`]): its agent names some (`allowedWorkers`), and it is no worker's
+    /// itself.
+    pub const WORKERS: &str = "workers";
+    /// The run was asked in a call whose host lets Assist look at a shared screen ([`crate::call_look`]); `call:<id>` beside
+    /// it names the call.
+    pub const CALL_LOOK: &str = "call.look";
 }
 
 /// The capabilities in effect for a run: the surface's, lowered by what the client says it can do. A client may lower
@@ -287,6 +302,10 @@ pub struct ToolSpec {
     /// A read tool the MCP server lists beside its own read tools when the caller's capabilities fit it (the dev
     /// tools `artifact`, `source` and `check`).
     pub mcp: bool,
+    /// Its calls take what the model writes to another system: a remote agent or tool server, a site, a host of
+    /// repositories. Neither offered to nor run by a worker whose words may not leave this server
+    /// ([`crate::run::wall::refuse_out`]).
+    pub goes_out: bool,
 }
 
 impl ToolSpec {
@@ -304,6 +323,7 @@ impl ToolSpec {
             may_pause: false,
             lazy: false,
             mcp: false,
+            goes_out: false,
         }
     }
 
@@ -365,6 +385,8 @@ pub struct ToolResult {
     pub data: Option<Json>,
     pub brief: Option<String>,
     pub images: Vec<super::images::ToolImage>,
+    /// The tools of the screen it came to, told after the text, which the result cap does not cut.
+    pub told: Option<Box<super::run::screen_note::Told>>,
 }
 
 /// What a run pauses for (the `AgentPauseKind` enumeration).
@@ -376,14 +398,16 @@ pub enum PauseKind {
     RemoteTask,
     Auth,
     Budget,
-    /// A worker agent's child run the run waits on (plans/archive/LLM-A2A-Assist2.md AS30): `pauseRef` is its run.
+    /// The run's workers, whose end wakes it ([`crate::run::tasks`]): `pauseRef` says which it waits for.
     Worker,
     /// Something outside the run that goes on by itself, as a command in a terminal ([`crate::run::waits`]).
     Wait,
+    /// The tab the user works in, asked for something of its page ([`page`]): a few seconds at most.
+    Page,
 }
 
 impl PauseKind {
-    pub const ALL: [PauseKind; 8] = [
+    pub const ALL: [PauseKind; 9] = [
         PauseKind::Approval,
         PauseKind::Question,
         PauseKind::Handoff,
@@ -392,6 +416,7 @@ impl PauseKind {
         PauseKind::Budget,
         PauseKind::Worker,
         PauseKind::Wait,
+        PauseKind::Page,
     ];
 
     pub fn enum_id(self) -> &'static str {
@@ -404,11 +429,18 @@ impl PauseKind {
             PauseKind::Budget => "AgpsBudget",
             PauseKind::Worker => "AgpsWorker",
             PauseKind::Wait => "AgpsWait",
+            PauseKind::Page => "AgpsPage",
         }
     }
 
     pub fn from_enum_id(enum_id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.enum_id() == enum_id)
+    }
+
+    /// Whether the run goes on by itself, with no one to decide or answer: its watcher ends the pause
+    /// ([`crate::run::waits`]).
+    pub fn goes_on_alone(self) -> bool {
+        matches!(self, PauseKind::Wait | PauseKind::Page | PauseKind::Worker)
     }
 
     /// An authentication need is AuthRequired; the rest are InputRequired.
@@ -646,6 +678,14 @@ pub struct ToolPolicy {
 }
 
 impl ToolPolicy {
+    /// Whether nothing the agent does under these rules changes anything: each rule allows no more than a read, up to one
+    /// that fits every tool. Without that last one, a tool no rule names is offered whatever it does.
+    pub fn only_reads(&self) -> bool {
+        let reads = |rule: &PolicyRule| rule.mode == ApprovalMode::Never || rule.ceiling == Some(Classification::Read);
+        let all = |rule: &PolicyRule| rule.pattern.trim() == "*";
+        self.rules.iter().take_while(|rule| reads(rule)).any(all)
+    }
+
     /// The agent's rows. A row that does not read is logged and left out.
     ///
     /// # Errors
@@ -767,7 +807,7 @@ impl std::fmt::Debug for Offered {
 
 /// The tools offered to a run, sorted by name: those registered whose capabilities `caps` has, in `variant`, that
 /// `policy` offers, and whose artifact `role_groups` permit (none is no bound); a lazy add-on tool only when `policy`
-/// pins it (it is a catalog entry otherwise). A permission check that cannot be read leaves the tool out, logged.
+/// pins it (it is a catalog entry otherwise). One of `extra` takes the place of the registered tool of its name. A permission check that cannot be read leaves the tool out, logged.
 pub fn offered(
     caps: &ClientCaps,
     variant: PromptVariant,
@@ -776,7 +816,9 @@ pub fn offered(
     extra: &[Arc<dyn AgentTool>],
 ) -> Vec<Offered> {
     let mut out: Vec<Offered> = Vec::new();
-    for tool in registered().iter().chain(extra) {
+    let replaced = |name: &str| extra.iter().any(|tool| tool.spec().name == name);
+    let known = registered().iter().filter(|tool| !replaced(&tool.spec().name));
+    for tool in known.chain(extra) {
         let spec = tool.spec();
         if !spec.fits(caps, variant) || (spec.lazy && !policy.pins(&spec.name)) {
             continue;
@@ -867,4 +909,4 @@ mod lazy_tests;
 
 #[cfg(test)]
 #[path = "remote_tests.rs"]
-mod remote_tests;
+pub(crate) mod remote_tests;

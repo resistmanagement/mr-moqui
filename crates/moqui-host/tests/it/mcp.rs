@@ -35,7 +35,7 @@ use crate::common::{
 /// A Java Moqui checkout's add-on component directory (`context::layout::JAVA_DIRS`).
 const JAVA_COMPONENT: &str = moqui_core::context::layout::JAVA_DIRS[2];
 
-const CONF: &str = r#"<llm-facade><mcp server-enabled="true" approval-wait="2" tools-ttl-ms="60000"/></llm-facade>
+const CONF: &str = r#"<llm-facade><mcp server-enabled="true" approval-wait-seconds="2" tools-ttl-ms="60000"/></llm-facade>
     <screen-facade><screen location="component://webroot/screen/webroot/apps.xml">
         <subscreens-item name="mcpscreens" menu-title="MCP Screens" location="component://mcpscreens/screen/McpScreens.xml"/>
     </screen></screen-facade>"#;
@@ -313,7 +313,7 @@ fn the_mcp_resources_over_http() {
             (
                 "moqui.agent.AgentRemoteEndpoint",
                 vec![
-                    ("endpointId", "MCP_EP"),
+                    ("remoteEndpointId", "MCP_EP"),
                     ("kindEnumId", "ArekWebhook"),
                     ("url", "https://hooks.example.com/x"),
                 ],
@@ -586,7 +586,9 @@ fn the_mcp_server_over_http_on_postgres() {
         "prompts need the MCP permissions too"
     );
 
-    assert!(!names.iter().any(|name| name == "run_tool"), "{names:?}");
+    // run_tool runs the tools of a screen, so it goes with `screen`
+    let has = |wanted: &str| names.iter().any(|name| name == wanted);
+    assert_eq!(has("run_tool"), has("screen"), "{names:?}");
 
     // screen goes on in its session, which only its user may name
     if names.iter().any(|name| name == "screen") {
@@ -1039,7 +1041,7 @@ fn screen_writes(factory: &Arc<ExecutionContextFactory>, ann: &Caller, address: 
     assert_eq!(waited["resultType"], "input_required", "{waited}");
     assert!(
         started.elapsed() >= std::time::Duration::from_millis(1500),
-        "a retry during a hand-off waits approval-wait: {:?}",
+        "a retry during a hand-off waits approval-wait-seconds: {:?}",
         started.elapsed()
     );
     let body = format!("enumTypeId=MCP_SCREEN&description=Saved+by+the+user&moquiSessionToken={session}");

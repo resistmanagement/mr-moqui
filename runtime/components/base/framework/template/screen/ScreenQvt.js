@@ -1572,8 +1572,9 @@
             const listName = at(n, "list");
             const count = ctx(listName + "Count");
             const maxIndex = ctx(listName + "PageMaxIndex");
-            return at(n, "paginate") !== "false" && count !== "" && count > 0 &&
-                (!at(n, "paginate-always-show") || at(n, "paginate-always-show") === "true" || maxIndex > 0);
+            // paginate and paginate-always-show expanded, as in every renderer (Big-Reviews1 4.5)
+            const alwaysShow = xn(at(n, "paginate-always-show"));
+            return xn(at(n, "paginate")) !== "false" && count !== "" && count > 0 && (!alwaysShow || alwaysShow === "true" || maxIndex > 0);
         };
 
         // The page tools of a list, right-aligned in a row: the page size menu, the jump to a page and the page buttons. The nav row above
@@ -1656,7 +1657,7 @@
             if (cfg.headerDialog) {
                 const summaries = (cfg.summaryFields || []).map((field) => {
                     const value = field.summary ? field.summary() : "";
-                    return value ? '<span style="white-space:nowrap;"><strong>' + t(field.title()) + ':</strong> <span class="text-positive">' + t(value) + '</span></span>' : "";
+                    return value ? "<span" + A(Object.assign({ style: "white-space:nowrap;" }, aiOffAttrs(field.aiOff ? field.name : null))) + "><strong>" + t(field.title()) + ':</strong> <span class="text-positive">' + t(value) + '</span></span>' : "";
                 }).filter(Boolean);
                 w('<div class="form-list-filter-summary text-center q-pa-sm" style="font-weight:normal;">' + summaries.join(" "));
                 if (summaries.length) {
@@ -1989,7 +1990,8 @@
             w('<div role="columnheader" class="th text-left">');
             column.forEach((f) => {
                 const align = f.align && f.align !== "left" ? f.align : null;
-                let out = '<div><div class="' + cls("form-title", f.headerStyle || null, align === "center" ? "text-center" : align === "right" ? "text-right" : null) + '">' + t(f.submit ? "" : f.title());
+                // the name of a column kept from AI, so that the page's Assist knows it with no row or find field there
+                let out = "<div" + (f.aiOff ? ' data-ai-name="' + e(f.name) + '"' : "") + '><div class="' + cls("form-title", f.headerStyle || null, align === "center" ? "text-center" : align === "right" ? "text-right" : null) + '">' + t(f.submit ? "" : f.title());
                 if (f.orderBy) {
                     const insensitive = f.orderBy === "case-insensitive";
                     const current = String(ctx("orderByField") || "").split(",").map(parseOrder)
@@ -2008,7 +2010,7 @@
                 out += "</div>";
                 w(out);
                 if (f.find && !cfg.headerDialog) {
-                    w('<div class="' + cls("form-header-field", f.headerStyle || null) + '">');
+                    w("<div" + A(Object.assign({ class: cls("form-header-field", f.headerStyle || null) }, aiOffAttrs(f.aiOff ? f.name : null))) + ">");
                     f.find();
                     w("</div>");
                 }
@@ -2352,7 +2354,7 @@
             const type = n.name;
             const name = fnm(n);
             // Java's widgetTextValue took display and display-entity out of this list, so the summary shows their values.
-            if (["hidden", "ignored", "password", "reset", "submit", "text-area", "link", "label"].indexOf(type) >= 0) return "";
+            if (["hidden", "ignored", "password", "reset", "submit", "text-area", "link", "label", "status-chip"].indexOf(type) >= 0) return "";
             if (type === "display") {
                 // the field's value (not the display's text), or the label a dynamic-transition gives it
                 const value = sri.getFieldValueString(n);
@@ -2671,11 +2673,13 @@
 
         // The screen context of the suite shell (the context element): m-screen-context registers it with the root while the
         // screen is shown. The title is localized; an expression that comes to nothing (or null) leaves its attribute out.
-        const screenContext = (n) => {
+        // state: what the state expression gave, null without one
+        const screenContext = (n, state) => {
             const value = (text) => (text && text !== "null" ? text : null);
             w("<m-screen-context" + A({
                 "record-entity": value(xn(at(n, "record-entity"))), "record-id": value(xn(at(n, "record-id"))),
-                title: value(at(n, "title") ? x(at(n, "title")) : ""), "selection-form": value(xn(at(n, "selection-form")))
+                title: value(at(n, "title") ? x(at(n, "title")) : ""), "selection-form": value(xn(at(n, "selection-form"))),
+                ":state": state ? js_(state) : null
             }) + "></m-screen-context>\n");
         };
 
@@ -2809,6 +2813,18 @@
             w("</m-nav-card>\n");
         };
 
+        // A status-chip (Big-Reviews1 5.1): a q-chip, tonal in its color, dense unless its size is md, with the status id as
+        // data-status, the icon (an icon name, never an img: or svguse: url) and the tooltip; c is what S.statusChipFn gave, its text encoded here and its color a checked name.
+        const statusChip = (n, c) => {
+            const icon = xn(at(n, "icon"));
+            const tooltip = at(n, "tooltip") ? x(at(n, "tooltip")) : "";
+            w("<q-chip" + A({
+                id: nodeId(n) || null, dense: at(n, "size") !== "md" || null, square: true,
+                class: cls("q-ma-none m-tonal text-" + c.color, xn(at(n, "style")) || null), "data-status": c.statusId || null,
+                icon: /^[a-z0-9_-]+$/.test(icon || "") ? icon : null
+            }) + ">" + t(c.text) + tooltipTag(tooltip && tooltip !== "null" ? tooltip : "") + "</q-chip>");
+        };
+
         // The key a box's open or closed state is remembered by in the browser (moqui.boxMemory): the screen that holds the box,
         // the one rendering now and not the leaf, so a record header's box is remembered across the record's subscreens; a short
         // hash of its location, which the page need not see.
@@ -2829,7 +2845,7 @@
             accordion: (id, active) => { st.accordion = id; st.accIndex = 0; st.accActive = active; },
             endAccordion: () => { st.accordion = ""; },
             quasarColor, icon, iconTag, tooltipTag, tonal, btnKind, js: js_, screenContext, numberCard, numberCardOpen, numberCardClose, navCardOpen, navCardClose, chatter, recordFiles, splitOpen, htmlView, statusBar,
-            markdownView,
+            statusChip, markdownView,
             codeView
         };
         Object.defineProperty(globalThis, "$mqQvt", { value: h, configurable: true });
@@ -3118,6 +3134,7 @@
                 "headerStyle": ${noL10n(headerField ? attr(headerField, "container-style") : "")},
                 "orderBy": ${lit(orderBy)},
                 "sub": ${attr(field, "aggregate") === "sub-list"},
+                ${aiOff(field) ? '"aiOff": true,' : ""}
                 ${Number(attr(field, "priority")) > 0 ? `"priority": ${Number(attr(field, "priority"))},` : ""}
                 "input": ${S.takesInput(field)},
                 "inputRows": ${JSON.stringify(["first", "second", "last"].filter((kind) => S.takesInput(field, kind + "-row-field")))},
@@ -3243,7 +3260,7 @@
                     ${fields.filter((field) => !S.listFieldHiddenWidget(field)).map((field) => `{"name": ${lit(attr(field, "name"))}, "title": () => ${titleCode(S.headerSub(field))}, "summary": ${summaryCode(field)}${attr(field, "hide") ? `, "hide": () => (${raw(attr(field, "hide"))})` : ""}}`).join(",\n")}
                 ],
                 "summaryFields": [
-                    ${fields.map((field) => `{"name": ${lit(attr(field, "name"))}, "title": () => ${titleCode(S.headerSub(field))}, "summary": ${summaryCode(field)}}`).join(",\n")}
+                    ${fields.map((field) => `{"name": ${lit(attr(field, "name"))}, "title": () => ${titleCode(S.headerSub(field))}, ${aiOff(field) ? '"aiOff": true, ' : ""}"summary": ${summaryCode(field)}}`).join(",\n")}
                 ],
                 "finalCells": [
                     ${finalCells.join(",\n")}
@@ -3457,15 +3474,17 @@
     const sectionIterateMacro = stmt((node) => {
         const name = attr(node, "name");
         const code = aiOffWrap(node, "section", `sri.renderSection(${lit(name)});\n`);
-        if (attr(node, "paginate") !== "true") return code;
-        return `$v.sectionPaginate(${lit(attr(node, "list"))});\n${code}`;
+        const paginate = S.attrFlag(node, "paginate", false);
+        if (paginate === "false") return code;
+        const bar = `$v.sectionPaginate(${lit(attr(node, "list"))});\n`;
+        return (paginate === "true" ? bar : `if (${paginate}) ${bar}`) + code;
     });
     const sectionMacro = stmt((node) => aiOffWrap(node, "section", `sri.renderSection(${lit(attr(node, "name"))});`));
 
     const sectionIncludeMacro = stmt((node) => js`
         {
             const $included = sri.getSectionIncludedNode(${bareLit(node)});
-            if ($included.attrs.paginate === "true") $v.sectionPaginate($included.attrs.list);
+            if (String(ec.resource.expandNoL10n($included.attrs.paginate || "")) === "true") $v.sectionPaginate($included.attrs.list);
             sri.renderSectionInclude(${bareLit(node)});
         }
     `);
@@ -3511,7 +3530,7 @@
         "image": widget("image", true),
         "label": widget("label", false),
         "editable": widget("editable"),
-        "context": widget("screenContext", false),
+        "context": stmt((node) => `$v.screenContext(${wlit(node, false)}, ${attr(node, "state") ? `(${attr(node, "state")})` : "null"});\n`),
         "report-panel": reportWidget,
         "report-dashboard": reportWidget,
         "map-view": mapViewWidget,
@@ -3519,6 +3538,8 @@
         "dashboard": dashboardMacro,
         "number-card": numberCardMacro,
         "nav-card": navCardMacro,
+        // status-chip: the chip's text and color worked out here, the q-chip written by the runtime (a buffered row's writer)
+        "status-chip": stmt((node) => S.statusChipCode(node, `$v.statusChip(${wlit(node, false)}, $chip);`)),
         "chatter": widget("chatter", false),
         "record-files": widget("recordFiles", false),
         "html-view": widget("htmlView", false),

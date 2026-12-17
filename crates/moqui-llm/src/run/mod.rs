@@ -32,13 +32,18 @@ pub mod external;
 pub mod hub;
 pub mod lease;
 pub(crate) mod mode_note;
+pub(crate) mod model;
 pub mod narrow;
 pub mod observe;
 pub mod pool;
+pub mod screen_note;
+pub mod spend;
 pub mod state;
 pub mod step;
 pub mod stream;
+pub(crate) mod tasks;
 pub mod waits;
+pub(crate) mod wall;
 pub(crate) mod workers;
 
 #[cfg(test)]
@@ -66,7 +71,7 @@ use crate::provider::CancelToken;
 use crate::tools::{ClientCaps, Pause, PauseKind};
 use crate::{decimal_of, flag_of, int_of, text_of};
 use moqui_core::context::{Authz, ExecutionContext, ExecutionContextFactory, Tarpit};
-use moqui_core::entity::{EntityFacade, EntityValue};
+use moqui_core::entity::{is_transaction_conflict, EntityFacade, EntityValue};
 use moqui_core::transaction::TransactionAttribute;
 
 pub use context::{AgentDef, Budget, RunLimits, TurnContext};
@@ -266,8 +271,8 @@ pub fn engine(factory: &ExecutionContextFactory) -> Arc<Engine> {
             let host = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_string());
             format!("{host}:{}", std::process::id())
         });
+        let pool = pool::AgentPool::start(&limits, moqui_core::service::agent_room(factory));
         let spare = moqui_core::service::spare_connections(factory);
-        let pool = pool::AgentPool::start(&limits, spare);
         // a parallel read holds a connection of its own: each worker gets an even share of what the workers leave
         let parallel_reads = spare.map_or(step::PARALLEL_READS, |spare| {
             let workers = pool.workers().max(1);
@@ -379,6 +384,8 @@ pub struct RunRow {
     pub active_seconds: i64,
     /// The tier the client chose; the agent's own tier wins.
     pub tier: Option<Tier>,
+    /// The model a call of this run would have gone to, where another answered in its place.
+    pub fell_back_from: Option<String>,
     /// The Constitution the run uses, resolved when it started ([`crate::constitution::snapshot`]).
     pub constitution: Option<crate::constitution::snapshot::RunConstitution>,
     /// The `AgentTrigger` that started the run, whose service user is checked by the trigger.
@@ -399,7 +406,7 @@ impl RunRow {
                 .filter(|n| *n > 0)
         };
         Self {
-            run_id: text_of(row, "runId").unwrap_or_default(),
+            run_id: text_of(row, "agentRunId").unwrap_or_default(),
             conversation_id: text_of(row, "conversationId").unwrap_or_default(),
             agent_id: text_of(row, "agentId").unwrap_or_default(),
             user_id: text_of(row, "userId").unwrap_or_default(),
@@ -437,6 +444,7 @@ impl RunRow {
             },
             active_seconds: int_of(row, "activeSeconds").unwrap_or(0),
             tier: text_of(row, "tier").and_then(|tier| Tier::parse(&tier)),
+            fell_back_from: text_of(row, "fellBackFromModelId"),
             constitution: crate::constitution::snapshot::RunConstitution::of_run(row),
             trigger_id: text_of(row, "triggerId"),
             parent_run_id: text_of(row, "parentRunId"),
@@ -449,9 +457,9 @@ impl RunRow {
         self.run_as_user_id.as_deref().unwrap_or(&self.user_id)
     }
 
-    /// Whether it is paused for someone, and not for a command that ends by itself.
+    /// Whether it is paused for someone, and not for what ends by itself (a command, its user's page).
     pub fn waits_for_user(&self) -> bool {
-        self.state.is_paused() && self.pause_kind != Some(PauseKind::Wait)
+        self.state.is_paused() && !self.pause_kind.is_some_and(PauseKind::goes_on_alone)
     }
 }
 
@@ -463,7 +471,7 @@ impl RunRow {
 pub fn load_run(facade: &EntityFacade, run_id: &str) -> Result<Option<RunRow>, Error> {
     Ok(facade
         .find(RUN)?
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .disable_authz()
         .one()?
         .map(|row| RunRow::of(&row)))
@@ -490,6 +498,8 @@ pub struct StartRequest {
     pub text: String,
     /// The volatile `<context>` block of this message ([`crate::prompt::build_tail`]).
     pub tail: Option<String>,
+    /// The page it was sent from, whose tools the agent is told of ([`screen_note`]).
+    pub page: Option<crate::tools::screen_tool::ScreenBinding>,
     /// The caller's id of the request: the same request again gets the same run.
     pub client_request_id: Option<String>,
     pub client_message_id: Option<String>,
@@ -502,6 +512,10 @@ pub struct StartRequest {
     /// The tools run as the agent's `runAsUserId` instead of the user: for internal callers only (a trigger or a
     /// scheduled job), never from a service a user calls.
     pub run_as_agent_user: bool,
+    /// It answers what is there for all, not words its caller gives it: a trigger's record, a message of a chat room. So
+    /// a run that keeps to local models and brought it about does not hold it to them ([`model::started_local`]). Set by
+    /// the adapter that read those itself, never from a service's parameter.
+    pub answers_all: bool,
     /// The tier the client chose (the drawer's Fast, Balanced, Thorough); an agent that names its own keeps it, and a
     /// message queued to an active run leaves that run's as it is.
     pub tier: Option<Tier>,
@@ -514,9 +528,11 @@ pub struct StartRequest {
     /// Files the user attached to the message (the drawer's `attachments`): each the data of a `file` part,
     /// `{attachmentId, ref, fileName, mediaType, size, location}`, checked by the caller as the user's.
     pub attachments: Vec<Json>,
-    /// The manager run of a worker's run (plans/archive/LLM-A2A-Assist2.md AS30): the new run and its conversation name it, the
-    /// run is narrowed as the manager is, and the agent need not serve the surface, which is the manager's.
+    /// The manager run of a worker's run ([`workers`]): the new run and its conversation name it, the run is narrowed as
+    /// the manager is, and the agent need not serve the surface, which is the manager's.
     pub parent_run_id: Option<String>,
+    /// The task a worker's run is for, recorded in the transaction that makes the run.
+    pub task: Option<tasks::TaskStart>,
     /// The mode the user chose with this message, which becomes the conversation's; `None` leaves it as it is (Manual for
     /// a new one). The caller has checked it ([`crate::approval::mode::choosable`]).
     pub mode: Option<crate::approval::mode::Mode>,
@@ -528,11 +544,15 @@ pub struct StartRequest {
     pub said: Option<Json>,
 }
 
-/// The metadata of a user message: the `<context>` it was sent with, and the mark that its user wrote it.
-fn message_metadata(tail: Option<&str>, said: Option<&Json>) -> Option<Json> {
+/// The metadata of a user message: the `<context>` it was sent with, the page it was sent from, and the mark that its user
+/// wrote it.
+fn message_metadata(tail: Option<&str>, page: Option<&Json>, said: Option<&Json>) -> Option<Json> {
     let mut metadata = serde_json::Map::new();
     if let Some(tail) = tail.filter(|tail| !tail.is_empty()) {
         metadata.insert("tail".to_string(), json!(tail));
+    }
+    if let Some(page) = page {
+        metadata.insert(screen_note::PAGE.to_string(), page.clone());
     }
     if let Some(said) = said {
         metadata.insert(crate::approval::auto::shown::SAID.to_string(), said.clone());
@@ -683,23 +703,33 @@ pub fn start_run(factory: &Arc<ExecutionContextFactory>, request: &StartRequest)
         {
             caps = caps.with([crate::tools::caps::PLAN]);
         }
+        // an agent that names workers may give them tasks, unless it is one itself, by its run or its conversation
+        if !agent.allowed_workers.is_empty() && request.parent_run_id.is_none() && request.surface != Surface::Mcp {
+            let a_workers = match &request.conversation_id {
+                Some(id) => model::manager_of(&facade, id)?.is_some(),
+                None => false,
+            };
+            if !a_workers {
+                caps = caps.with([crate::tools::caps::WORKERS]);
+            }
+        }
         // the canvas dialects the agent does not write are off whatever the surface offers (Vue SFC is off by default);
         // Vue SFC is off too for an agent that reads content other people wrote, whatever seed data or a later remote
         // row made it (AS27), with an error naming it once
-        let vue_sfc_refused = agent.allows_dialect("vue-sfc")
-            && agent.row.as_ref().is_some_and(|row| {
-                let sources = quietly(|| crate::agent_admin::untrusted_sources(&facade, row)).unwrap_or_default();
-                if !sources.is_empty() && first_refusal(&agent.agent_id) {
-                    tracing::error!(
-                        agent = agent.agent_id.as_str(),
-                        "agent {} names vue-sfc but reads content other people wrote ({}): its Vue SFC canvases are off",
-                        agent.agent_id,
-                        sources.join("; ")
-                    );
-                }
-                !sources.is_empty()
-            });
-        let caps = caps.dialects_only(|dialect| agent.allows_dialect(dialect) && !(vue_sfc_refused && dialect == "vue-sfc"));
+        let vue_sfc_refused = agent.allows_dialect("vue-sfc") && agent.row.as_ref().is_some_and(|row| {
+            let sources = quietly(|| crate::agent_admin::untrusted_sources(&facade, row)).unwrap_or_default();
+            if !sources.is_empty() && first_refusal(&agent.agent_id) {
+                tracing::error!(
+                    agent = agent.agent_id.as_str(),
+                    "agent {} names vue-sfc but reads content other people wrote ({}): its Vue SFC canvases are off",
+                    agent.agent_id,
+                    sources.join("; ")
+                );
+            }
+            !sources.is_empty()
+        });
+        let caps =
+            caps.dialects_only(|dialect| agent.allows_dialect(dialect) && !(vue_sfc_refused && dialect == "vue-sfc"));
         let caps = caps.with(request.extra_caps.iter().map(String::as_str));
         // the user's Turns allowed on their own surfaces, the drawer and the terminal
         let user_steps = caps
@@ -736,6 +766,7 @@ pub fn start_run(factory: &Arc<ExecutionContextFactory>, request: &StartRequest)
                 quietly(|| moqui_core::service::mesh_admin::mark_run(&facade, &active, mark))?;
             }
         }
+        let hold_local = model::started_local(&llm, &facade, request);
         // one try, and one more when the active run the conversation names turns out to have ended
         for _ in 0..2 {
             let outcome = in_tx(&facade, || {
@@ -750,7 +781,8 @@ pub fn start_run(factory: &Arc<ExecutionContextFactory>, request: &StartRequest)
                     lease::lease_millis(factory),
                     mentions.as_ref(),
                     &constitution,
-                    llm.conf().limits.user_open_runs,
+                    &llm.conf().limits,
+                    hold_local,
                 )
             })?;
             match outcome {
@@ -888,7 +920,8 @@ fn begin_run(
     lease: i64,
     mentions: Option<&crate::skills::SkillIndex>,
     constitution: &crate::constitution::snapshot::RunConstitution,
-    open_runs: u32,
+    most: &crate::conf::LimitsConf,
+    hold_local: bool,
 ) -> Result<Begun, Error> {
     let now = now_millis();
     let conversation_id = match &request.conversation_id {
@@ -912,11 +945,29 @@ fn begin_run(
                     return Err(crate::refused(moqui_core::context::ErrorKind::Conflict, why));
                 }
             }
+            if hold_local {
+                model::hold_local(facade, conversation_id)?;
+            }
             if let Some(active) = text_of(&row, "activeRunId") {
-                let state = load_run(facade, &active)?.map(|run| run.state);
-                match state {
+                let at_work = load_run(facade, &active)?;
+                // a question of the worker's is its user's to answer, never its manager's
+                if request.task.is_some() && at_work.as_ref().is_some_and(RunRow::waits_for_user) {
+                    return Err(crate::refused(
+                        moqui_core::context::ErrorKind::Conflict,
+                        "it waits for its user, who answers it on its card: send this once it goes on",
+                    ));
+                }
+                // nor is a turn of its user's there the manager's to steer, whose answer it would never read
+                if request.task.is_some() && at_work.as_ref().is_some_and(|run| run.parent_run_id.is_none()) {
+                    return Err(crate::refused(
+                        moqui_core::context::ErrorKind::Conflict,
+                        "its user is writing with it now: send this later",
+                    ));
+                }
+                match at_work.map(|run| run.state) {
                     Some(state) if !state.is_terminal() => {
-                        let mut attached = message_metadata(None, request.said.as_ref());
+                        let page = request.page.as_ref().map(|page| json!(page));
+                        let mut attached = message_metadata(None, page.as_ref(), request.said.as_ref());
                         if !request.attachments.is_empty() {
                             attached.get_or_insert_with(|| json!({}))["attachments"] = json!(request.attachments);
                         }
@@ -968,6 +1019,9 @@ fn begin_run(
             if !domains.is_empty() {
                 row.set("constitutionDomains", Value::string(domains.join(",")));
             }
+            if hold_local {
+                row.set("localOnly", Value::string("Y"));
+            }
             if let Some(mode) = request.mode {
                 mode.set_on(&mut row);
             }
@@ -986,13 +1040,25 @@ fn begin_run(
     } else {
         RunState::Submitted
     };
+    let (mut worker_limits, mut task_share) = (limits.clone(), tasks::Share::default());
+    if let Some(task) = &request.task {
+        if let Some(reason) = over_quota {
+            return Err(crate::refused(moqui_core::context::ErrorKind::Tarpit, reason));
+        }
+        let (held, share) = tasks::admit(facade, request, task, most.run_workers, limits)?;
+        (worker_limits, task_share) = (held, share);
+    }
+    let limits = &worker_limits;
     // a user's runs that wait for or hold one of the node's agent workers: past `limits@user-open-runs` a new one is
     // refused (429), so one user does not fill the pool everyone's steps share (SEC-AI-89); counted under the
-    // conversation's transaction, a refusal rolls back what this start wrote
-    if state == RunState::Submitted && open_runs > 0 {
+    // conversation's transaction, a refusal rolls back what this start wrote. The runs of workers have a limit of their
+    // own, for each manager, so a manager beside its workers does not keep its user from another chat
+    let open_runs = most.user_open_runs;
+    if state == RunState::Submitted && open_runs > 0 && request.parent_run_id.is_none() {
         let open = facade
             .find(RUN)?
             .eq("userId", Value::string(&request.user_id))
+            .condition(Condition::is_null("parentRunId"))
             .condition(Condition::is_in(
                 "statusId",
                 vec![
@@ -1015,7 +1081,7 @@ fn begin_run(
     }
     let mut run = facade.make_value(RUN)?;
     run.set_sequenced_id_primary(facade)?;
-    let run_id = text_of(&run, "runId").unwrap_or_default();
+    let run_id = text_of(&run, "agentRunId").unwrap_or_default();
     for (field, value) in [
         ("conversationId", Value::string(&conversation_id)),
         ("agentId", Value::string(&agent.agent_id)),
@@ -1045,7 +1111,12 @@ fn begin_run(
     // a worker's run: its manager named, and narrowed as its manager is
     if let Some(parent) = &request.parent_run_id {
         run.set("parentRunId", Value::string(parent));
-        if let Some(manager) = facade.find(RUN)?.eq("runId", Value::string(parent)).disable_authz().one()? {
+        if let Some(manager) = facade
+            .find(RUN)?
+            .eq("agentRunId", Value::string(parent))
+            .disable_authz()
+            .one()?
+        {
             for field in ["narrowUserId", "narrowScope", "runAsUserId"] {
                 if let Some(value) = text_of(&manager, field) {
                     run.set(field, Value::string(value));
@@ -1106,10 +1177,14 @@ fn begin_run(
         run.delete(facade)?;
         return Ok(Begun::Stale);
     }
+    if let Some(task) = &request.task {
+        tasks::begin(facade, request, task, task_share, &RunRow::of(&run))?;
+    }
     // the AT_LLM tarpit counts a run where it is made, under the conversation's lock: never a message handed to the
     // active run, a step, a start that found the conversation taken, or a send again (J25); a refusal rolls this back
     count_run_hit(&agent.agent_id)?;
-    let metadata = message_metadata(request.tail.as_deref(), request.said.as_ref());
+    let page = request.page.as_ref().map(|page| json!(page));
+    let metadata = message_metadata(request.tail.as_deref(), page.as_ref(), request.said.as_ref());
     step::append_message(
         facade,
         &conversation_id,
@@ -1196,7 +1271,7 @@ pub fn clear_active(facade: &EntityFacade, conversation_id: &str, run_id: &str) 
 }
 
 /// Store input for a run, in the transaction in place: its kind (`AgikMessage`, `AgikAnswer`, `AgikDecision`,
-/// `AgikRemote`), text and data, and the `<context>` tail of a message.
+/// `AgikRemote`, `AgikWait`, `AgikTask`), text and data, and the `<context>` tail of a message.
 pub(crate) fn add_input(
     facade: &EntityFacade,
     run_id: &str,
@@ -1223,7 +1298,7 @@ pub(crate) fn add_input_with(
 ) -> Result<String, Error> {
     let mut row = facade.make_value(INPUT)?;
     row.set_sequenced_id_primary(facade)?;
-    row.set("runId", Value::string(run_id));
+    row.set("agentRunId", Value::string(run_id));
     row.set("inputKindEnumId", Value::string(kind_enum_id));
     row.set("userId", Value::string(user_id));
     row.set("messageText", Value::string(text));
@@ -1268,7 +1343,7 @@ pub fn existing_message(
         .eq("clientMessageId", Value::string(client_message_id))
         .disable_authz()
         .one()?;
-    let (run_id, queued) = match message.and_then(|row| text_of(&row, "runId")) {
+    let (run_id, queued) = match message.and_then(|row| text_of(&row, "agentRunId")) {
         Some(run_id) => {
             // a message folded into a run that was active when it came was queued
             let folded = facade
@@ -1286,7 +1361,7 @@ pub fn existing_message(
             .eq("clientMessageId", Value::string(client_message_id))
             .disable_authz()
             .one()?
-            .and_then(|row| text_of(&row, "runId"))
+            .and_then(|row| text_of(&row, "agentRunId"))
         {
             Some(run_id) => (run_id, true),
             None => return Ok(None),
@@ -1366,7 +1441,7 @@ pub fn submit_input(
             ));
         }
         // its watcher alone says what it waited on (run/waits.rs); the user writes a message
-        if run.state.is_paused() && run.pause_kind == Some(PauseKind::Wait) && kind != "message" {
+        if run.state.is_paused() && run.pause_kind.is_some_and(PauseKind::goes_on_alone) && kind != "message" {
             return Err(crate::refused(
                 moqui_core::context::ErrorKind::Conflict,
                 format!("agent run {run_id} does not wait for an answer"),
@@ -1381,6 +1456,11 @@ pub fn submit_input(
         }
         in_tx(&facade, || {
             add_input(&facade, run_id, user_id, kind_enum_id, text, data, None)?;
+            // input with the words of another run, one that keeps to local models, holds this conversation to them
+            let other = kind != "remote" && model::context_run().is_some_and(|context| context != run_id);
+            if other && model::started_local(&crate::facade(factory), &facade, &StartRequest::default()) {
+                model::hold_local(&facade, &run.conversation_id)?;
+            }
             // input from a narrowed context drives the run no wider than a run it starts
             if let Some(narrowed) = narrow::started_narrowed(&facade, user_id) {
                 narrow::mark_queued(&facade, run_id, &narrowed)?;
@@ -1389,9 +1469,7 @@ pub fn submit_input(
         })?;
         // a run waiting for an approval or a hand-off goes on only with its decision or the user's save; a message
         // meanwhile waits for the step after it
-        // and one waiting on a worker goes on with the worker's end (a message meanwhile waits likewise)
-        let decided_elsewhere = matches!(run.pause_kind, Some(PauseKind::Approval | PauseKind::Handoff))
-            || (run.pause_kind == Some(PauseKind::Worker) && kind != "remote");
+        let decided_elsewhere = matches!(run.pause_kind, Some(PauseKind::Approval | PauseKind::Handoff));
         if run.state.is_paused() && !decided_elsewhere {
             resume(factory, &facade, run_id)?;
         }
@@ -1499,7 +1577,7 @@ fn affirmative(input: &step::OpenInput) -> bool {
 fn raise_caps(facade: &EntityFacade, run: &RunRow, base: &RunLimits) -> Result<(), Error> {
     let Some(mut row) = facade
         .find(RUN)?
-        .eq("runId", Value::string(&run.run_id))
+        .eq("agentRunId", Value::string(&run.run_id))
         .for_update(true)
         .disable_authz()
         .one()?
@@ -1507,6 +1585,9 @@ fn raise_caps(facade: &EntityFacade, run: &RunRow, base: &RunLimits) -> Result<(
         return Ok(());
     };
     let caps = &run.limits;
+    // a worker's tokens and cost are a share of its manager's, which no answer to the worker makes larger
+    let shared = run.parent_run_id.is_some();
+    let (aside_tokens, aside_cost) = tasks::aside(facade, &run.run_id)?;
     if let (Some(max), Some(add)) = (caps.max_steps, base.max_steps) {
         // a standard model's tool calls follow the step cap when the run has none of its own (`Budget::turn_tool_calls`)
         if run.step_count >= max || (caps.max_tool_calls.is_none() && run.tool_call_count >= max) {
@@ -1521,14 +1602,14 @@ fn raise_caps(facade: &EntityFacade, run: &RunRow, base: &RunLimits) -> Result<(
             );
         }
     }
-    if let Some(max) = caps.max_tokens {
-        if run.input_tokens + run.output_tokens >= max {
+    if let Some(max) = caps.max_tokens.filter(|_| !shared) {
+        if run.input_tokens + run.output_tokens + aside_tokens >= max {
             let add = base.max_tokens.unwrap_or(max);
             row.set("maxTokens", Value::I64(i64::try_from(max + add).unwrap_or(i64::MAX)));
         }
     }
-    if let Some(max) = caps.max_cost {
-        if run.cost >= max {
+    if let Some(max) = caps.max_cost.filter(|_| !shared) {
+        if run.cost + aside_cost >= max {
             row.set("maxCost", Value::Decimal(max + base.max_cost.unwrap_or(max)));
         }
     }
@@ -1574,7 +1655,7 @@ pub fn cancel_run(
         in_tx(&facade, || {
             facade
                 .find(RUN)?
-                .eq("runId", Value::string(run_id))
+                .eq("agentRunId", Value::string(run_id))
                 .for_update(true)
                 .disable_authz()
                 .update_all([("cancelRequested".to_string(), Value::string("Y"))])
@@ -1666,7 +1747,7 @@ pub fn is_lease_lost(error: &Error) -> bool {
 pub(crate) fn held(facade: &EntityFacade, run_id: &str, holder: &Holder, hold: Hold) -> Result<EntityValue, Error> {
     let row = facade
         .find(RUN)?
-        .eq("runId", Value::string(run_id))
+        .eq("agentRunId", Value::string(run_id))
         .for_update(true)
         .disable_authz()
         .one()?
@@ -1705,8 +1786,9 @@ pub(crate) struct Change {
     pub error: Option<(String, String)>,
     pub result: Option<Json>,
     pub hold: Hold,
-    /// Leave the run as it is when a message for it is waiting (a run about to complete goes on to fold it in),
-    /// checked under the conversation's lock, which a message queued to the run takes first.
+    /// Leave the run as it is when a message for it or news of a task is waiting (a run about to complete goes on to fold
+    /// it in), checked under the conversation's lock, which a message queued to the run takes first, and the run's, which
+    /// the end of a task takes; or when a task of it is open.
     pub unless_input: bool,
 }
 
@@ -1737,10 +1819,41 @@ impl Change {
 /// signal, in one transaction (or the one in place). Leaving Working for a pause or an end gives up the lease; an end
 /// clears the conversation's active run and closes the tool calls it left waiting.
 ///
+/// An end writes the rows of two runs, a worker's and its manager's, so the database may end its transaction for another
+/// one's ([`is_transaction_conflict`]): a transaction of its own is then begun again.
+///
 /// # Errors
 ///
 /// Returns an error when the table does not allow the move or the rows cannot be written.
 pub(crate) fn transition(
+    facade: &EntityFacade,
+    sink: &mut EventSink,
+    run_id: &str,
+    to: RunState,
+    change: &Change,
+) -> Result<(), Error> {
+    let own = !facade.transactions_for(RUN)?.in_transaction();
+    let mark = sink.mark();
+    for again in 1..CONFLICTS {
+        match moved(facade, sink, run_id, to, change) {
+            Err(error) if own && is_transaction_conflict(&error) => {
+                tracing::warn!(
+                    "agent run {run_id} could not move to {}, so it is tried again: {error}",
+                    to.wire()
+                );
+                sink.back_to(&mark);
+                std::thread::sleep(std::time::Duration::from_millis(20 * again));
+            }
+            other => return other,
+        }
+    }
+    moved(facade, sink, run_id, to, change)
+}
+
+/// How often [`transition`] begins its transaction in all.
+const CONFLICTS: u64 = 6;
+
+fn moved(
     facade: &EntityFacade,
     sink: &mut EventSink,
     run_id: &str,
@@ -1756,7 +1869,7 @@ pub(crate) fn transition(
             hold: change.hold,
             ..Change::reason("canceled")
         };
-        let waits = change.pause.as_ref().map(|pause| pause.kind).or(run.pause_kind) == Some(PauseKind::Wait);
+        let pausing = change.pause.as_ref().map(|pause| pause.kind).or(run.pause_kind);
         let (to, change) = if to.is_paused() && run.cancel_requested {
             (RunState::Canceled, &stopped)
         } else {
@@ -1776,7 +1889,8 @@ pub(crate) fn transition(
                 .one()?;
             if step::open_inputs(facade, run_id)?
                 .iter()
-                .any(|input| input.kind == "message")
+                .any(|input| matches!(input.kind.as_str(), "message" | "task"))
+                || tasks::any_open(facade, run_id)?
             {
                 return Ok(());
             }
@@ -1819,23 +1933,26 @@ pub(crate) fn transition(
         row.update(facade)?;
         if to.is_terminal() {
             clear_active(facade, &run.conversation_id, run_id)?;
-            if waits {
-                step::close_waiting_call(facade, &run, sink)?;
+            if let Some(kind @ (PauseKind::Wait | PauseKind::Worker)) = pausing {
+                step::close_waiting_call(facade, &run, kind, sink)?;
             }
             step::close_open_calls(facade, run_id, sink)?;
             // what it left waiting can no longer be decided or saved for it
             crate::approval::expire_for_run(facade, sink, run_id)?;
-            // once it is committed: its workers end, and a worker's manager goes on (plans/archive/LLM-A2A-Assist2.md AS30)
+            // its own tasks end with it, and a worker's end is recorded for its manager
+            tasks::manager_ended(facade, run_id)?;
+            tasks::ended(sink.factory().as_ref(), facade, &row)?;
+            // once it is committed: its workers end, and a worker's manager goes on
             workers::after_end(facade, sink.factory(), run_id, text_of(&row, "parentRunId"));
         }
         // a worker that waits on the user: its manager's conversation shows the card
         if to.is_paused() {
-            if waits {
+            if pausing.is_some_and(PauseKind::goes_on_alone) {
                 waits::paused(facade, &RunRow::of(&row))?;
             }
             if let (Some(parent), Some(pause)) = (
                 text_of(&row, "parentRunId"),
-                change.pause.as_ref().filter(|pause| pause.kind != PauseKind::Wait),
+                change.pause.as_ref().filter(|pause| !pause.kind.goes_on_alone()),
             ) {
                 workers::after_pause(facade, sink.factory(), run_id, parent, pause.kind.enum_id());
             }
@@ -1850,6 +1967,15 @@ pub(crate) fn transition(
             payload["errorCode"] = json!(code);
         }
         sink.emit("run.state", payload.clone());
+        // the page answers only for a run it knows to wait, so what it is asked comes after that
+        if let Some((event_type, asked)) = change
+            .pause
+            .as_ref()
+            .filter(|pause| pause.kind == PauseKind::Page)
+            .and_then(|pause| pause.event.as_ref())
+        {
+            sink.emit(event_type, asked.clone());
+        }
         if to.is_terminal() {
             sink.emit(
                 "run.done",

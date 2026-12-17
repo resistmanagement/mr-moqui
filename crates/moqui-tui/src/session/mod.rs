@@ -283,6 +283,28 @@ struct Joined {
     leave: serde_json::Value,
 }
 
+/// What the painter, which only reads the session, tells it of an approval's box: the lines it had room for and those it
+/// has. All fit until one is drawn.
+#[derive(Debug, Default)]
+pub struct ConfirmRoom(std::sync::Mutex<(usize, usize)>);
+
+impl ConfirmRoom {
+    #[cfg(feature = "ui")]
+    pub(crate) fn set(&self, room: usize, lines: usize) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (room, lines);
+    }
+
+    fn get(&self) -> (usize, usize) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Clone for ConfirmRoom {
+    fn clone(&self) -> Self {
+        Self(std::sync::Mutex::new(self.get()))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Session {
     nav: Nav,
@@ -379,6 +401,8 @@ pub struct Session {
     columns: u16,
     /// The terminal's rows, for a component that loads what fits on screen ([`ComponentState::rows`]).
     terminal_rows: u16,
+    /// The lines an approval's box had room for when it was drawn last, and those it has.
+    pub(crate) confirm_room: ConfirmRoom,
     /// Dialogs that are not in a screen: a quick create's form, the tray, a document, an export as text.
     extras: Vec<Extra>,
     /// The tray's tab while the tray shows.
@@ -492,6 +516,7 @@ impl Session {
             timers: BTreeMap::new(),
             columns: 0,
             terminal_rows: 0,
+            confirm_room: ConfirmRoom::default(),
             extras: Vec::new(),
             tray_tab: 0,
             collapsed: BTreeMap::new(),
@@ -649,6 +674,10 @@ impl Session {
     pub fn resize(&mut self, columns: u16, rows: u16) {
         self.columns = columns;
         self.terminal_rows = rows;
+        // the lines of an open approval are cut anew
+        if let Some(Overlay::Confirm(confirm)) = self.overlays.last_mut() {
+            (confirm.from, confirm.seen) = (0, 0);
+        }
         for state in self.components.values_mut() {
             state.rows = rows;
         }
@@ -1431,6 +1460,9 @@ impl Session {
     /// Pasted text, as one event: into the focused text field through its limits. A newline in a one-line field is a
     /// space, so a paste never submits a form.
     pub fn paste(&mut self, text: &str) {
+        if self.assist_paste(text) {
+            return;
+        }
         self.forget_placed();
         if self.component_paste(text) {
             return;

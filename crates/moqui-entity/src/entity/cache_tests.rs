@@ -849,6 +849,10 @@ fn a_new_llm_or_agent_entity_is_in_the_sim_list_or_named_absent() {
         "moqui.agent.AgentDataset",
         "moqui.agent.AgentDatasetItem",
         "moqui.agent.AgentDefinition",
+        // a run's bookkeeping outside its tool calls, never a write a sim runs
+        "moqui.agent.AgentDelegatedTask",
+        // given and ended by the user's own decisions, never by a write a sim runs
+        "moqui.agent.AgentDocumentGrant",
         "moqui.agent.AgentExperiment",
         "moqui.agent.AgentExperimentResult",
         "moqui.agent.AgentHandoff",
@@ -879,6 +883,7 @@ fn a_new_llm_or_agent_entity_is_in_the_sim_list_or_named_absent() {
         "moqui.agent.AgentScore",
         "moqui.agent.AgentScorer",
         "moqui.agent.AgentScorerAttach",
+        "moqui.agent.AgentScorerAttachState",
         "moqui.agent.AgentSkill",
         "moqui.agent.AgentSkillPin",
         "moqui.agent.AgentSkillUse",
@@ -886,7 +891,9 @@ fn a_new_llm_or_agent_entity_is_in_the_sim_list_or_named_absent() {
         "moqui.agent.AgentToolExposure",
         "moqui.agent.AgentToolPolicy",
         "moqui.agent.AgentTrigger",
+        "moqui.agent.AgentTriggerAndState",
         "moqui.agent.AgentTriggerEvent",
+        "moqui.agent.AgentTriggerState",
         "moqui.agent.AgentUserWithhold",
         "moqui.agent.BrowserWorker",
         "moqui.llm.LlmApiClient",

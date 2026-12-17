@@ -40,13 +40,23 @@
         ["now/w", "now", "This week so far"], ["now-1w/w", "now-1w/w", "Previous week"], ["now/M", "now/M", "This month"], ["now-1M/M", "now-1M/M", "Previous month"],
         ["now/y", "now/y", "This year"], ["now-1y/y", "now-1y/y", "Previous year"]
     ].map(([from, thru, label, count]) => ({ from, thru, label, count }));
+    // The text in the viewer's language, as ec.l10n.localize gives it on the server: from the catalog the page loaded
+    // (moqui.l10n, MoquiL10n.js), else the text itself, so a page without MoquiL10n shows it as written. With values,
+    // each {name} in the result is then filled from them ({0} from an array), one they do not have left empty:
+    // moqui.t("{count} members", { count: 3 }).
+    moqui.t = (text, values) => {
+        const localized = moqui.l10n && moqui.l10n.localize ? moqui.l10n.localize(text) : text;
+        if (values === undefined || values === null) return localized;
+        return String(localized).replace(/\{(\w+)\}/g, (match, key) => (!Object.prototype.hasOwnProperty.call(values, key) || values[key] == null ? "" : String(values[key])));
+    };
+
     // A quick range's name in the viewer's language ("Last 7 days"), or null for a range that is not one; a missing
     // thru is now.
     moqui.timeRangeName = (range) => {
         if (!range || !range.from) return null;
         const quick = moqui.timeRanges.find((item) => item.from === range.from && item.thru === (range.thru || "now"));
         if (!quick) return null;
-        const text = moqui.l10n && typeof moqui.l10n.localize === "function" ? moqui.l10n.localize(quick.label) : quick.label;
+        const text = moqui.t(quick.label);
         return quick.count == null ? text : text.split("{0}").join(String(quick.count));
     };
 
@@ -591,7 +601,31 @@
             try { return new URL(root.location.href).searchParams.get("moquiAide") || ""; } catch (_) { return ""; }
         })(),
 
-        // fetch with the session cookie and token. params is an object (a FormData, a string or a plain object). Resolves to
+        // ---- a load that an act of Assist's causes (js/WebrootAssistAct.js; docs/ai/Assist.md "Acts in the page") ----
+
+        // The act whose own event runs now, else null: {live, open, mounting, pending, refused}. What loads because of it takes it
+        // along (the load of setUrl, loadComponent and request), and its requests carry the mark that lets them only read on the server.
+        actLoad: null,
+        ACT_MARK: "X-Moqui-Assist-Act",
+        // a request of such a load: marked, and what the server said of it kept
+        askForLoad(load, headers, ask) {
+            headers[moqui.ACT_MARK] = "1";
+            load.pending++;
+            const answer = ask();
+            answer.then((one) => { load.pending--; if (one.headers.get(moqui.ACT_MARK) === "refused") load.refused = true; }, () => { load.pending--; });
+            return answer;
+        },
+
+        // Whether an answer's Content-Type (headers: a Headers or a Map) says it is JSON: application/json, text/json or a +json
+        // type. A client acts on what a JSON answer says (a screenUrl, a redirectUrl) only then: the text of another answer,
+        // a merged qvt render, may be all of it what the request sent.
+        isJsonAnswer: (headers) => {
+            const type = headers && moqui.isFunction(headers.get) ? String(headers.get("Content-Type") || "") : "";
+            const media = type.split(";")[0].trim().toLowerCase();
+            return media === "application/json" || media === "text/json" || media.endsWith("+json");
+        },
+
+        // load (options): the act that this request is made for. fetch with the session cookie and token. params is an object (a FormData, a string or a plain object). Resolves to
         // { ok, status, headers, text, json } and rejects with the same shape plus error on a network failure.
         request: (url, options) => {
             const opts = options || {};
@@ -625,7 +659,8 @@
                     headers["Content-Type"] = "application/x-www-form-urlencoded";
                 }
             }
-            return root.fetch(target, init).then((response) => response.text().then((text) => {
+            const load = opts.load || moqui.actLoad;
+            return (load ? moqui.askForLoad(load, headers, () => root.fetch(target, init)) : root.fetch(target, init)).then((response) => response.text().then((text) => {
                 let json;
                 if (text && /^\s*[[{]/.test(text)) {
                     try { json = JSON.parse(text); } catch (err) { json = undefined; }

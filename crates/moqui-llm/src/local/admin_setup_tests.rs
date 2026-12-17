@@ -120,6 +120,11 @@ fn the_plan_says_what_goes_on_each_device_and_the_contexts() {
         "2 contexts of 131072 tokens (chosen from the memory the weights leave), their caches 5.0 GiB (the attention \
          cache at f16, QSA's block keys at f32)"
     );
+    let sees = plan_lines(&PlanReport {
+        vision: Some("the vision tower on cuda:1 (0.8 GiB)".to_string()),
+        ..plan.clone()
+    });
+    assert_eq!(sees[3], "Images: the vision tower on cuda:1 (0.8 GiB)");
     let kept = plan_lines(&PlanReport {
         reserve_others: 8 * GIB,
         ..plan.clone()
@@ -199,4 +204,35 @@ fn a_model_for_any_device_wants_no_helper_and_the_context_comes_from_the_row() {
         ..LocalModelRow::default()
     };
     assert_eq!(context_window(&any, Some(&row)), 32768);
+}
+
+#[test]
+fn a_model_with_no_room_says_so_by_its_plan_or_its_need() {
+    let need = moqui_ml_meta::store::need::Need {
+        weights_bytes: 20 * GIB,
+        working_bytes: 4 * GIB,
+        exact: true,
+    };
+    let mut report = FitReport {
+        fit: Fit::TooLarge,
+        device: Some("cuda:0".to_string()),
+        need,
+        free: Some(16 * GIB),
+        total: None,
+        note: None,
+        plan: None,
+    };
+    let why = no_room("Big Chat", &report).unwrap();
+    assert!(why.starts_with("Big Chat does not fit on cuda:0: needs 24"), "{why}");
+    // a model that places itself goes by its plan, which may put part of it in RAM
+    report.plan = Some(PlanReport::default());
+    assert_eq!(no_room("Big Chat", &report), None);
+    report.plan = Some(PlanReport {
+        refused: Some("4 contexts need 30 GiB".to_string()),
+        ..PlanReport::default()
+    });
+    assert_eq!(no_room("Big Chat", &report).as_deref(), Some("4 contexts need 30 GiB"));
+    report.plan = None;
+    report.fit = Fit::Tight;
+    assert_eq!(no_room("Big Chat", &report), None);
 }

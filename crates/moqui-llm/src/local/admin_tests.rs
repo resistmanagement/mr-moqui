@@ -216,7 +216,7 @@ fn llm_model(facade: &EntityFacade, id: &str) -> Option<(String, String)> {
         .unwrap()
         .map(|row| {
             (
-                crate::text_of(&row, "endpointId").unwrap_or_default(),
+                crate::text_of(&row, "llmEndpointId").unwrap_or_default(),
                 crate::text_of(&row, "providerModel").unwrap_or_default(),
             )
         })
@@ -255,7 +255,7 @@ fn only_a_holder_of_ml_model_admin_changes_the_store_and_agent_admin_reads_the_p
         ),
         (
             confirm_local_model_script,
-            vec![("localModelId", "tiny"), ("scriptSha256", "00")],
+            vec![("localModelId", "tiny"), ("scriptHash", "00")],
         ),
     ] {
         let (_, refused) = call(service, &bed.facade, &parameters);
@@ -354,7 +354,7 @@ fn a_model_added_from_disk_is_held_to_the_roots_and_its_script_runs_only_while_c
     // added: its row, unconfirmed, and an LlmModel of its id on the local endpoint
     let (added, errors) = add("tiny", &tiny, "run.js");
     assert!(errors.is_empty(), "{errors}");
-    let hash = out_text(&added, "scriptSha256");
+    let hash = out_text(&added, "scriptHash");
     assert_eq!(hash.len(), 64);
     assert_eq!(added.get("confirmed"), Some(&Value::Bool(false)));
     let stored = local_model(&bed.facade, "tiny").unwrap();
@@ -397,13 +397,13 @@ fn a_model_added_from_disk_is_held_to_the_roots_and_its_script_runs_only_while_c
     let (_, refused) = call(
         confirm_local_model_script,
         &bed.facade,
-        &[("localModelId", "tiny"), ("scriptSha256", &"0".repeat(64))],
+        &[("localModelId", "tiny"), ("scriptHash", &"0".repeat(64))],
     );
     assert!(refused.contains("not the"), "{refused}");
     let (confirmed, errors) = call(
         confirm_local_model_script,
         &bed.facade,
-        &[("localModelId", "tiny"), ("scriptSha256", &hash)],
+        &[("localModelId", "tiny"), ("scriptHash", &hash)],
     );
     assert!(errors.is_empty(), "{errors}");
     assert_eq!(confirmed.get("confirmed"), Some(&Value::Bool(true)));
@@ -870,7 +870,7 @@ fn remove_takes_only_files_no_other_model_uses_and_nothing_still_referred_to() {
         "moqui.llm.LlmModel",
         &[
             ("modelId", "stt-family"),
-            ("endpointId", "local"),
+            ("llmEndpointId", "local"),
             ("providerModel", "qwen3-asr"),
         ],
     );
@@ -900,4 +900,58 @@ fn a_models_device_is_any_name_ml_device_takes() {
     for device in ["", "opencl", "vulkan:x", "cuda:-1", "rocm:0", "burn-cpu"] {
         assert!(!valid_device(device), "{device}");
     }
+}
+
+/// The Built-in page says what a loaded model holds on each GPU, and what it moved to RAM, for which model and at what
+/// cost; before a reply since, that it costs.
+#[cfg(feature = "ml")]
+#[test]
+fn the_page_says_what_a_model_holds_and_moved() {
+    use super::engine_side::{aside_text, held_text, sessions_on};
+    use moqui_ml_meta::device::DeviceKind;
+    use moqui_ml_proto::types::{Aside, GpuHeld, LoadedModel};
+    let gib = 1u64 << 30;
+    let on = |device: &str, bytes: u64| GpuHeld {
+        device: device.to_string(),
+        bytes,
+        ..GpuHeld::default()
+    };
+    let mut model = LoadedModel {
+        id: "qwen4".to_string(),
+        mode: moqui_ml_meta::catalog::Mode::Chat,
+        busy: 0,
+        idle: 1,
+        bytes: 17 * gib,
+        gpus: vec![on("cuda:0", 14 * gib), on("cuda:1", 2 * gib)],
+        aside: None,
+    };
+    assert_eq!(held_text(&model), "17.0 GiB: 14.0 GiB on cuda:0, 2.0 GiB on cuda:1");
+    model.gpus.remove(0);
+    let (auto, cuda) = (DeviceKind::Auto, DeviceKind::Cuda(0));
+    assert_eq!(
+        sessions_on(cuda, auto, Some(&model)),
+        "cuda:1",
+        "the one it took, not the one it was tried on"
+    );
+    assert_eq!(sessions_on(cuda, auto, None), "a GPU");
+    assert_eq!(sessions_on(cuda, cuda, None), "cuda:0");
+    assert_eq!(sessions_on(DeviceKind::Cpu, auto, Some(&model)), "cpu");
+    model.gpus.clear();
+    assert_eq!(held_text(&model), "17.0 GiB");
+    let mut aside = Aside {
+        layers: 12,
+        of: 40,
+        rate: Some(56),
+        rate_before: Some(126),
+        model: Some("qwen3-tts-0.6b".to_string()),
+    };
+    assert_eq!(
+        aside_text(&aside),
+        "The experts of 12 of its 40 layers are in RAM to make room for qwen3-tts-0.6b: 56 tokens a second, 126 before"
+    );
+    (aside.model, aside.rate) = (None, None);
+    assert_eq!(
+        aside_text(&aside),
+        "The experts of 12 of its 40 layers are in RAM for want of room on its GPU: its replies are slower for it"
+    );
 }

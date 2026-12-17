@@ -21,14 +21,14 @@ The gateway is off by default; while it is off everything under `/llm/v1` answer
 
 ```xml
 <llm-facade>
-    <gateway enabled="false" require-client="true" timeout="300">
+    <gateway enabled="false" require-client="true" timeout-seconds="300">
         <alias name="fast" model="local-qwen"/>
         <alias name="default" feature="assist"/>
     </gateway>
 </llm-facade>
 ```
 
-- `moqui_conf__llm_facade__gateway__enabled=true` turns it on. `timeout` is the seconds one call may take in all.
+- `moqui_conf__llm_facade__gateway__enabled=true` turns it on. `timeout-seconds` is how long one call may take in all.
 - **Aliases** are the model names callers use: `model` names a model of the registry (System › LLM › Models), `feature`
   a feature whose binding (with its fallback and its reasoning level) the alias follows. `LlmModelAlias` rows (`alias`,
   `modelId` or `featureId`) replace a conf alias of the same name, and `disabled="Y"` turns one off. A conf that lists
@@ -86,8 +86,8 @@ client.chat.completions.create(model='fast', messages=[{'role': 'user', 'content
   `max-output`. The caller's headers are not sent on.
 - **Images**: a content part is inline (a `data:` URL) on every endpoint: an `http` address or a provider's `file_id` is
   400 `unsupported_content`, since nothing is fetched for a caller. An image is refused with the same
-  code for a model whose `vision` verdict is no ([Models](Assist.md#models)); with no verdict it goes, and the model's
-  server answers for it. The links and files an earlier answer cites (`annotations`) go back as they were. The quota's reserve counts an image by its width and height as the model's rule does, not by its base64, and
+  code for a model whose `vision` verdict is no ([Models](Assist.md#models)), and for one on the built-in engine that does
+  not see now, saying why; with no verdict it goes to any other, and the model's server answers for it. The links and files an earlier answer cites (`annotations`) go back as they were. The quota's reserve counts an image by its width and height as the model's rule does, not by its base64, and
   the content log keeps its type, size and hash.
 - **The upstream body** is those fields with the model's `api-config` merged over them and, for a reasoning level the
   request asks for (`reasoning_effort`, `reasoning.effort`; `minimal` is low, `xhigh` max) or the alias's feature binds,
@@ -106,12 +106,12 @@ client.chat.completions.create(model='fast', messages=[{'role': 'user', 'content
   upstream request. Every upstream request (a stream, a whole call, an embedding) is sent abortably
   (`RestClient::open_abortable`): within moments of a cancel its connection is closed, before the response headers or
   in the body, so the model server stops working on it, and the endpoint slot it held is given back then. A one-slot
-  local server (llama.cpp) takes the next call at once instead of after the abandoned one's answer or `timeout`.
+  local server (llama.cpp) takes the next call at once instead of after the abandoned one's answer or `timeout-seconds`.
 - **Errors** are in the OpenAI shape `{"error": {"message", "type", "param", "code"}}`, with generic messages: the model
   server's detail (which may name its internal URL) is logged and kept in `LlmCall.errorText`. A model server's refusal
   of a request is its status (400, 409, 413, 422), its rate limit 429 with its `Retry-After`, a refusal of the central
   key, a failure or a bad response 502, a timeout 504. `/llm/v1` is exempt from the webapp's `request-timeout`: the
-  gateway's own `timeout` bounds a call and answers 504 in this shape.
+  gateway's own `timeout-seconds` bounds a call and answers 504 in this shape.
 
 ## Chat on the built-in engine
 
@@ -137,7 +137,7 @@ through the protocol's own open, so the endpoint's slot, the engine's permits an
 
 | Chat Completions | Responses | To the engine |
 | --- | --- | --- |
-| `messages`: `system`, `developer`, `user`, `assistant` (its `tool_calls`), `tool` | `instructions`, then `input`: a text, or `message`, `function_call` and `function_call_output` items (`reasoning` items left out) | Hugging Face's messages, text only: a `developer` message is a system one, a call's arguments the object they hold, a tool result named by its call. A content part that is not text (an image, audio, a file) is 400 `unsupported_content` |
+| `messages`: `system`, `developer`, `user`, `assistant` (its `tool_calls`), `tool` | `instructions`, then `input`: a text, or `message`, `function_call` and `function_call_output` items (`reasoning` items left out) | Hugging Face's messages, with the images of a user's message or a tool's result (`image_url`, `input_image`, as `data:` URLs) for a model that sees ([Built-In-Models, Images](Built-In-Models.md#images)): a `developer` message is a system one, a call's arguments the object they hold, a tool result named by its call. Any other content part (audio, a file, an image in another message or for a model that does not see) is 400 `unsupported_content` |
 | `tools`, `tool_choice` | the same, flat | the tools (names of 1 to 64 `A-Z a-z 0-9 _ -`), offered to the template only for `auto` with no response format; none for `none`; `required` or a named function holds the reply to `{"name", "arguments"}` of the tool(s) by the script's grammar, read back as the call, and the template is not given the tools (their call format, such as `<tool_call>` tags, is not what the grammar holds to): the system message tells the function(s) and the JSON to answer instead |
 | `response_format` (`json_schema`, `json_object`) | `text.format` | `schema`: the whole reply is held to it (so with no required call no tool is offered) |
 | `max_tokens`, `max_completion_tokens` | `max_output_tokens` | `max_tokens`: the request's, else the model's `max-output`, else 1024; at most the model's context (the engine's once a call has asked it, else the model's `context-window`, else 32,768) |

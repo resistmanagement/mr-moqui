@@ -145,6 +145,10 @@ fn keep(ctx: &TurnContext<'_>, title: &str, text: &str, earlier: Option<&str>) -
     let Some(registered) = inventory::iter::<KeeperRegistration>.into_iter().next() else {
         return Ok(None);
     };
+    // a local worker under a manager elsewhere writes none, also in a turn of its user's
+    if let Some(refused) = crate::run::wall::refuse_write(ctx) {
+        return Err(refused);
+    }
     // the plan's file is what Plan may write, as a plan file of propose_edit is
     let _lifted = fence::lift();
     registered.keeper.keep(ctx, title, text, earlier)
@@ -265,6 +269,7 @@ impl Presented {
             label,
             current: String::new(),
             proposed: text.to_string(),
+            ..ChangeRow::default()
         };
         let steps = self.steps.iter().enumerate();
         std::iter::once(row("Summary".to_string(), &self.summary))
@@ -357,7 +362,7 @@ pub(crate) fn files_of(facade: &EntityFacade, conversation_id: &str) -> Result<V
         .list()?
         .values()
         .iter()
-        .filter_map(|row| text_of(row, "artifactId"))
+        .filter_map(|row| text_of(row, "agentArtifactId"))
         .map(Value::string)
         .collect();
     if ids.is_empty() {
@@ -365,7 +370,7 @@ pub(crate) fn files_of(facade: &EntityFacade, conversation_id: &str) -> Result<V
     }
     Ok(facade
         .find(ARTIFACT_PART)?
-        .condition(moqui_db::sql::Condition::is_in("artifactId", ids))
+        .condition(moqui_db::sql::Condition::is_in("agentArtifactId", ids))
         .eq("partSeq", Value::I64(2))
         .disable_authz()
         .list()?
@@ -403,7 +408,7 @@ impl Stored {
             .eq("conversationId", Value::string(conversation_id))
             .eq("artifactKind", Value::string(KIND))
             .order_by("lastUpdatedDate", true)
-            .order_by("artifactId", true)
+            .order_by("agentArtifactId", true)
             .disable_authz()
             .list()?;
         let mut plans = Vec::new();
@@ -429,11 +434,11 @@ impl Stored {
     }
 
     fn of(facade: &EntityFacade, row: &EntityValue) -> Result<Self, Error> {
-        let artifact_id = text_of(row, "artifactId").unwrap_or_default();
+        let artifact_id = text_of(row, "agentArtifactId").unwrap_or_default();
         let part = |seq: i64, field: &str| -> Result<Option<String>, Error> {
             Ok(facade
                 .find(ARTIFACT_PART)?
-                .eq("artifactId", Value::string(&artifact_id))
+                .eq("agentArtifactId", Value::string(&artifact_id))
                 .eq("partSeq", Value::I64(seq))
                 .disable_authz()
                 .one()?
@@ -441,7 +446,7 @@ impl Stored {
         };
         Ok(Self {
             title: text_of(row, "artifactName").unwrap_or_default(),
-            run_id: text_of(row, "runId").unwrap_or_default(),
+            run_id: text_of(row, "agentRunId").unwrap_or_default(),
             version: int_of(row, "versionNum").unwrap_or(1),
             text: part(1, "textValue")?.unwrap_or_default(),
             data: part(2, "dataJson")?
@@ -519,18 +524,18 @@ impl Stored {
             row.set("conversationId", Value::string(conversation_id));
             row.set("artifactKind", Value::string(KIND));
             row.set("createdDate", now.clone());
-            self.artifact_id = text_of(&row, "artifactId").unwrap_or_default();
+            self.artifact_id = text_of(&row, "agentArtifactId").unwrap_or_default();
             row
         } else {
             facade
                 .find(ARTIFACT)?
-                .eq("artifactId", Value::string(&self.artifact_id))
+                .eq("agentArtifactId", Value::string(&self.artifact_id))
                 .for_update(true)
                 .disable_authz()
                 .one()?
                 .ok_or_else(|| Error::new(format!("there is no plan {}", self.artifact_id)))?
         };
-        row.set("runId", Value::string(&self.run_id));
+        row.set("agentRunId", Value::string(&self.run_id));
         row.set("artifactName", Value::string(&self.title));
         row.set("versionNum", Value::I64(self.version));
         row.set("lastUpdatedDate", now);
@@ -544,7 +549,7 @@ impl Stored {
             (2, "AgpkData", "dataJson", Json::Object(self.data.clone()).to_string()),
         ] {
             let mut part = facade.make_value(ARTIFACT_PART)?;
-            part.set("artifactId", Value::string(&self.artifact_id));
+            part.set("agentArtifactId", Value::string(&self.artifact_id));
             part.set("partSeq", Value::I64(seq));
             part.set("partKindEnumId", Value::string(kind));
             part.set(field, Value::string(value));
@@ -778,17 +783,17 @@ fn asked_in(ctx: &TurnContext<'_>) -> Option<String> {
             .find(run::RUN)?
             .eq("conversationId", Value::string(&run.conversation_id))
             .order_by("submittedDate", true)
-            .order_by("runId", true)
+            .order_by("agentRunId", true)
             .limit(2)
             .disable_authz()
             .list()?;
-        let before = runs.values().iter().filter_map(|row| text_of(row, "runId"));
+        let before = runs.values().iter().filter_map(|row| text_of(row, "agentRunId"));
         let Some(before) = before.into_iter().find(|id| *id != run.run_id) else {
             return Ok(None);
         };
         let decided = facade
             .find(approval::APPROVAL)?
-            .eq("runId", Value::string(&before))
+            .eq("agentRunId", Value::string(&before))
             .eq("targetKind", Value::string(TargetKind::Plan.as_str()))
             .order_by("createdDate", true)
             .limit(1)
@@ -1071,8 +1076,8 @@ fn approved(ctx: &mut TurnContext<'_>, view: &ApprovalView) -> ToolOutcome {
     };
     approval::finish(ctx, &view.approval_id, true, &json!({"artifactId": stored.artifact_id}));
     let mut text = format!(
-        "The user approved the plan{}. Go on and do its steps in order; it approves no write by itself, so each still \
-         asks. After each step call {NAME} with action done and the step's number.\n{}",
+        "The user approved the plan{}. Go on and do its steps in order; it approves no write by itself: each goes as the \
+         mode you are in says. After each step call {NAME} with action done and the step's number.\n{}",
         if edited { ", which they edited" } else { "" },
         plan.numbered()
     );

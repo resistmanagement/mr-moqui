@@ -136,7 +136,7 @@ Each repository is a `moqui.resource.GitRepository` row, edited under System, Re
 | `remoteUrl` | Fetched from by `remote`; the default source of `import#GitRepository` |
 | `username`, `accessToken` | HTTPS credentials for a fetch; the token is an encrypted field, and the screen leaves it unchanged when its field is empty |
 | `fetchIntervalMinutes` | For `remote`: how often the fetch job fetches it; never when empty |
-| `lastFetchDate`, `lastFetchError`, `headCommitId` | Written by fetches and commits |
+| `lastFetchDate`, `lastFetchError`, `headCommitId` | Written by fetches and commits, on the repository's state (`GitRepositoryState`, with `lastUpdateDate`, `objectCount`, `storedBytes`, `lastGcDate`, `lastGcResult`), not its row; `GitRepositoryAndState` reads both |
 
 - **`db`**: objects and refs are `GitObject` and `GitRef` rows, an object kept as a pack keeps it: the zlib stream of
   its content, or of git delta instructions against another object, and an object over 8 MiB as a content blob
@@ -481,6 +481,8 @@ The Excalidraw codec stores elements by ID and revision in Yjs. On save it write
 The saved file is the scene: `type`, `version`, `elements` one per line (a git space diffs by element), `appState`, `files` naming each image's attachment (never a data URL) and `deleted`. A save also writes `_board.svg` and `_board-<version>.svg`, previews the server draws from the scene (or the editor's, when it matches the saved revision); they are served only for `<img>`, never inlined, and are not counted as the board's images. The page's search text is its text elements in reading order.
 
 A room whose last editor lost access saves as another editor who still may change the page, or closes with its state kept in `CollabDocument` for the next save. A board open on two cluster nodes can be compacted by one while the other holds an unflushed change; the other's next flush merges it back. Meeting actors use a call and leg grant. Guest contributions carry their display name and guest designation. Ending the call saves outstanding changes under the host with a note naming the meeting. Closing a fully saved room clears its stored Yjs state only if another writer has not changed it. The next join rebuilds from the versioned scene and its tombstones.
+
+A tool that draws on a board goes through its document too: `CollabServices.get#CollabBoard` answers the scene as it is now, open or not, and writes nothing; `edit#CollabBoard` puts whole elements on it, all or none, and sends them to everyone who has it open. Each element that the board has comes with the revision it was read with: when someone changed one since, nothing is written and `changedIdList` names it, so the caller reads again. The checks are those of a browser's update, and the link of each new element must be one a click may open (a web address, `mailto:` or a path of the server). A board nobody has open is loaded for it and saved a minute after the last such change, so a group of calls is one version. What an agent's tool changes has an editor of its own (`CollabDocumentEditor.byAssist`), so the version's note says "Assist for Ana" beside the users.
 
 Saving prunes unreferenced image attachments after a ten-minute grace period. Version previews, the current preview, and `capture.png` are kept. An older revision that referenced a pruned image can lose that image when reopened.
 

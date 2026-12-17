@@ -127,6 +127,11 @@ impl Entry {
         self.message.role
     }
 
+    /// What the run was told of a task it gave a worker ([`crate::run::tasks`]).
+    fn of_task(&self) -> bool {
+        self.metadata.contains_key(crate::run::tasks::NOTE)
+    }
+
     /// A message of the user's; a note of the server's starts no turn.
     fn starts_turn(&self) -> bool {
         self.role() == Role::User && !self.message.note
@@ -198,6 +203,7 @@ impl History {
                 Role::Tool => {
                     if let Some(digest) = &entry.digest {
                         message.text.clone_from(digest);
+                        message.told = 0;
                     }
                 }
             }
@@ -696,6 +702,8 @@ fn transcript_of(history: &History, indexes: &[usize], calls: &HashMap<String, T
     for index in indexes {
         let entry = &history.entries[*index];
         let line = match entry.role() {
+            // what a worker left is the conversation's, as a tool's result is
+            Role::User if entry.of_task() => format!("worker: {}", cut_chars(&entry.message.text, 600)),
             Role::User if entry.message.note => String::new(),
             Role::User => format!("user: {}", cut_chars(&entry.message.text, 600)),
             Role::Assistant => {
@@ -744,6 +752,7 @@ fn fallback_summary(history: &History, indexes: &[usize], calls: &HashMap<String
     for index in indexes {
         let entry = &history.entries[*index];
         match entry.role() {
+            Role::User if entry.of_task() => done.push(cut_chars(&entry.message.text.replace('\n', " "), DIGEST_CAP)),
             Role::User if entry.message.note => {}
             Role::User => {
                 let first = entry
@@ -1048,22 +1057,22 @@ pub fn load(facade: &EntityFacade, conversation_id: &str) -> Result<History, Err
         .values()
         .iter()
         .filter(|row| super::flag_of(row, "compacted") != Some(true))
-        .filter_map(|row| text_of(row, "messageId"))
+        .filter_map(|row| text_of(row, "agentMessageId"))
         .map(Value::string)
         .collect();
     let mut parts: HashMap<String, Vec<EntityValue>> = HashMap::new();
     if !ids.is_empty() {
         for part in facade
             .find(PART)?
-            .condition(Condition::is_in("messageId", ids))
-            .order_by("messageId", false)
+            .condition(Condition::is_in("agentMessageId", ids))
+            .order_by("agentMessageId", false)
             .order_by("partSeq", false)
             .disable_authz()
             .list()?
             .into_values()
         {
             parts
-                .entry(text_of(&part, "messageId").unwrap_or_default())
+                .entry(text_of(&part, "agentMessageId").unwrap_or_default())
                 .or_default()
                 .push(part);
         }
@@ -1077,7 +1086,7 @@ pub fn load(facade: &EntityFacade, conversation_id: &str) -> Result<History, Err
         if super::flag_of(row, "compacted") == Some(true) {
             continue;
         }
-        let message_id = text_of(row, "messageId").unwrap_or_default();
+        let message_id = text_of(row, "agentMessageId").unwrap_or_default();
         let seq = int_of(row, "messageSeq").unwrap_or(0);
         let mut own = parts.remove(&message_id).unwrap_or_default();
         own.sort_by_key(|part| int_of(part, "partSeq").unwrap_or(0));
@@ -1162,9 +1171,15 @@ pub fn load(facade: &EntityFacade, conversation_id: &str) -> Result<History, Err
                 history.entries.push(entry);
             }
             Some(crate::run::mode_note::ROLE) => {
-                history
-                    .entries
-                    .push(crate::run::mode_note::entry(text_parts(), metadata, &message_id, seq));
+                let mut images: Vec<ImageRef> = own
+                    .iter()
+                    .filter(|part| kind(part) == "AgpkFile")
+                    .filter_map(|part| crate::images::of_file(&json_map(text_of(part, "dataJson"))))
+                    .collect();
+                image_tokens::mark(&mut images, &metadata);
+                let mut entry = crate::run::mode_note::entry(text_parts(), metadata, &message_id, seq);
+                entry.message.images = images;
+                history.entries.push(entry);
             }
             Some("tool") => {
                 for part in own.iter().filter(|part| kind(part) == "AgpkToolResult") {
@@ -1175,6 +1190,7 @@ pub fn load(facade: &EntityFacade, conversation_id: &str) -> Result<History, Err
                         text_of(part, "textValue").unwrap_or_default(),
                     );
                     message.is_error = meta.get("isError").and_then(Json::as_bool).unwrap_or(false);
+                    message.told = crate::run::screen_note::told_length(&meta);
                     message.images = crate::images::of_result(&json_map(text_of(part, "dataJson")));
                     image_tokens::mark(&mut message.images, &meta);
                     let mut entry = Entry::new(message, &message_id, seq);
@@ -1202,7 +1218,7 @@ pub fn persist(facade: &EntityFacade, conversation_id: &str, history: &History) 
         if entry.compacted {
             facade
                 .find(MESSAGE)?
-                .eq("messageId", Value::string(&entry.message_id))
+                .eq("agentMessageId", Value::string(&entry.message_id))
                 .disable_authz()
                 .update_all([("compacted".to_string(), Value::string("Y"))])?;
             continue;
@@ -1219,7 +1235,7 @@ pub fn persist(facade: &EntityFacade, conversation_id: &str, history: &History) 
                 }
                 facade
                     .find(PART)?
-                    .eq("messageId", Value::string(&entry.message_id))
+                    .eq("agentMessageId", Value::string(&entry.message_id))
                     .eq("partSeq", Value::I64(part_seq))
                     .disable_authz()
                     .update_all([(
@@ -1247,7 +1263,7 @@ pub fn persist(facade: &EntityFacade, conversation_id: &str, history: &History) 
                     };
                     let part = facade
                         .find(PART)?
-                        .eq("messageId", Value::string(&entry.message_id))
+                        .eq("agentMessageId", Value::string(&entry.message_id))
                         .eq("partSeq", Value::I64(*part_seq))
                         .disable_authz()
                         .one()?;
@@ -1255,7 +1271,7 @@ pub fn persist(facade: &EntityFacade, conversation_id: &str, history: &History) 
                     meta.insert("compactedArguments".to_string(), args.clone());
                     facade
                         .find(PART)?
-                        .eq("messageId", Value::string(&entry.message_id))
+                        .eq("agentMessageId", Value::string(&entry.message_id))
                         .eq("partSeq", Value::I64(*part_seq))
                         .disable_authz()
                         .update_all([(
@@ -1290,7 +1306,7 @@ fn update_message_metadata(facade: &EntityFacade, message_id: &str, metadata: Ma
     };
     facade
         .find(MESSAGE)?
-        .eq("messageId", Value::string(message_id))
+        .eq("agentMessageId", Value::string(message_id))
         .disable_authz()
         .update_all([("metadataJson".to_string(), value)])
         .map(|_| ())

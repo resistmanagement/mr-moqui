@@ -947,10 +947,10 @@ function proxyOfferedNow(provider) {
     if (!layerIds.length) return false
     const profileIds = Array.from(
         cached("moqui.maps.MapProfileLayer").condition("layerId", "in", layerIds).limit(500).list()
-    ).map(row => String(row.profileId))
+    ).map(row => String(row.mapProfileId))
     const cf = ec.entity.conditionFactory
     const either = [cf.makeCondition("basemapLayerId", "in", layerIds)]
-    if (profileIds.length) either.push(cf.makeCondition("profileId", "in", profileIds))
+    if (profileIds.length) either.push(cf.makeCondition("mapProfileId", "in", profileIds))
     return Array.from(cached("moqui.maps.MapProfile").condition(cf.makeCondition(either, "or")).limit(500).list()).some(permitted)
 }
 // proxyOfferedNow and the provider's test state, decided once a short while (maps.provider.proxy, 30 seconds) for a user,
@@ -1135,10 +1135,11 @@ function providerAsset(p) {
 }
 
 // ===== readiness =====
+// a 403, not a fault (Refusals.js)
 function denied(permission) {
-    const error = new Error("PERMISSION_DENIED: " + permission + " is required")
-    error.reason = "PERMISSION_DENIED"
-    throw error
+    throw ec.resource
+        .script("component://framework/service/org/moqui/Refusals.js")
+        .denied("PERMISSION_DENIED: " + permission + " is required")
 }
 const check = (checkKey, title, state, reasonCode, message, extra) =>
     Object.assign({checkKey, title, state, reasonCode, message, subject: "Instance"}, extra || {})
@@ -1147,7 +1148,7 @@ function profileChecks() {
     if (!ec.user.hasPermission(OVERVIEW)) denied(OVERVIEW)
     const out = []
     const defaultId = mapConfig.installationProfileId()
-    const outlineRow = one("moqui.maps.MapProfile", {profileId: mapConfig.OUTLINE_ID})
+    const outlineRow = one("moqui.maps.MapProfile", {mapProfileId: mapConfig.OUTLINE_ID})
     if (!defaultId)
         out.push(
             check(
@@ -1160,7 +1161,7 @@ function profileChecks() {
             )
         )
     else {
-        const profile = one("moqui.maps.MapProfile", {profileId: defaultId})
+        const profile = one("moqui.maps.MapProfile", {mapProfileId: defaultId})
         const resolved = mapConfig.resolveProfile(profile, defaultId)
         out.push(
             resolved.ok

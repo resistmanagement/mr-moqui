@@ -23,11 +23,14 @@ struct File(PathBuf);
 
 impl File {
     fn new() -> Self {
+        // the clock alone can give two tests starting at once one name (a microsecond clock, as macOS's)
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        Self(std::env::temp_dir().join(format!("moqui-import-{}-{nanos}.sqlite", std::process::id())))
+        Self(std::env::temp_dir().join(format!("moqui-import-{}-{nanos}-{n}.sqlite", std::process::id())))
     }
 
     fn open(&self, set: &Set, target: &str, create: bool) -> Journal {
@@ -96,7 +99,9 @@ fn named(table: &Table, text: &str) -> ValueMap {
     let mut row: ValueMap = table.columns.iter().map(|c| (c.clone(), Value::Null)).collect();
     for (name, text) in text.split_whitespace().map(|part| part.split_once('=').unwrap()) {
         let value = match name {
-            "price" | "min_quantity" | "tax_percentage" | "sequence_num" | "seq_num" => Value::Decimal(text.parse().unwrap()),
+            "price" | "min_quantity" | "tax_percentage" | "sequence_num" | "seq_num" => {
+                Value::Decimal(text.parse().unwrap())
+            }
             "file_data" => Value::Bytes(text.into()),
             _ if name.ends_with("_date") || name.ends_with("_stamp") => {
                 Value::Timestamp(jiff::Timestamp::from_microsecond(text.parse().unwrap()).unwrap())
@@ -192,7 +197,10 @@ impl Mapper for Project {
 
 #[derive(Default)]
 struct Sink {
+    /// By key; a row of another entity under a key already held goes under `entity:key` (an extension keyed by its
+    /// parent's key, as OrderRecurrence by its order's).
     rows: BTreeMap<String, ValueMap>,
+    entities: BTreeMap<String, String>,
     reject_first: bool,
     replays: usize,
     largest: usize,
@@ -206,7 +214,13 @@ impl Target for Sink {
             return Err(Error::new("fixture refusal"));
         }
         for write in rows {
-            let key = encode(&write.key)?;
+            let mut key = encode(&write.key)?;
+            if self.entities.get(&key).is_some_and(|entity| *entity != mapping.entity) {
+                key = format!("{}:{key}", mapping.entity);
+            }
+            self.entities
+                .entry(key.clone())
+                .or_insert_with(|| mapping.entity.clone());
             if let Some(old) = self.rows.get(&key) {
                 assert!(write.replay);
                 assert_eq!(old, &write.row);
@@ -493,7 +507,7 @@ fn every_set_of_the_registry_prepares_under_its_own_name_and_revision() {
         assert!(set.revision.starts_with(def.revision), "{}", set.revision);
         assert_eq!(
             set.revision.ends_with("-7"),
-            matches!(def.name, "java-owners" | "java-content")
+            matches!(def.name, "java-owners" | "java-content" | "java-boms")
         );
         journal::plan(&set).unwrap();
     }
@@ -505,8 +519,14 @@ mod grants_tests;
 #[path = "events_tests.rs"]
 mod events_tests;
 
+#[path = "identifications_tests.rs"]
+mod identifications_tests;
+
 #[path = "classifications_tests.rs"]
 mod classifications_tests;
+
+#[path = "contact_consent_tests.rs"]
+mod contact_consent_tests;
 
 #[path = "party_points_tests.rs"]
 mod party_points_tests;
@@ -529,6 +549,21 @@ mod sequences_tests;
 #[path = "zone_tests.rs"]
 mod zone_tests;
 
+#[path = "convert_tests.rs"]
+mod convert_tests;
+
+#[path = "shipments_tests.rs"]
+mod shipments_tests;
+
+#[path = "ledger_tests.rs"]
+mod ledger_tests;
+
+#[path = "gateways_tests.rs"]
+mod gateways_tests;
+
+#[path = "preferences_tests.rs"]
+mod preferences_tests;
+
 #[path = "prices_tests.rs"]
 mod prices_tests;
 
@@ -540,11 +575,32 @@ mod owners_tests;
 
 #[path = "invoices_tests.rs"]
 mod invoices_tests;
+#[path = "ledger_config_tests.rs"]
+mod ledger_config_tests;
 #[path = "orders_tests.rs"]
 mod orders_tests;
 #[path = "payments_tests.rs"]
 mod payments_tests;
-#[path = "ledger_config_tests.rs"]
-mod ledger_config_tests;
 #[path = "rates_tests.rs"]
 mod rates_tests;
+
+#[path = "approvals_tests.rs"]
+mod approvals_tests;
+
+#[path = "dimensions_tests.rs"]
+mod dimensions_tests;
+
+#[path = "boms_tests.rs"]
+mod boms_tests;
+
+#[path = "schema_tests.rs"]
+mod schema_tests;
+
+#[path = "copy_tests.rs"]
+mod copy_tests;
+
+#[path = "agents_tests.rs"]
+mod agents_tests;
+
+#[path = "held_tests.rs"]
+mod held_tests;

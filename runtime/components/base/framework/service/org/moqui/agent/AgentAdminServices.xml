@@ -22,14 +22,18 @@ along with this software (see the LICENSE.md file). If not, see
         <description>The endpoints, models and feature bindings in effect: the llm-facade conf with the LlmEndpoint,
             LlmModel and LlmFeatureBinding rows over it (a row's fields replace the conf's by id). Keys are masked. Each
             entry says where it came from (source: conf, database, or conf and database); a model says whether it can take
-            a call (usable: yes, or why not) and a binding which model it resolves to. problemList names the conf entries
-            and rows that did not read.</description>
+            a call (usable: yes, or why not) and how it did in our test as the judge of Auto-approve (autoApprove), and a
+            binding which model it resolves to and the worker agents it is for (workers). The feature of a worker agent
+            that nothing binds is in bindingList too (source unbound), with the model it has then (unboundModel: the
+            manager's). problemList names the conf entries and rows that did not read. judgeNotice
+            says it when the model bound to auto-approve did not pass that test or was not tested; it judges all the same.</description>
         <out-parameters>
             <parameter name="enabled" type="Boolean"/>
             <parameter name="endpointList" type="List"/>
             <parameter name="modelList" type="List"/>
             <parameter name="bindingList" type="List"/>
             <parameter name="problemList" type="List"/>
+            <parameter name="judgeNotice"/>
             <parameter name="limits" type="Map"/>
             <parameter name="contentLog" type="Map"/>
         </out-parameters>
@@ -166,6 +170,14 @@ along with this software (see the LICENSE.md file). If not, see
         </out-parameters>
     </service>
 
+    <service verb="check" noun="ConversationClosed" type="rust" location="moqui_llm::services::check_conversation_closed"
+            allow-remote="false">
+        <description>Whether a conversation that keeps to local models is closed to the agent run this is called in, whose own
+            model is elsewhere (docs/ai/Assist.md, Workers). Never closed to a person's own session.</description>
+        <in-parameters><parameter name="conversationId" required="true"/></in-parameters>
+        <out-parameters><parameter name="closed" type="Boolean"/></out-parameters>
+    </service>
+
     <service verb="get" noun="DashboardTotals" type="rust" location="moqui_llm::services::get_dashboard_totals">
         <description>For System > LLM > Dashboard: the calls, tokens and cost of today (from LlmCall) and of this month
             (the rollup of its earlier days and today) over all users, as maps with callCount, errorCount, inputTokens,
@@ -214,6 +226,16 @@ along with this software (see the LICENSE.md file). If not, see
             <parameter name="requestJson"/>
             <parameter name="memoryShown" type="Boolean"/>
         </out-parameters>
+    </service>
+
+    <service verb="get" noun="AgentModels" type="rust" location="moqui_llm::agent_admin::get_agent_models"
+            transaction="ignore">
+        <description>The model an agent would run on now, with no tier picked: a row for each way it is run, on its own
+            (no managerId) and as a worker of each agent that names it. A row has modelId, providerModel,
+            reasoningLevel, fellBackFromModelId (the model bound to it, when that cannot take a call and another answers)
+            and note (why there is no model, or that its window is under what the agent needs). Needs AgentAdmin.</description>
+        <in-parameters><parameter name="agentId" required="true"/></in-parameters>
+        <out-parameters><parameter name="modelList" type="List"/></out-parameters>
     </service>
 
     <service verb="store" noun="AgentDefinition" type="rust" location="moqui_llm::agent_admin::store_agent_definition">
@@ -396,10 +418,11 @@ along with this software (see the LICENSE.md file). If not, see
     <service verb="get" noun="AgentAuditView" type="rust" location="moqui_llm::assist::audit::get_audit_view"
             transaction="ignore">
         <description>For System > LLM > Conversations, Runs and Approvals: the content of a conversation (its
-            transcript, messageList, and its runs), a run (stepList; toolCallList with arguments and results; eventList
+            transcript, messageList, and its runs), a run (stepList; spendList, what it and its workers' runs spent by
+            model; toolCallList with arguments and results; eventList
             with payloads; approvalList) or an approval (with its arguments, snapshot, changes and edited arguments).
             Shown (shown true) for the content's own user, or for a user with AgentAudit, whose every read is logged in
-            AgentAuditLog with the reason; for anyone else only the runs, steps and the tool calls' names and statuses
+            AgentAuditLog with the reason; for anyone else only the runs, steps, spend and the tool calls' names and statuses
             come back, with the reason why. AgentAdmin alone does not show another user's content (D12).</description>
         <in-parameters>
             <parameter name="conversationId"/>
@@ -415,6 +438,7 @@ along with this software (see the LICENSE.md file). If not, see
             <parameter name="messageList" type="List"/>
             <parameter name="runList" type="List"/>
             <parameter name="stepList" type="List"/>
+            <parameter name="spendList" type="List"/>
             <parameter name="toolCallList" type="List"/>
             <parameter name="eventList" type="List"/>
             <parameter name="approvalList" type="List"/>

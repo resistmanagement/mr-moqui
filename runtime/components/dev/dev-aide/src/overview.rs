@@ -498,14 +498,14 @@ impl Joins for IndexJoins<'_> {
             let values: Vec<Value> = chunk.iter().map(|id| Value::string(id.as_str())).collect();
             let rows = facade.find(ARTIFACT).and_then(|find| {
                 find.disable_authz()
-                    .condition(Condition::is_in("artifactId", values))
-                    .select_field("artifactId")
+                    .condition(Condition::is_in("devArtifactId", values))
+                    .select_field("devArtifactId")
                     .list()
             });
             match rows {
                 Ok(rows) => found.extend(
                     rows.iter()
-                        .filter_map(|row| row.get("artifactId").map(moqui_lib::object::to_plain_string)),
+                        .filter_map(|row| row.get("devArtifactId").map(moqui_lib::object::to_plain_string)),
                 ),
                 Err(err) => {
                     tracing::warn!("HEMP overview: the index's artifacts could not be read: {err}");
@@ -544,15 +544,15 @@ impl Joins for IndexJoins<'_> {
             specs: count(Condition::and(vec![
                 kinds(&["script"]),
                 Condition::like(
-                    "artifactId",
+                    "devArtifactId",
                     Value::string(format!("script:component://{component}/test/%.spec.js")),
                 ),
                 Condition::not_like(
-                    "artifactId",
+                    "devArtifactId",
                     Value::string(format!("script:component://{component}/test/acceptance/%")),
                 ),
                 Condition::not_like(
-                    "artifactId",
+                    "devArtifactId",
                     Value::string(format!("script:component://{component}/test/proofs/%")),
                 ),
             ]))?,
@@ -1306,7 +1306,7 @@ fn get_hemp_overview(
     // the instance's own work: the site components, then the components of the roots developed here (not upstream)
     let own = own_components(
         &settings.site_components,
-        &crate::roots::roots(factory, &settings, facade.as_ref()),
+        &crate::roots::roots(factory, &settings, facade.as_ref())?,
     );
     let asked = text(parameters, "component");
     let name = if asked.is_empty() {

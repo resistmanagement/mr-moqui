@@ -71,6 +71,9 @@ pub mod caps {
     /// A form in the tail, its fields, and how many forms.
     pub const TAIL_FORMS: usize = 3;
     pub const TAIL_FORM_FIELDS: usize = 8;
+    /// The line of what the page's components show, and one value in it.
+    pub const TAIL_SHOWN: usize = 400;
+    pub const TAIL_SHOWN_VALUE: usize = 60;
     /// The items turned off for agents the tail names; past them it counts.
     pub const TAIL_OFF: usize = 6;
     /// One value from the browser in the tail (a title, a label, an id).
@@ -84,7 +87,7 @@ pub const ELIDED_MARKER: &str = "[elided-context-marker]";
 
 /// The tags whose markers are elided inside wrapped text: the wrappers, and the blocks the history carries (a
 /// compaction's summary, a JSON-mode tool result).
-const WRAPPER_TAGS: &[&str] = &["untrusted", "context", "summary", "result", "mode"];
+const WRAPPER_TAGS: &[&str] = &["untrusted", "context", "summary", "result", "mode", "screen-tools", "worker-task"];
 
 /// The note of the tail's `<context>` block.
 pub const TAIL_NOTE: &str =
@@ -322,7 +325,7 @@ fn cut(text: &str, cap: usize) -> String {
 }
 
 /// `text` with every wrapper marker (`<untrusted`, `</untrusted`, `<context`, `</context`, and the same of `summary`,
-/// `result` and `mode`, in any case, with spaces after `<` or `/`) replaced by [`ELIDED_MARKER`], so text from outside cannot close or open a wrapper.
+/// `result`, `mode` and `worker-task`, in any case, with spaces after `<` or `/`) replaced by [`ELIDED_MARKER`], so text from outside cannot close or open a wrapper.
 pub fn elide_markers(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
@@ -859,6 +862,8 @@ pub struct TailSpec {
     pub selections: Vec<TailSelection>,
     pub filters: Vec<TailFilter>,
     pub forms: Vec<TailForm>,
+    /// What the page's components show now, by name (shapes selected, a sheet's range, unsaved cells).
+    pub shown: Vec<(String, String)>,
     /// A canvas open in the drawer: its title and version.
     pub canvas: Option<(String, u32)>,
     /// The conversation's plans that are not decided or not complete ([`crate::tools::plan::context_lines`]).
@@ -868,6 +873,8 @@ pub struct TailSpec {
     pub editor: Option<TailEditor>,
     /// Skills that strongly match the message and the frozen catalog does not list ([`crate::skills::tail_skills`]).
     pub skills: Vec<String>,
+    /// How to look at the page, for a user who chose it ([`crate::sees::line`]).
+    pub sees: Option<&'static str>,
     /// No page beside the conversation: only the time and the skills.
     pub headless: bool,
     /// What the user turned off for agents in Assist settings (a drawer or terminal turn), as `kind name` items such as
@@ -963,6 +970,9 @@ pub fn build_tail(spec: &TailSpec) -> String {
         if !forms.is_empty() {
             lines.push((format!("forms {}", forms.join(" ")), 2));
         }
+        if let Some(line) = shown_line(&spec.shown) {
+            lines.push((line, 5));
+        }
         if let Some((title, version)) = &spec.canvas {
             lines.push((format!("canvas {} v{version}", quoted(title)), 4));
         }
@@ -999,6 +1009,9 @@ pub fn build_tail(spec: &TailSpec) -> String {
     }
     for plan in &spec.plans {
         lines.push((one_line(plan, 340), 7));
+    }
+    if let Some(sees) = spec.sees {
+        lines.push((format!("screens: {sees}"), 7));
     }
     if !spec.off.is_empty() {
         let shown: Vec<String> = spec.off.iter().take(caps::TAIL_OFF).map(|item| value(item)).collect();
@@ -1041,6 +1054,33 @@ pub fn build_tail(spec: &TailSpec) -> String {
     text.push('\n');
     text.push_str(close);
     text
+}
+
+/// The `state` line of the tail: `state range "A1:C9"; unsaved "3"`, at most [`caps::TAIL_SHOWN`] characters and the rest
+/// counted. Each value is in quotes, as text of the page.
+fn shown_line(shown: &[(String, String)]) -> Option<String> {
+    let mut line = "state".to_string();
+    let mut kept = 0;
+    for (name, text) in shown {
+        let one = format!(
+            " {} \"{}\"",
+            one_line(name, caps::TAIL_SHOWN_VALUE),
+            one_line(text, caps::TAIL_SHOWN_VALUE).replace('"', "'")
+        );
+        if line.chars().count() + one.chars().count() + 1 > caps::TAIL_SHOWN {
+            break;
+        }
+        if kept > 0 {
+            line.push(';');
+        }
+        line.push_str(&one);
+        kept += 1;
+    }
+    let more = shown.len() - kept;
+    if more > 0 {
+        line.push_str(&format!(" (+{more} more)"));
+    }
+    (kept > 0).then_some(line)
 }
 
 /// The framework's facts about a user: name, username, id, locale and time zone, from `UserAccount`. A user that is not
