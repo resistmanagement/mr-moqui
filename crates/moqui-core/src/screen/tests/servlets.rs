@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use super::{basic, header_value, request, webroot, World};
 use crate::screen::serve_at;
+use crate::web::WebResponse;
 
 /// A directory of scripts for one test, removed when it drops.
 struct Scripts(PathBuf);
@@ -437,6 +438,60 @@ fn a_public_page_for_a_cookieless_visitor_sends_no_session() {
     let response = serve_at(&world.factory, again, &root);
     assert_eq!(response.status, 200);
     assert_eq!(sessions(&world), before + 1);
+}
+
+/// A page's own fetch that names a session replaced a moment ago (a login or a logout by another request of the same
+/// browser, while this one was on its way) is sent no session: its cookie would take the place of the one the browser
+/// has just been given. A page the user opens with the old cookie starts over with a new session, as ever.
+#[test]
+fn a_fetch_overtaken_by_a_new_session_sends_no_cookie() {
+    let scripts = Scripts::new("overtaken");
+    let servlet = scripts.write(
+        "Who.js",
+        r#"({ doGet(request, response) {
+            if (request.getParameter("out") === "Y") ec.user.logoutUser()
+            response.setHeader("Cache-Control", "no-store")
+            response.setContentType("text/plain")
+            response.write("ok")
+        } })"#,
+    );
+    let world = World::open_in_framework(&conf(&format!(
+        r#"<servlet name="Who" location="{servlet}"><url-pattern>/who/*</url-pattern></servlet>"#
+    )));
+    let root = webroot().to_string_lossy().into_owned();
+    let ask = |cookie: Option<&str>, mode: Option<&str>, out: bool| {
+        let mut asked = request("GET", "/who/me");
+        if let Some(cookie) = cookie {
+            asked.set_header("cookie", cookie);
+        }
+        if let Some(mode) = mode {
+            asked.set_header("sec-fetch-mode", mode);
+        }
+        if out {
+            asked.query.push(("out".to_string(), "Y".to_string()));
+        }
+        serve_at(&world.factory, asked, &root)
+    };
+    let cookie_of = |response: &WebResponse| {
+        response
+            .headers
+            .iter()
+            .filter(|(name, value)| name.eq_ignore_ascii_case("set-cookie") && value.starts_with("moqui.session="))
+            .map(|(_, value)| value.split(';').next().unwrap().to_string())
+            .next()
+    };
+    let old = cookie_of(&ask(None, Some("cors"), false)).expect("a first session");
+    let new = cookie_of(&ask(Some(&old), Some("cors"), true)).expect("the session after the logout");
+    assert_ne!(old, new);
+    let late = ask(Some(&old), Some("cors"), false);
+    assert_eq!(late.status, 200, "{}", late.body_text());
+    assert_eq!(cookie_of(&late), None, "a late fetch takes the place of the new session");
+    assert_eq!(header_value(&late, "moquiSessionToken"), None);
+    assert_eq!(cookie_of(&ask(Some(&new), Some("cors"), false)), None, "the new session goes on");
+    assert!(cookie_of(&ask(Some(&old), Some("navigate"), false)).is_some());
+    assert!(cookie_of(&ask(Some(&old), None, false)).is_some());
+    // one that names no session of this server at all is given one
+    assert!(cookie_of(&ask(Some("moqui.session=gone"), Some("cors"), false)).is_some());
 }
 
 /// A page that declines a session (`ec.web.declineSession()`, impl-commerce F86), whatever its caching, sends no cookie

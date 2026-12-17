@@ -419,6 +419,7 @@ fn handle(
         .map(|mark| crate::entity::fence::enter(format!("presenter {mark}")));
     // A session that did not come with the request was made for it, and its token was never sent to the client.
     let new_session = presented.as_deref() != Some(guard.session_id().as_str());
+    let overtaken = new_session && is_overtaken(factory, request, presented.as_deref());
     let scripts = factory.webapp_scripts();
     // As Java's `ExecutionContextImpl.destroy`, the after-request actions run however the request ended, and before
     // the session work ends.
@@ -434,6 +435,7 @@ fn handle(
         visitor_cookie: visitor_cookie.clone(),
         token_before: token_before.clone(),
         new_session,
+        overtaken,
         decided: Rc::clone(&decided),
     }));
     let outcome = run_request(
@@ -453,7 +455,10 @@ fn handle(
     let committed = web::stream::committed();
     let choice = match decided.get() {
         Some(choice) => choice,
-        None => session_choice(new_session, matches!(&outcome, Ok(response) if is_public(response)))?,
+        None => session_choice(
+            new_session,
+            overtaken || matches!(&outcome, Ok(response) if is_public(response)),
+        )?,
     };
     if choice.declined {
         user::session::take_back_request_visit();
@@ -1059,6 +1064,18 @@ fn is_public(response: &WebResponse) -> bool {
     })
 }
 
+/// Whether a page's own fetch was overtaken by a change of session: it names a session replaced a moment ago
+/// ([`user::session::replaced_lately`]), by a login or a logout another request of the same browser made while this one
+/// was on its way. With nobody signed in it gets no session, as a public page does, so its answer cannot put a new
+/// empty session in place of the one the browser has just been given. A page the user opens always gets one, and so
+/// does a client that sends no `Sec-Fetch-Mode`.
+fn is_overtaken(factory: &ExecutionContextFactory, request: &WebRequest, presented: Option<&str>) -> bool {
+    request
+        .header("sec-fetch-mode")
+        .is_some_and(|mode| !mode.trim().eq_ignore_ascii_case("navigate"))
+        && presented.is_some_and(|id| user::session::replaced_lately(factory, id))
+}
+
 /// What the end of a request decides about its session. A page a shared cache may keep, for a visitor with no live
 /// session and nobody signed in, gets no session: no cookie or token is sent and the session made for the request is
 /// not kept (impl-shop F42). A signed cookie naming a session that is gone counts as none, so a public response never
@@ -1071,7 +1088,8 @@ struct SessionChoice {
     discard: bool,
 }
 
-/// The choice for a request whose response is `public` ([`is_public`]), as the request stands now.
+/// The choice for a request whose response is `public` ([`is_public`]) or which a new session overtook
+/// ([`is_overtaken`]), as the request stands now.
 fn session_choice(new_session: bool, public: bool) -> Result<SessionChoice, Error> {
     let declined = user::session::session_declined();
     // a scoped key's request runs as its user, whom the session never holds: what the session itself has decides
@@ -1095,6 +1113,7 @@ struct HeadParts {
     visitor_cookie: Option<String>,
     token_before: Option<String>,
     new_session: bool,
+    overtaken: bool,
     decided: Rc<Cell<Option<SessionChoice>>>,
 }
 
@@ -1103,7 +1122,7 @@ struct HeadParts {
 /// request; preferences set after the head goes are not sent.
 fn head_hook(parts: HeadParts) -> web::stream::HeadHook {
     Box::new(move |head: &mut WebResponse| {
-        let choice = session_choice(parts.new_session, is_public(head))?;
+        let choice = session_choice(parts.new_session, parts.overtaken || is_public(head))?;
         parts.decided.set(Some(choice));
         if !(choice.discard || choice.declined) {
             // the cookie of a new session goes now, before the request ends: its row first, on a member of a pool

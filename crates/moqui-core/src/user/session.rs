@@ -3351,7 +3351,22 @@ fn retire_old(factory: &ExecutionContextFactory, old_id: &str) {
     old.dirty_columns.clear();
     old.dirty_json.clear();
     old.retired = true;
+    old.last_access = now_millis();
     old.revision = next_revision();
+}
+
+/// Millis after a session's id was replaced in which a request that still names the old id was sent before the browser
+/// had the new one's cookie.
+const REPLACED_LATELY_MS: i64 = 10_000;
+
+/// Whether `id` is of a session replaced (a login, a logout, another user) or ended a moment ago on this server. A
+/// request that still names it was already on its way then, and its answer must not send the cookie of another new
+/// session: it would come after the cookie of the session that replaced `id`, in the same browser, and sign the user out.
+pub(crate) fn replaced_lately(factory: &ExecutionContextFactory, id: &str) -> bool {
+    lock_sessions(factory)
+        .sessions
+        .get(id)
+        .is_some_and(|old| old.retired && now_millis().saturating_sub(old.last_access) < REPLACED_LATELY_MS)
 }
 
 fn needs_flush(live: &LiveSession) -> bool {
