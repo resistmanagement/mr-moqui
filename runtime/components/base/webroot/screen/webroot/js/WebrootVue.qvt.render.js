@@ -8675,7 +8675,7 @@
                     ], 8, ["id"]))
             }
         } },
-        "m-drop-down": { hash: "f4bfd438", make: function (Vue) {
+        "m-drop-down": { hash: "cda7ccb4", make: function (Vue) {
             const { resolveComponent: _resolveComponent, createVNode: _createVNode, vModelText: _vModelText, withModifiers: _withModifiers, withKeys: _withKeys, createElementVNode: _createElementVNode, withDirectives: _withDirectives, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, createBlock: _createBlock, toDisplayString: _toDisplayString, normalizeClass: _normalizeClass, createTextVNode: _createTextVNode, withCtx: _withCtx, mergeProps: _mergeProps, renderSlot: _renderSlot, createSlots: _createSlots } = Vue
 
             return function render(_ctx, _cache) {
@@ -8781,6 +8781,7 @@
                     outlined: "",
                     "options-dense": "",
                     "use-input": "",
+                    autocomplete: "off",
                     "use-chips": _ctx.multiple,
                     name: _ctx.name,
                     for: _ctx.id,
