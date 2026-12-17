@@ -3310,7 +3310,7 @@ impl Turn {
         let earlier = quietly(|| {
             self.facade
                 .find(TOOL_CALL)?
-                .eq("runId", Value::string(&self.run.run_id))
+                .eq("agentRunId", Value::string(&self.run.run_id))
                 .eq("toolName", Value::string(&call.name))
                 .eq("argumentsHash", Value::string(&hash))
                 .condition(Condition::is_in(
@@ -3347,7 +3347,7 @@ impl Turn {
             let since = self
                 .facade
                 .find(super::QUESTION)?
-                .eq("runId", Value::string(&self.run.run_id))
+                .eq("agentRunId", Value::string(&self.run.run_id))
                 .order_by("createdDate", false)
                 .disable_authz()
                 .list()?
@@ -3359,7 +3359,7 @@ impl Turn {
             let calls = self
                 .facade
                 .find(TOOL_CALL)?
-                .eq("runId", Value::string(&self.run.run_id))
+                .eq("agentRunId", Value::string(&self.run.run_id))
                 .condition(Condition::is_in(
                     "statusId",
                     vec![Value::string("AgtcDone"), Value::string("AgtcFailed")],
@@ -4039,7 +4039,7 @@ fn fold_run_tool(name: &str, args: &serde_json::Value) -> Option<serde_json::Val
     }
     let map = args.as_object()?;
     let loose: Vec<(&String, &serde_json::Value)> =
-        map.iter().filter(|(key, _)| !matches!(key.as_str(), "name" | "parameters")).collect();
+        map.iter().filter(|(key, _)| !matches!(key.as_str(), "name" | "parameters" | "screen")).collect();
     if loose.is_empty() {
         return None;
     }
@@ -4057,6 +4057,10 @@ fn fold_run_tool(name: &str, args: &serde_json::Value) -> Option<serde_json::Val
     let mut out = serde_json::Map::new();
     if let Some(tool) = map.get("name") {
         out.insert("name".to_string(), tool.clone());
+    }
+    // the page of a screen tool is run_tool's own argument
+    if let Some(screen) = map.get("screen") {
+        out.insert("screen".to_string(), screen.clone());
     }
     out.insert("parameters".to_string(), serde_json::Value::Object(parameters));
     Some(serde_json::Value::Object(out))

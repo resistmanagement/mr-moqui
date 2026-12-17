@@ -705,7 +705,7 @@ fn parameters_of(args: &Json) -> Option<Json> {
     // local patch: a model that puts the tool's own parameters beside name (no "parameters" object) means them
     let loose: serde_json::Map<String, Json> = args
         .as_object()
-        .map(|map| map.iter().filter(|(key, _)| key.as_str() != "name").map(|(k, v)| (k.clone(), v.clone())).collect())
+        .map(|map| map.iter().filter(|(key, _)| !matches!(key.as_str(), "name" | "screen")).map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
     match args.get("parameters") {
         None | Some(Json::Null) if !loose.is_empty() => Some(Json::Object(loose)),
