@@ -132,6 +132,12 @@
                 getLinkPath(path) { return path; },
                 getRoute() { return { path: this.basePath, matched: [{ path: this.basePath }], params: {}, query: this.currentParameters }; },
                 addNotify(message, type) { this.notifyHistoryList.unshift({ message, type, time: Date.now() }); },
+                // an m-form hands each answer's CSRF token to the root, as the /qapps root's does (a form's answer is lost without it)
+                getCsrfToken(response) {
+                    const token = response && response.headers && response.headers.get ? response.headers.get("X-CSRF-Token") : null;
+                    if (token && token.length && token !== this.moquiSessionToken) this.setSessionToken(token);
+                },
+                setSessionToken(token) { this.moquiSessionToken = token; moqui.sessionToken = token; },
                 reLoginCheckShow() { root.location.reload(); },
                 setPreference() {},
                 setScreenContext() {},
