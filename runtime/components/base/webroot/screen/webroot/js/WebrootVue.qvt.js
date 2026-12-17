@@ -5108,7 +5108,7 @@
                 '</div>' +
             '</div>' +
             '<q-select v-else ref="qSelect" :model-value="modelValue" @update:model-value="handleInput"' +
-                    ' dense outlined options-dense use-input :use-chips="multiple" :name="name" :for="id" :form="form"' +
+                    ' dense outlined options-dense use-input autocomplete="off" :use-chips="multiple" :name="name" :for="id" :form="form"' +
                     ' :input-debounce="serverSearch ? serverDelay : 100" @filter="filterFn" :clearable="allowEmpty||multiple" :disable="disable"' +
                     ' :multiple="multiple" :emit-value="!onSelectGoTo" map-options behavior="menu" :new-value-mode="combo ? \'add-unique\' : undefined"' +
                     ' :menu-offset="[0, 4]" :popup-content-class="multiple ? \'m-select-menu m-select-menu--multi\' : \'m-select-menu\'" @popup-hide="onPopupHide"' +
