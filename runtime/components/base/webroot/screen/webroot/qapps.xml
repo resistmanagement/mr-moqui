@@ -667,6 +667,13 @@ along with this software (see the LICENSE.md file). If not, see
         qvtConfig.vaultScreens = String(ec.factory.getConfValue('vault@screen-names') || '').split(',').map((name) => name.trim()).filter((name) => name.length > 0)
         // whether this page was served as a vault screen's, with that policy (the server resolved its path to one)
         qvtConfig.vaultDocument = !!(ec.web.request && ec.web.request.getAttribute('moqui.vault.document') === true)
+        // the app the address bar shows at the root of the site's addresses (WebrootVue.qvt.js, moqui.shownUrl), when the webroot
+        // webapp names one with root-app: its home at /, its screens at /Name; its home is the app's default subscreen
+        const rootApp = String(ec.factory.getConfValue('webapp-list/webapp[webroot]@root-app') || '')
+        if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(rootApp)) {
+            qvtConfig.rootApp = rootApp
+            qvtConfig.rootHome = String(ec.factory.getConfValue('webapp-list/webapp[webroot]@root-app-home') || 'Home')
+        }
         // conditional QZ Tray scripts, only for a user who turned printing on; the client loads them
     ]]></script></pre-actions>
 

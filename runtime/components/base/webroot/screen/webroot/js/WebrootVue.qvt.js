@@ -104,11 +104,38 @@
     moqui.isIconClass = (image) => /\s/.test(image || "") || String(image || "").startsWith("fa-");
 
     const rootVm = () => moqui.webrootVue;
+    // A site that shows one app at the root of its addresses (the webroot webapp's root-app, which the /qapps page passes as
+    // config.rootApp): the address bar shows /qapps/<app>/Name as /Name and the app's home as /, and the shell reads them back
+    // in the /qapps form, the only form inside the shell (its links, history and menus). The server answers / and the app's
+    // top screens' names with this page, so a shown address can be loaded, bookmarked or opened in a new tab.
+    const rootAppPrefix = () => {
+        const config = moqui.config;
+        return config && config.rootApp ? (config.linkBasePath || "/qapps") + "/" + config.rootApp : "";
+    };
+    // the address to show for a shell address (any other address is shown as it is)
+    moqui.shownUrl = (url) => {
+        const prefix = rootAppPrefix();
+        if (!prefix || typeof url !== "string" || url.indexOf(prefix) !== 0) return url;
+        const rest = url.slice(prefix.length);
+        if (rest && !/^[/?#]/.test(rest)) return url; // another app whose name starts with this one's
+        const cut = rest.search(/[?#]/);
+        const path = (cut < 0 ? rest : rest.slice(0, cut)).replace(/\/+$/, "");
+        const tail = cut < 0 ? "" : rest.slice(cut);
+        return (!path || path === "/" + (moqui.config.rootHome || "Home") ? "/" : path) + tail;
+    };
+    // the address bar's path in the shell's form
+    moqui.barPath = () => {
+        const path = root.location.pathname;
+        const prefix = rootAppPrefix();
+        const base = (moqui.config && moqui.config.linkBasePath) || "/qapps";
+        if (!prefix || path === base || path.indexOf(base + "/") === 0) return path;
+        return path === "/" || path === "" ? prefix + "/" + (moqui.config.rootHome || "Home") : prefix + path;
+    };
     // The address bar's path and query in the shell's canonical form (no trailing slash, encoded as objToSearch writes it).
     // The menu data can show a screen at another path than the bar's (a default subscreen, an extra path), so history
     // compares the bar with the bar as last pushed or replaced, not with the screen's own link URL.
     const historyKey = () => {
-        const path = root.location.pathname.replace(/\/$/, "");
+        const path = moqui.barPath().replace(/\/$/, "");
         const search = moqui.objToSearch(moqui.searchToObj(root.location.search.slice(1)));
         return path + (search ? "?" + search : "");
     };
@@ -9434,7 +9461,7 @@
                 if (this.peekKey) params.peekId = this.peekKey; else delete params.peekId;
                 if (String(params.peekId || "") === String(rootVm.currentParameters.peekId || "")) return;
                 rootVm.currentParameters = params;
-                root.history.replaceState(root.history.state, "", rootVm.currentLinkUrl);
+                root.history.replaceState(root.history.state, "", moqui.shownUrl(rootVm.currentLinkUrl));
                 if (rootVm.rememberHistory) rootVm.rememberHistory();
             },
             // a click on a list row, not on a control of it, opens the row in the peek pane
@@ -10141,7 +10168,7 @@
                 const rootVm = this.$root;
                 if ((this.mScreen && this.mScreen.containerId) || !rootVm || !rootVm.currentParameters || !root.history || !root.history.replaceState) return;
                 rootVm.currentParameters = Object.assign({}, rootVm.currentParameters, { treeLevel: this.level });
-                root.history.replaceState(root.history.state, "", rootVm.currentLinkUrl);
+                root.history.replaceState(root.history.state, "", moqui.shownUrl(rootVm.currentLinkUrl));
                 if (rootVm.rememberHistory) rootVm.rememberHistory();
             },
             // ---- cells ----
@@ -13251,7 +13278,7 @@
                 // A native fragment link also fires popstate. Keep its DOM, unsaved fields and native scroll intact;
                 // setUrl intentionally reloads when called with the current screen URL.
                 if (historyKey() === (this.historyUrl == null ? this.currentLinkUrl : this.historyUrl)) return;
-                this.setUrl(root.location.pathname + root.location.search, null, null, false);
+                this.setUrl(moqui.barPath() + root.location.search, null, null, false);
             },
             // the address bar as it is now, after a push or replace of history or a load from it (see historyKey)
             rememberHistory() { this.historyUrl = historyKey(); },
@@ -13286,8 +13313,8 @@
                         onComplete({ name: names[names.length - 1], meta: {}, path: target.path, hash: "", query: moqui.searchToObj(target.search),
                             params: bodyParameters || {}, fullPath: url, matched: [{ path: target.path }], redirectedFrom: this.currentPath });
                     }
-                    if (pushState) root.location.assign(url);
-                    else root.location.replace(url);
+                    if (pushState) root.location.assign(moqui.shownUrl(url));
+                    else root.location.replace(moqui.shownUrl(url));
                     return;
                 }
                 // a navigation span of real-user monitoring (WebrootRum.js), whose requests are its children
@@ -13343,7 +13370,7 @@
                     if (menuGeneration === this.menuLoadGeneration) moqui.handleAjaxError(err);
                 });
 
-                if (pushState) root.history.pushState(null, this.ScreenTitle, url);
+                if (pushState) root.history.pushState(null, this.ScreenTitle, moqui.shownUrl(url));
                 this.rememberHistory();
                 this.urlListeners.forEach((callback) => callback(url, this));
                 root.document.documentElement.scrollTop = 0;
@@ -13365,7 +13392,7 @@
                 }
                 this.replacePage(screenUrl);
             },
-            replacePage(url) { root.location.replace(url); },
+            replacePage(url) { root.location.replace(moqui.shownUrl(url)); },
             callOnComplete(onComplete, redirectedFrom) {
                 if (!onComplete) return;
                 const route = this.getRoute();
@@ -13384,7 +13411,7 @@
                     const curUrl = this.currentLinkUrl;
                     const curHistoryItem = this.navHistoryList[0];
                     if (curHistoryItem) curHistoryItem.pathWithParams = curUrl;
-                    root.history.pushState(null, (curHistoryItem && curHistoryItem.title) || "", curUrl);
+                    root.history.pushState(null, (curHistoryItem && curHistoryItem.title) || "", moqui.shownUrl(curUrl));
                     this.rememberHistory();
                 }
                 this.reloadSubscreens();
@@ -14431,9 +14458,9 @@
             root.document.getElementById("apps-root").style.display = "";
             // The browser already made this document's history entry. Keep it when mounting; a preferred start app
             // replaces the bare shell URL, so Back returns to the previous page after a plain-link navigation.
-            const startUrl = moqui.startPath(root.location.pathname, this.linkBasePath, config.startApp) + root.location.search;
-            if (startUrl !== root.location.pathname + root.location.search)
-                root.history.replaceState(root.history.state, "", startUrl + root.location.hash);
+            const startUrl = moqui.startPath(moqui.barPath(), this.linkBasePath, config.startApp) + root.location.search;
+            if (moqui.shownUrl(startUrl) !== root.location.pathname + root.location.search)
+                root.history.replaceState(root.history.state, "", moqui.shownUrl(startUrl) + root.location.hash);
             // the body parameters of a setUrl that loaded this page anew (a vault screen), once
             let startBody = null;
             try {
@@ -14643,7 +14670,7 @@
         moqui.vaultScreens = Array.isArray(config.vaultScreens) ? config.vaultScreens : [];
         moqui.vaultDocument = config.vaultDocument === true;
         // the path this page was served for: the server already decided about it, so it is never loaded anew for that reason
-        moqui.documentPath = root.location.pathname;
+        moqui.documentPath = moqui.barPath();
         // The dev/test instance marker (the webapp-list/webapp[webroot]@dev-marker-color conf property): a small square in the corner of the window
         // (the style sheet draws it for a dev or test body class); an empty or invalid color turns it off. It never overrides
         // the theme's colors.
@@ -14703,7 +14730,7 @@
             path(name) {
                 const text = String(name || "");
                 if (text.charAt(0) === "/") return text;
-                return (root.location.pathname || "").replace(/\/+$/, "") + "/" + text.replace(/^\/+/, "");
+                return (moqui.barPath() || "").replace(/\/+$/, "") + "/" + text.replace(/^\/+/, "");
             },
             get(path, query, list) {
                 const params = Object.assign({}, query || {});
