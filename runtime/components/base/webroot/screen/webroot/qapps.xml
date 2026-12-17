@@ -668,11 +668,15 @@ along with this software (see the LICENSE.md file). If not, see
         // whether this page was served as a vault screen's, with that policy (the server resolved its path to one)
         qvtConfig.vaultDocument = !!(ec.web.request && ec.web.request.getAttribute('moqui.vault.document') === true)
         // the app the address bar shows at the root of the site's addresses (WebrootVue.qvt.js, moqui.shownUrl), when the webroot
-        // webapp names one with root-app: its home at /, its screens at /Name; its home is the app's default subscreen
-        const rootApp = String(ec.factory.getConfValue('webapp-list/webapp[webroot]@root-app') || '')
+        // webapp names one with root-app: its home at /, its screens at /Name; its home is the app's default subscreen. A
+        // before-request of the webapp may name another app for this request with the request attribute moqui.rootApp (and
+        // moqui.rootHome), such as a portal for the people who only use that one
+        const askedApp = ec.web.request ? ec.web.request.getAttribute('moqui.rootApp') : null
+        const rootApp = String(askedApp || ec.factory.getConfValue('webapp-list/webapp[webroot]@root-app') || '')
         if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(rootApp)) {
             qvtConfig.rootApp = rootApp
-            qvtConfig.rootHome = String(ec.factory.getConfValue('webapp-list/webapp[webroot]@root-app-home') || 'Home')
+            qvtConfig.rootHome = String((askedApp ? ec.web.request.getAttribute('moqui.rootHome') : null)
+                || (askedApp ? '' : ec.factory.getConfValue('webapp-list/webapp[webroot]@root-app-home')) || 'Home')
         }
         // conditional QZ Tray scripts, only for a user who turned printing on; the client loads them
     ]]></script></pre-actions>

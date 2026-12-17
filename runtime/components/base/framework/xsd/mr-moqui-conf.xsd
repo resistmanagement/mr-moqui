@@ -861,7 +861,8 @@ along with this software (see the LICENSE.md file). If not, see
                 The name of an app under the apps screen that the /qapps shell shows at the root of the site's addresses:
                 its home at /, its screens at /Name, in the address bar; inside the shell they stay /qapps/app/Name. The
                 webroot screen must answer / and those names with the /qapps page (the app's component mounts qapps.xml
-                under each name). No Java counterpart.
+                under each name). A before-request of the webapp may name another app for one request with the request
+                attribute moqui.rootApp, and its home with moqui.rootHome (Home if not set). No Java counterpart.
             </xs:documentation></xs:annotation></xs:attribute>
             <xs:attribute name="root-app-home" type="xs:string" default="Home"><xs:annotation><xs:documentation>
                 The root app's screen that the address bar shows as /. No Java counterpart.
