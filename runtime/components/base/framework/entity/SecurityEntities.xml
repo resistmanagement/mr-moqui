@@ -962,6 +962,11 @@ along with this software (see the LICENSE.md file). If not, see
             grants a sealed permission is never linked by a sign-in (crates/moqui-core/src/service/sso.rs). Under
             AflVerifiedEmail a sign-in with the provider's verified email address equal to the account's also records it
             (moqui.security.public.VerifiedAddress), as the registration's mail link does.</description></field>
+        <field name="createAccounts" type="text-indicator" enable-audit-log="true"><description>N: a sign-in through this
+            provider never creates an account; a person whose account an administrator or an invitation did not make first
+            is refused (crates/moqui-core/src/service/sso.rs), so an app that signs its clients and staff in by an open
+            provider (any Google account) gets no empty accounts from strangers. Y or empty: a sign-in with no account
+            creates one, as before.</description></field>
         <field name="testedConfigHash" type="text-medium"><description>The fingerprint of the configuration (type, client,
             endpoints, whether a secret is set) the last passing test ran against
             (org.moqui.admin.ConfigurationServices.test#IdentityProvider): a provider is enabled there only while it equals

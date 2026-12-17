@@ -722,3 +722,61 @@ fn the_window_of_the_node_in_process_takes_its_code_for_a_session() {
     assert!(config.contains("sso.joe"), "{config}");
     assert_eq!(take().status, 400, "a code is taken once");
 }
+
+/// A provider that creates no accounts (`AuthFlow.createAccounts` N): a sign-in with no account is refused and writes
+/// nothing, and once an account is there (made by an administrator or an invitation, with the address the provider
+/// verifies) the same sign-in links it under `AflVerifiedEmail` and signs it in.
+#[test]
+fn a_provider_that_creates_no_accounts_signs_in_only_accounts_made_first() {
+    if !crate::common::own_process() {
+        return;
+    }
+    let (idp, _provider) = start_idp();
+    let flows = data(idp).replace(
+        r#"defaultUserGroupId="SSO_DEFAULT" allowPrivateNetwork="Y"/>"#,
+        r#"defaultUserGroupId="SSO_DEFAULT" allowPrivateNetwork="Y" createAccounts="N" accountLinkEnumId="AflVerifiedEmail"/>"#,
+    );
+    assert!(flows.contains(r#"createAccounts="N""#));
+    let gate = start_dev("sso-nocreate", &flows);
+    let server = gate.server.address();
+    let account = |gate: &Gate| {
+        let factory = gate.server.factory();
+        let context = factory.new_context();
+        let _entered = context.enter();
+        let _authz = context.disable_authz();
+        let facade = factory.entity().unwrap();
+        facade
+            .find("moqui.security.UserAccount")
+            .unwrap()
+            .eq("username", Value::string("sso.joe"))
+            .use_cache(false)
+            .one()
+            .unwrap()
+    };
+
+    let (_, status, headers, text) = sso_login(server, "/qapps/AppList", false);
+    assert_eq!(status, 302, "{text}");
+    assert!(location(&headers).ends_with("/Login"), "refused: {headers:?}");
+    assert!(account(&gate).is_none(), "a refused sign-in creates no account");
+
+    {
+        let factory = gate.server.factory();
+        let context = factory.new_context();
+        let _entered = context.enter();
+        let _authz = context.disable_authz();
+        let facade = factory.entity().unwrap();
+        let mut row = facade.make_value("moqui.security.UserAccount").unwrap();
+        row.set("userId", Value::string("SSO_JOE"));
+        row.set("username", Value::string("sso.joe"));
+        row.set("userFullName", Value::string("Joe Invited"));
+        row.set("emailAddress", Value::string("sso.joe@example.com"));
+        row.create_or_update(&facade).unwrap();
+    }
+    let (_, status, headers, text) = sso_login(server, "/qapps/AppList", false);
+    assert_eq!(status, 302, "{text}");
+    assert_eq!(location(&headers), "/qapps/AppList");
+    let linked = account(&gate).expect("the account made first");
+    let field = |name: &str| linked.get(name).map(to_plain_string).unwrap_or_default();
+    assert_eq!(field("userId"), "SSO_JOE");
+    assert_eq!(field("externalUserId"), "idp-user-1");
+}

@@ -274,6 +274,8 @@ along with this software (see the LICENSE.md file). If not, see
             <parameter name="keystorePassword"><description>Write-only</description></parameter>
             <parameter name="privateKeyPassword"><description>Write-only</description></parameter>
             <parameter name="accountLinkEnumId"/>
+            <parameter name="createAccounts"><description>N: a sign-in never creates an account (only people with one sign
+                in); Y: a sign-in with no account creates one. Needs ADMIN_ACCESS_MANAGE, as the link rule does.</description></parameter>
             <parameter name="defaultUserGroupId"/>
             <parameter name="fieldMapList" type="List"><description>When given, every identity mapping: each {srcFieldName, dstFieldName}</description></parameter>
             <parameter name="roleMapList" type="List"><description>When given, every role mapping: each {roleName, userGroupId}</description></parameter>

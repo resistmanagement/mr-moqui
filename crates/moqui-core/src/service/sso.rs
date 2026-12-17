@@ -793,6 +793,13 @@ fn sync_account_rows(
             (user_id, username)
         }
         None => {
+            // A provider that creates no accounts (AuthFlow.createAccounts N) signs in only the people an administrator
+            // or an invitation made an account for first.
+            if field(flow, "createAccounts") == "N" {
+                return Err(LibError::new(format!(
+                    "AuthFlow {auth_flow_id}: there is no account for {username}, and this provider creates none"
+                )));
+            }
             parameters.insert("username".to_string(), Value::string(username));
             let created = call("create#moqui.security.UserAccount", parameters)?;
             let user_id = created.get("userId").map(to_plain_string).unwrap_or_default();

@@ -317,6 +317,7 @@ function detail(flow, context) {
         iconName: flow.iconName || "",
         accountLinkEnumId: flow.accountLinkEnumId || "AflNever",
         accountLinkName: enumName(flow.accountLinkEnumId || "AflNever", context.names),
+        createAccounts: flow.createAccounts !== "N",
         defaultUserGroupId: flow.defaultUserGroupId || "",
         defaultGroup: flow.defaultUserGroupId ? checks.get(flow.defaultUserGroupId) || null : null,
         configuration,
@@ -444,6 +445,7 @@ const sameRows = (a, b, keys) =>
 const auditedFields = [
     "disabled",
     "accountLinkEnumId",
+    "createAccounts",
     "defaultUserGroupId",
     "clientId",
     "discoveryUri",
@@ -561,6 +563,13 @@ function storeIdentityProvider(p) {
             flowChanges.accountLinkEnumId = link
         }
     }
+    if (given(p.createAccounts) && text(p.createAccounts) !== "") {
+        const creates = no(p.createAccounts) ? "N" : "Y"
+        if (creates !== (flow.createAccounts === "N" ? "N" : "Y")) {
+            needMap("change whether a sign-in creates accounts")
+            flowChanges.createAccounts = creates
+        }
+    }
     let roleRows = null
     if (given(p.roleMapList)) {
         const wanted = roleMapRows(p.roleMapList)
@@ -666,6 +675,7 @@ function storeIdentityProvider(p) {
         (enabledAfter && !wasEnabled) ||
         (!creating &&
             ("accountLinkEnumId" in flowChanges ||
+                "createAccounts" in flowChanges ||
                 defaultChanged ||
                 !!roleRows ||
                 !!fieldRows ||
