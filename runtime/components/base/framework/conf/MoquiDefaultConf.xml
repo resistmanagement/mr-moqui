@@ -1228,10 +1228,12 @@
         <!-- Auto-approve (docs/ai/Assist.md, Auto-approve): the mode in which a classifier approves, asks or denies each
             write of an agent whose modes have auto. A convenience, not a security boundary, and off until you turn it on.
             Any model may judge; how it did in our test is said where the mode is chosen and on System > LLM > Models. max-denials-in-row and max-denials put a conversation back in Manual (0
-            never); timeout-seconds is what the classifier has before the user is asked; environment is what it is told of
+            never); timeout-seconds is what the classifier has before the user is asked, counted from when a built-in
+            model is loaded, which it waits for at most load-timeout-seconds; environment is what it is told of
             this server, in your words (what it is for, which accounts and remotes are yours). The model is the one bound to the
             feature auto-approve, none by default: then the one of the conversation's agent judges, at low reasoning. -->
-        <auto-approve enabled="false" max-denials-in-row="3" max-denials="10" timeout-seconds="20" environment=""/>
+        <auto-approve enabled="false" max-denials-in-row="3" max-denials="10" timeout-seconds="20"
+                load-timeout-seconds="120" environment=""/>
         <content-log enabled="false" redact="true" retention-days="14"/>
         <!-- clean#AgentData (daily): a conversation goes this many days after its last message, a run with no
             conversation this many days after it ended; 0 keeps them -->
@@ -1315,7 +1317,8 @@
         </model>
         -->
         <!-- Anthropic, native Messages: output_config.effort (low, medium, high; some models also xhigh and max). Its
-            OpenAI-compatible endpoint ignores reasoning_effort, so use this protocol.
+            OpenAI-compatible endpoint ignores reasoning_effort, so use this protocol. The prompt cache keeps a call's
+            prefix an hour (cache-ttl="5m" for five minutes, whose writes cost less).
         <endpoint id="anthropic" protocol="anthropic-messages" url="https://api.anthropic.com" api-key="">
             <header name="anthropic-version" value="2023-06-01"/></endpoint>
         <model id="anthropic-sonnet" endpoint="anthropic" name="claude-sonnet-5" tier="balanced" context-window="200000" max-output="16000">
@@ -1394,7 +1397,9 @@
         physical cores, so to leave cores free set both in the server's environment), max-concurrent the
         session threads (auto: on a GPU helper two for each live leg it serves, two per 16 GB, and two more, at least
         4), max-memory-mb what loaded models may hold in all (0: no cap beyond the free memory),
-        idle-unload-minutes how long a model with no caller stays loaded (0: unloaded at once). device is cpu, metal,
+        idle-unload-minutes how long a model with no caller stays loaded (0: unloaded at once), parked-mb the RAM in
+        MiB a model that parks conversations off its GPUs (Qwen4) may park them in, where its catalog entry and its
+        Set up page set none (0: none parked). device is cpu, metal,
         cuda, vulkan or auto: auto by default, the best GPU the helper has (CUDA, then Metal, then a discrete Vulkan
         GPU, then an integrated one that beat the CPU in a short probe, its result kept in the models location's
         .kernels), else the CPU; cpu keeps the models off a GPU; cuda:1 names nvidia-smi's second GPU, vulkan:1 the
@@ -1403,13 +1408,13 @@
         installed (beside the server's binary, else on the PATH) and reports a working CUDA GPU, else moqui-ml-helper
         (the CPU, Metal on a Mac, candle's Vulkan where it was built with glslc); any other value is a program's name on
         the PATH or a path. helper-idle-exit-minutes is how long the helper runs with no session open and no call before
-        it is stopped, giving its memory back (0: never); it starts again at the next use. map-weights maps a GGUF's
+        it is stopped, once it holds no loaded model, giving its memory back (0: never); it starts again at the next use. map-weights maps a GGUF's
         tensors held on the CPU, or on a Mac's GPU, from their file rather than copying them (Unix;
         docs/ai/Built-In-Models.md): false where
         the model files are on a network filesystem, where a map may fault when the server goes away. -->
     <ml enabled="true" models-location="models" model-roots="" download="ask" threads="0" max-concurrent="4"
-            max-memory-mb="0" idle-unload-minutes="30" device="auto" isolation="in-process"
-            helper="auto" helper-idle-exit-minutes="30" map-weights="true"/>
+            max-memory-mb="0" idle-unload-minutes="120" parked-mb="8192" device="auto" isolation="in-process"
+            helper="auto" helper-idle-exit-minutes="120" map-weights="true"/>
 
     <!-- Media processing (plans/archive/Media.md §2.2, §2.3; docs/interfaces/Media-Helper.md): video and audio probed,
         thumbnailed and transcoded by the media helper, `moqui-gpl-helper media`, a separate GPL-3.0 program that links FFmpeg

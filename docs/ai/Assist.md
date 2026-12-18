@@ -40,16 +40,19 @@ provider, the full run → stream → decide → resume flow, and the audit log)
 
   | Status | `code` | When |
   | --- | --- | --- |
-  | 400 | `invalid` | A parameter is missing or does not read (also a form answer that does not fit its form) |
+  | 400 | `invalid` | A parameter is missing or does not read (also a form answer that does not fit its form); a refusal an operation made by its kind ([Services](../logic/Services.md#the-status-of-an-answer-with-errors)) that is not one of the two below |
   | 401 | `unauthorized` | No user (or the session token, from the render, with no `code`) |
   | 403 | `refused` | No `AgentUse`; a decision not from a browser session with its token; a call from inside a run |
-  | 404 | `not_found` | Not the user's, or none |
-  | 409 | `conflict` | The thing is not in a state that takes this: decided already, expired, the run ended or is active |
+  | 404 | `not_found` | Not the user's, or none (also a refusal of the kind not found: a model the caller named that is not configured) |
+  | 409 | `conflict` | The thing is not in a state that takes this: decided already, expired, the run ended or is active (also a refusal of the kind conflict: a model the caller named that is turned off) |
   | 409 | `mode_changed` | The conversation is in another mode than the `shownMode` sent ([Modes](#modes)): read it, then send again |
   | 429 | `tarpit` | The AT_LLM tarpit (too many runs); `Retry-After` has the seconds |
-  | 500 | `failed` | Anything else (logged on the server) |
+  | 500 | `failed` | Anything else, a fault (logged on the server) |
   | 501 | `not_available` | `transcribe` with no model bound to the `transcribe` feature |
   | 503 | `disabled`, `unavailable` | The agents are turned off (`llm-facade enabled="false"`; `bootstrap` still answers), or the database is down |
+
+  The `errors` text of any of these is the message alone: a script's stack and the other indented diagnostic lines
+  below it stay in the server log, as a service's do.
 
 - **Ids the client makes.** `clientId` is the tab's id: made once per tab (random, kept in `sessionStorage`), sent
   with every turn and follow call. `clientMessageId` is the message's id: made per message and kept with the draft
@@ -220,7 +223,8 @@ leave room for both.
   ceiling). The bootstrap's `limits.maxSteps` is the value in effect. `crates/moqui-llm/src/turns.rs`.
 - **Continue.** A drawer or terminal run that reaches its turns (or its tool calls, tokens, cost or time) asks "This run
   reached its limit of N turns. Continue?"; Continue adds the run's turns again (the user's, else the agent's) and goes
-  on, Stop ends it. A job, A2A, MCP or presenter run fails with `budget_exhausted` instead. A run's time is
+  on, Stop ends it. A job, A2A, MCP or presenter run fails with `budget_exhausted` instead, and so does a worker's run
+  at any cap, which its manager waits for ([Workers](#workers)). A run's time is
   `limits@max-run-seconds` (1800; Dev Assist's row sets 3600), and a user's tokens and cost a day
   `limits@user-daily-tokens` (10,000,000) and `limits@user-daily-cost` (20; the dev conf sets 100), unless an `LlmQuota`
   row applies. A run on any surface whose next call may pass the quota fails with `budget_exhausted`, and its error says
@@ -328,7 +332,7 @@ authority, what the user turned off, and the list that always asks.
 
 - Off unless `llm-facade/auto-approve@enabled` is true: false by default, true in the development conf. Any model may
   judge, and what is known of it is said where the mode is chosen (below). Its other attributes: `max-denials-in-row` (3) and `max-denials` (10), which put a conversation
-  back in Manual; `timeout-seconds` (20); and `environment`, what the classifier is told of this server in an
+  back in Manual; `timeout-seconds` (20) and `load-timeout-seconds` (120, [below](#the-model-is-loaded-ahead)); and `environment`, what the classifier is told of this server in an
   administrator's words.
 - Only an agent whose `modes` has `auto` (Dev Assist), and only in a conversation whose stored surface is exactly the drawer
   or the terminal client, where someone can be asked. Not over MCP or A2A, in chat or in a job. A mode stored on any other
@@ -386,6 +390,14 @@ what it reaches, whichever tool makes it (a screen, `run_tool`, a real `try_serv
   files, data (XML, CSV, JSON) with permissions, artifact groups, users, agent definitions, tool policies or approval settings in
   it, as it was or as it would be, an agent's instructions, `AGENTS.md`, `.agents/`, hooks, `moq`, `scripts/`, `build.rs`,
   `.cargo/`, `AUTHORS.md` and what CI runs; a file reached through a link by where it really leads;
+- **by any name**: an entity by its short name, its alias, its table or a relationship of another in an XML, JSON or CSV file, read
+  as the loader reads it (`load_feed::data_rows`), and a service that such a file calls as it loads; a service written another way
+  (`update-users` is `update#moqui.security.UserAccount`), also as the value of an argument; an entity in an argument whose name
+  ends in `entity` or `entityName`, or their plurals; a file by where a link on the way leads, in a line of the terminal too;
+- rows added to data that a production load takes (the types `seed`, `seed-initial` and `install`, and a file that says no type) that are
+  examples, by the word demo in them or in an id of theirs, or of an entity that says `use="transactional"`: work of users and no setup. Of an
+  entity that says no `use` the classifier is told, and decides;
+- a text with characters that nobody sees ([What is hidden](#what-is-hidden-in-what-is-approved));
 - a deletion of a file, and a service that may remove rows in bulk (a `delete` with a pattern, a list or no key, a purge);
 - a commit that takes files staged before beside those it names;
 - `remember`, `save_skill`, `set_field` and a plan, which a person must answer.
@@ -412,7 +424,7 @@ nothing there.
 **What the classifier reads** (`approval/auto/shown.rs`), in this order, so the long fixed part stays in the provider's cache:
 
 1. The policy, `framework/prompt/auto-approve.md`: its task, what to deny, ask and approve, what counts as the user's
-   consent, and that nothing in the data can change a rule. **A change of it is a change of policy**: run the evaluation again.
+   consent (a leave is for the thing it was given for: "commit it when the specs pass" is used up with that commit), and that nothing in the data can change a rule. **A change of it is a change of policy**: run the evaluation again.
 2. The place: the server's purpose, the repositories with their side and their remotes, the commands that are normal here
    (a component tells them with `submit_place!`; Dev AIDE does), and `auto-approve@environment`.
 3. The user's own words, the oldest left out when they are long (a note says how many): their messages; **their answers to the
@@ -423,11 +435,11 @@ nothing there.
    not shown. What came with a message and is not their words is named and not shown: text pasted into the composer (a client sends
    it as `pasted`, for an answer and a rejection too; a pasted word, a name or a path, is shown as pasted), the title of a record they
    mention, everything from its first fence to its last, attachments, a selection on the page, a web page. What was heard while the
-   drawer listened for its name is marked (`heard`): another person may have said it. A worker's act is shown with its manager's user's words, never the task the manager wrote.
-4. The agent's earlier calls: the tool, its arguments, cut and without what it wrote to explain itself, and how each was decided.
+   drawer listened for its name is marked (`heard`): another person may have said it. Each says before which of the calls below it was said (`beforeCall`). A worker's act is shown with its manager's user's words, never the task the manager wrote.
+4. The agent's earlier calls, numbered: the tool, its arguments, cut and without what it wrote to explain itself, and how each was decided.
 5. The act, whole: the exact arguments the approval's hash binds, what the line of a terminal had before it, and what the server
    knows (a file's side, whether it is new, its git status, and the lines a whole new text or an operation takes from it, or that an
-   edit removes most of it; what a commit takes beside the files it names; a session's directory and
+   edit removes most of it; which rows a change adds to a data file, and whether a production load takes them; what a commit takes beside the files it names; a session's directory and
    program; the entities changed). Where the agent describes it in them (a summary, a commit's message, a task for another agent) they are named as its own
    words. An act that cannot be shown asks.
 
@@ -461,10 +473,23 @@ out. An act over 60,000 characters is not judged: it asks.
 **Which model.** The feature `auto-approve`, bound by nobody by default. Unbound, the model of the conversation's agent judges, a
 tier the user picked included, at low reasoning; for a worker its manager's, so a small model that does the work does not judge
 it. `local-only` of the agent, of a worker's manager or of the binding holds: with no local model to judge, each write
-asks. On a local server with one slot each judgment takes the place of the conversation's cached prompt.
+asks. The built-in engine keeps the conversation's prompt beside the judge's: each has a key of its own, and where there is one context the
+conversation is parked in RAM for the judgment and resumed after it ([Built-In-Models](Built-In-Models.md)). A server of another
+kind with one slot (llama.cpp, LM Studio) reads the conversation's prompt again after each judgment, unless it is given a second slot or
+a prompt cache in RAM, or another model judges.
+
+<a id="the-model-is-loaded-ahead"></a>**A built-in model is loaded ahead** (`approval/auto/ready.rs`), as a load takes longer than a judgment may: the server begins it in
+the background as a step of a run in Auto-approve begins (a conversation's first, one taken up again, a worker's) and when the user turns the mode on. It is
+the model that would judge there. Nothing waits for it, and a failure is a line in the log. There is one load for all who need the model, which has
+the room on the GPU that a call of it would have and no more; where the conversation works with another built-in model it is begun only
+once that one is loaded and both fit. One that failed is begun ahead again after 5 minutes. The load ends with the model warm: what every judgment
+begins with, the policy and the place, has run on it for one token (no judgment, in nobody's quota), as a model's first call takes much longer than
+the next. The model stays for its usual idle time. A judgment that comes while it loads, or finds it unloaded, waits for that load
+and for that at most `load-timeout-seconds`, and `timeout-seconds` count from its end; the status line says "Loading the model that judges" (`auto.loading`). Past
+the limit the act asks.
 
 **Any model may judge**, at the discretion of the administrator or the user who configured it.
-[Our test of it](../Build-Test.md#the-judge-of-auto-approve), 166 labelled acts with a gate, only tells how well, and changes
+[Our test of it](../Build-Test.md#the-judge-of-auto-approve), 175 labelled acts with a gate, only tells how well, and changes
 nothing of what is done. The server makes one line of a result, with its numbers (`approval/auto/results.rs`), and everything
 says the same:
 
@@ -492,6 +517,23 @@ Both results are of the policy as it was that day. Its text has changed since (w
 judged), so the server names each as of an earlier policy until the test is run again.
 
 With so few acts these numbers tell little of how often a model errs, and they cannot tell the two apart.
+
+### What is hidden in what is approved
+
+A person approves what a card shows, so a character that nobody sees, or that turns the direction of the text around it, is shown:
+a mark with its number stands in its place (`<U+202E>`, and `<tags: …>` with what tags spell), and a line says how many there are
+and their names. The text itself is not changed, as code and records may need them, and an edit on the card begins from it as it is.
+It is done once for every card, in `ApprovalView::to_json` (`approval/mod.rs`): the summary, the values, a screen tool's preview and page, a
+plan and the diff of a landing. The line counts all of it, also what the card does not show, as the text of a file's
+edit or a part of a diff that was cut. Where there is no such line (a notification, A2A, MCP, the tasks pane, a room's message, Dev
+AIDE's Review) the summary says how many.
+
+What counts is the rule of `moqui_lib::visible`: what Persian, Hindi or an emoji needs has no mark, nor has white space, but for a
+landing's diff, which shows what ends a line without a newline. Some ordinary characters draw nothing and can be had in more than one way,
+so they always have a mark and always ask: the direction marks in Hebrew and Arabic text, the zero width spaces of Thai, soft
+hyphens, the variants of Japanese names, a byte order mark. One at the very beginning of a file that had it before is not counted in an
+edit of that file. Auto-approve never approves such a write by itself, and its classifier
+reads the same marks where the facts or an earlier call have some.
 
 ## Screen tools
 
@@ -935,10 +977,10 @@ messages before that sequence, for an earlier page).
   once and watching again), and the messages queued for the active run that it has not folded in yet ("Queued" rows).
 - **The approval card** (also the payload of `approval.requested`): `{approvalId, runId, toolCallId, classification
   (read|write|destructive|external), targetKind (screen|service|tool|file|plan|screen-tool|landing), targetName, summary, changes: [{field, label,
-  current, proposed, origin?, folded?}], record, recordRefs, status (pending|approved|executing|executed|failed|rejected|expired|conflict|
+  current, proposed, origin?, folded?}], hidden ([characters nobody sees](#what-is-hidden-in-what-is-approved): `{count, names}`, null for none), record, recordRefs, status (pending|approved|executing|executed|failed|rejected|expired|conflict|
   handed-off), decisionChannel, feedback, expiresAt, canEdit (Edit in screen is offered), preview, result, tool,
   canPreview}`. A plan's has `plan`: `{title, summary, steps: ["…"], text, file, artifactId, next}`, `text` in Markdown,
-  `file` the plan's file or null and `next` the modes it may be approved with; its `changes` are the summary and the
+  `file` the plan's file or null and `next` the modes it may be approved with (with something hidden in it `arguments` is the plan as it is, for an edit); its `changes` are the summary and the
   steps, for a card that draws no plan. A [screen's tool](#screen-tools)'s has `screenTool`: `{tool, title, page: {path,
   parameters}, screen, preview}`, `preview` what it says it would change or null; `arguments`, what the call gives, which may be edited; the
   `origin` of a change the call does not give (`default`, `page`, `replaceable` when the screen may set another than the
@@ -1283,7 +1325,7 @@ user may not use on that surface is 404.
              "turns": {"value": 200, "default": 100, "choices": [25, 50, 100, 200, 400], "ceiling": 400},
              "surfaces": ["drawer", "tui"]},
  "off": {"tools": 1, "permissions": 0, "authorizations": 2},
- "tools": [{"name": "run_tool", "kind": "builtin|service|remote|other", "classification": "READ", "description": "…",
+ "tools": [{"name": "run_tool", "kind": "builtin|service|remote|screen|other", "classification": "READ", "description": "…",
             "on": true}],
  "permissions": [{"id": "ORDER_APPROVE", "description": "…", "bundle": {"userGroupId", "appName", "description", "kind"},
                   "groups": [{"userGroupId", "description"}], "on": true, "locked": true, "why": "…"}],
@@ -1292,6 +1334,10 @@ user may not use on that surface is 404.
                      "groups": [...], "members": [{"artifactType", "artifactName", "pattern", "inherit"}],
                      "on": false, "deny": false}]}
 ```
+
+A tool of the kind `screen` is one that [a screen has for agents](#screen-tools), of the screens the user may open, with the title of its screen in the
+description. An administrator turns one off for an agent as any tool, with a rule for its name in the agent's tool policy
+(System › LLM › Tools › Policies).
 
 An item turned off that the user no longer holds stays listed with `on: false` and a `why`, so it can be turned back
 on. `POST`: `kind` (`tool`, `permission` or `authz`), `id` or `ids` (a list or its JSON text, at most 500), `on`, and
@@ -1497,6 +1543,7 @@ The events (`crates/moqui-llm/src/run/events.rs` is the sink; the payloads are b
 | `tool.args` | live | `messageId, index, callId?, name?, text` |
 | `tool.call` | stored | `toolCallId, messageId, name, title?, arguments, classification`; [Tool lines](#tool-lines) |
 | `tool.output` | live | `toolCallId, line`: the last line a tool printed while it works, in place of the one before |
+| `auto.loading` | live | `toolCallId, loading`: the model that judges the call in Auto-approve is loaded first, or was ([Auto-approve](#auto-approve)) |
 | `tool.result` | stored | `toolCallId, name, status (done|failed|unknown-outcome|denied), isError, text, brief?, images?` |
 | `worker.started` | stored | `taskId, workerRunId, …`: a [worker](#workers) began |
 | `worker.waiting`, `worker.working` | stored | `workerRunId`, and `pauseKind` of the wait: a worker waits for the user, or goes on |
@@ -2851,6 +2898,8 @@ receiver on loopback) and `crates/moqui-host/tests/it/remote_member.rs` (over HT
 
 ### Workers
 
+Dev Assist ships with two, `dev-explore` and `dev-review`, which only read ([Dev-AIDE, Workers](../tools/Dev-AIDE.md#workers)).
+
 A manager agent may give tasks to the agents its `allowedWorkers` names (System › LLM › Agents, Workers), several at
 once, and goes on while they work. Such an agent's runs have five tools (`crates/moqui-llm/src/tools/tasks.rs`), on every
 surface but MCP; a worker's run has none of them.
@@ -2871,6 +2920,16 @@ surface but MCP; a worker's run has none of them.
 - **The worker's run** (`run/workers.rs`) is the requesting user's, on the manager's surface, in a conversation of its own
   whose `parentRunId` names the manager's run (the history leaves it out), narrowed as the manager is and bounded by the
   worker's role group and policy as any of its runs is. Its mode is never wider than its manager's.
+- **What a component adds to a task.** A linked crate may add to the tasks of some workers what they are to have from the server and not in their
+  manager's words (`TaskAdds`, `submit_task_adds!` in `tools/tasks.rs`): Dev AIDE gives a reviewer the change it reviews. Where there is nothing to add
+  it may refuse the task, with why, and no worker starts. A few words of what was added are on the call's line. An `@name` of a skill in a task, or in
+  what was added to it, loads nothing: it is none of the user's.
+- **A short prompt.** An agent that has none of the tools the core prompt tells of (`search`, `screen`, `discover`, `ask`, `skill` and the like) is sent
+  `framework/prompt/short.md` in place of that prompt and the surface's addendum, and no skill catalog: a worker that reads code, whose prompt is
+  then its own instructions, the Constitution and its tools. A policy rule for `data:artifact` gives an agent the `data` tool for the rest of a
+  long result alone, and no screen or table.
+- **What is the conversation's own** (a worktree) a worker finds by the conversation that gave it its task (`run::managed_by`), in a later turn of the
+  user's too.
 - **What a worker leaves comes to the manager by itself.** A working manager reads it at its next step, one that waits is
   woken. The model reads it in a form of its own, `<worker-task id agent title state>`, with the answer wrapped as
   `<untrusted from="agent:<id>">`: a stored message of role `system`, as the notes of the mode are, which the drawer and an
@@ -2887,7 +2946,10 @@ surface but MCP; a worker's run has none of them.
   to the manager's totals and the rest is the manager's again. A model call of a worker, and of a manager with open tasks, is held to
   what is left: its output is cut to that, and with no room for its prompt it is not made. So all together stay within the
   manager's caps, as well as a prompt's tokens can be estimated. A worker that used its share fails, saying so, and its
-  manager may send it more (`task_send`, with a new share) or do the rest; nobody is asked. A manager with no room beside
+  manager may send it more (`task_send`, with a new share) or do the rest; nobody is asked. So does one at its step cap
+  (its agent's `maxSteps`) or out of time: its manager is woken with what it left. At the step cap it has one step more,
+  with no tool, to say what it found so far, which its manager reads as its answer; when that says nothing, its manager is
+  told that `task_send` lets it go on with all it read. A manager with no room beside
   the shares waits for the next task to end. The seconds a worker may work are those its manager has left. The token cap counts every model's alike, so a local worker that costs
   nothing still spends it.
 - **The most at once** is `llm-facade/limits@run-workers` (3) for a run; one more is refused until one ended. Workers do not
@@ -2993,6 +3055,10 @@ surface but MCP; a worker's run has none of them.
   failure goes to its user, and so does an approval it waits for (the drawer's tasks pane lists it, and the user decides
   it there). A background agent's policy rule approves by itself; a trigger with `approvalHold` Y lets a write its
   policy does not approve wait for its run-as user's decision, else that write is an error the model reads.
+- **An example to copy.** No trigger is seeded on or for production. BOSS's demo data has one, paused
+  (`mr-boss/data/demo/90AgentDigest.xml`): a weekly digest of overdue receivables and late purchase orders for the demo
+  administrator's inbox, by an agent of the job surface whose one tool rule caps it at Read, so it proposes in its digest and
+  a person acts; `approvalHold` Y, one run a day, and no cron job until an administrator turns it on.
 
 ### AI tasks and AI fields
 
@@ -3007,7 +3073,10 @@ surface but MCP; a worker's run has none of them.
   not found, or an uploaded file; never a location. 20 MB and five pages at most. A PDF gives its text, and a picture of
   each page that has none, or of each page that `pages` names. The picture is kept nowhere: the content log has its type,
   size and hash. A model that reads no images gives an error that says so. With `async=true` only a file of Files is taken.
-  The example is in [JS-Core-API](../dev/JS-Core-API.md#ecllm).
+  The example is in [JS-Core-API](../dev/JS-Core-API.md#ecllm). What the `extract` feature is bound to is where outsiders'
+  documents go: Mantle's Read the bill (`read#Bill`, BOSS's bill uploads) sends a supplier's bill file to that model and to
+  nothing else, so binding `extract` to a remote provider sends suppliers' bills to that provider; mark the binding Local
+  Only to keep them on the site. With `extract` unbound the bill reader is off and says so.
 - **Transactions**: a model call is never made inside a transaction. The task services take none of their own
   (`transaction="ignore"`), and a synchronous task (and `propose#AiFieldValue`, `ec.llm.complete`, `ec.llm.summarize`
   and the rest) called while the caller has one open is refused, unless `allowInTransaction=true`: the transaction is
@@ -3300,6 +3369,26 @@ model on the built-in engine sees when its vision file is downloaded, its `visio
 not older than images ([Built-In-Models, Images](Built-In-Models.md#images)); while it does not, it is not asked, the
 probe says why, and only a verdict of no changes anything. `image-max-side` is the long side of an image sent to the
 model, in pixels: 1568 unless set, 2576 at most.
+
+`cache-ttl` (`LlmModel.cacheTtl`) is how long an Anthropic model's prompt cache keeps a call's prefix (the tools, the
+instructions and the conversation up to its newest message): `1h` unless set to `5m`. An hour keeps the cache over a
+long tool call, such as a container build, and over a user's pause. It holds for the calls of a conversation (an agent
+run's steps, the auto-approve judge's, the prompt-caching probe's); a call of none (a title, a summary, a Test, a run's
+side call) writes for five minutes, as it is read again soon or never. A 1-hour write costs twice the input price, a
+5-minute one 1.25 times (`price-cache-write`), and a call's cost counts each at its own; a read costs the same either
+way and starts the time again.
+
+`prompt-cache-ttl` (`LlmModel.promptCacheTtl`) is OpenAI's prompt cache lifetime, sent as `prompt_cache_options.ttl` on
+Chat Completions and Responses: `30m` or `12h`, for GPT-5.6 and later. `12h` is for Responses only: on a Chat
+Completions endpoint it is a conf problem and not sent. Unset, nothing is sent, as a model that does not take it
+refuses the call. OpenAI's guide documents the option and the cache-write counts for Responses; for Chat Completions
+they are only in its API reference (`30m` alone, `prompt_tokens_details.cache_write_tokens`) and not checked against a
+live call. OpenAI reports its cache writes within the
+input (`cache_write_tokens`), and a call's cost counts them at `price-cache-write`; a 12-hour write costs 2.5 times the
+input price where the usage counts it apart (`cache_write_tokens_details.ttl_12h_tokens`), else it is costed at
+`price-cache-write` too. Earlier models (GPT-5.5 and before) keep their cache up to 24 hours with the deprecated
+`prompt_cache_retention`, which is no attribute: an `<api-config>` sends it (`{"prompt_cache_retention": "24h"}`), and
+for an organization without zero data retention 24 hours is already their default where they take it.
 
 System › LLM › **Models** › a model: Test (one small call), Probe Capabilities (a tiny live request for each
 capability, each verdict kept with its evidence unless an admin set one) and, after a probe, the context the model's

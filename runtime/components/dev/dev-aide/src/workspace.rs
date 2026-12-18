@@ -80,6 +80,51 @@ pub(crate) struct Context {
     /// An agent's session with worktrees (21.8): each main root's id and its worktree root's id, which the session's
     /// tools use in its place. Empty outside an agent's session.
     pub redirect: Vec<(String, String)>,
+    /// Those worktree roots of `redirect` that are the manager's of a worker's session, which the worker reads and never
+    /// writes.
+    pub borrowed: Vec<String>,
+}
+
+#[cfg(test)]
+impl Context {
+    /// A context of the roots `roots` alone at the View tier, with the conf's settings and an empty database; the
+    /// execution context it gives keeps its factory.
+    pub(crate) fn of_roots(roots: Vec<Root>) -> (ExecutionContext, Self) {
+        let ec = ExecutionContextFactory::test_context();
+        let factory = Arc::clone(ec.factory());
+        let settings = Settings::of(&factory, None);
+        let context = Self {
+            factory,
+            facade: moqui_core::testing::open(),
+            settings,
+            roots,
+            tier: Tier::View,
+            redirect: Vec::new(),
+            borrowed: Vec::new(),
+        };
+        (ec, context)
+    }
+
+    /// A git root `id` at `path`, which exists.
+    pub(crate) fn root_at(id: &str, path: &Path) -> Root {
+        Root {
+            id: id.into(),
+            label: id.into(),
+            path: std::fs::canonicalize(path).unwrap(),
+            kind: RootKind::Git,
+            components: Vec::new(),
+            upstream: false,
+            read_only: false,
+            developed: false,
+            publish_branch: None,
+            publish_branch_required: false,
+            hosted: None,
+            worktree_of: None,
+            conversation_id: None,
+            worktree_user_id: None,
+            hosted_branch: None,
+        }
+    }
 }
 
 impl Context {
@@ -101,6 +146,7 @@ impl Context {
             roots,
             tier,
             redirect: Vec::new(),
+            borrowed: Vec::new(),
         })
     }
 
@@ -120,6 +166,7 @@ impl Context {
             roots,
             tier: Tier::View,
             redirect: Vec::new(),
+            borrowed: Vec::new(),
         })
     }
 
@@ -1697,11 +1744,8 @@ fn store_root(
     if !location.is_dir() {
         return Err(LibError::new(format!("{} is not a directory", location.display())));
     }
-    let runtime = context.factory.runtime_dir().canonicalize().unwrap_or_default();
-    for denied in confine::DENIED_RUNTIME {
-        if confine::inside(&location, &runtime.join(denied)) {
-            return Err(LibError::new(format!("runtime/{denied} is not a root")));
-        }
+    if let Some(denied) = confine::denied_place(&location, context.factory.runtime_dir()) {
+        return Err(LibError::new(format!("runtime/{denied} is not a root")));
     }
     // a directory elsewhere on the host (`/`, a home directory) is an admin's to add: every tier reads a root
     let roots: Vec<&Path> = context.roots.iter().map(|root| root.path.as_path()).collect();
@@ -1758,9 +1802,7 @@ fn delete_root(
     let _authz = ec.disable_authz();
     let location = PathBuf::from(text(parameters, "location"));
     let location = location.canonicalize().unwrap_or(location);
-    if let Some(row) = roots::root_row(&context.facade, &location) {
-        row.delete(&context.facade)?;
-    }
+    crate::worktree::forget(&context, &location)?;
     Ok(Parameters::new())
 }
 

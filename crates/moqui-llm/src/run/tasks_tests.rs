@@ -251,6 +251,43 @@ fn a_message_wakes_a_manager_that_waits_and_the_tasks_go_on() {
     assert!(last_sent("wakes-a").contains("Found it"));
 }
 
+/// An `@name` of a skill loads it for a user who wrote it. In a manager's task or message, which has what the server adds to it
+/// too (a change, with any text in it), it is text.
+#[test]
+fn a_skills_name_in_a_task_loads_nothing() {
+    let bed = bed("names", BINDS);
+    let _entered = bed.ctx.enter();
+    let given = json!({"agent": "explore", "title": "Look", "task": "Look at @dates"});
+    fake::script(
+        "names-a",
+        vec![calls(&[("delegate_task", given)]), fake::Reply::text("It looks.")],
+    );
+    fake::script(
+        "names-b",
+        vec![behind("names-1", "Found"), fake::Reply::text("Found more")],
+    );
+    let run_id = start(&bed);
+    until(|| waits(&bed, &run_id));
+    let task_id = tasks_of(&bed, &run_id)[0].task_id.clone();
+    let more = json!({"task": task_id, "message": "And at @screen-use"});
+    fake::script(
+        "names-a",
+        vec![
+            calls(&[("task_send", more)]),
+            fake::Reply::text("Nearly."),
+            fake::Reply::text("Done"),
+        ],
+    );
+    write(&bed, &run_id, "And what does @dates say?");
+    until(|| asked("names-a") == 4);
+    assert!(last_sent("names-a").contains("mention-"), "the user's loads it");
+    fake::open_gate("names-1");
+    assert_eq!(ended(&bed, &run_id), RunState::Completed);
+    let sent = last_sent("names-b");
+    assert!(sent.contains("@dates") && sent.contains("@screen-use"), "{sent}");
+    assert!(!sent.contains("mention-"), "{sent}");
+}
+
 /// A wait for any ends with the first end, a wait for one with that one's.
 #[test]
 fn a_wait_ends_with_what_it_is_for() {
@@ -910,6 +947,75 @@ fn a_worker_that_fails_is_news_too() {
         "{sent}"
     );
     assert_eq!(tasks_of(&bed, &run_id)[0].cause.as_deref(), Some("failed"));
+}
+
+/// A worker that ends without an answer, at its step cap, at its share of the budget or on a model that takes no call,
+/// wakes the manager that waits for it, which goes on with what it left; nobody is asked to let the worker go on. One at
+/// its turns has a last step with no tool, and what it says there is its manager's; when it says nothing there, its manager
+/// is told that `task_send` lets it go on.
+#[test]
+fn a_worker_that_ends_without_an_answer_wakes_its_waiting_manager() {
+    let looks = || calls(&[("dates", json!({}))]);
+    let summed = fake::Reply::text("Found A in a.rs:3 so far; b.rs is left");
+    for (name, worker, left) in [
+        (
+            "capped",
+            vec![looks(); 40],
+            "limit of 2 turns, and said nothing of what it found: task_send gives it more",
+        ),
+        (
+            "summed",
+            vec![looks(), looks(), summed],
+            "limit of 2 turns\n\nFound A in a.rs:3 so far; b.rs is left",
+        ),
+        ("spent", vec![looks(); 40], "the worker used its share of the tokens"),
+        ("broken", down(), "It failed:"),
+    ] {
+        let bed = bed(name, BINDS);
+        let _entered = bed.ctx.enter();
+        fake::script(
+            &format!("{name}-a"),
+            vec![
+                calls(&[give("explore")]),
+                calls(&[("task_wait", json!({}))]),
+                fake::Reply::text("Done"),
+            ],
+        );
+        match name {
+            "capped" | "summed" => set(&bed, AGENT, ("agentId", "explore"), "maxSteps", "2"),
+            "spent" => set(&bed, AGENT, ("agentId", "assist"), "maxTokens", "30000"),
+            _ => fake::script(&format!("{name}-near"), down()),
+        }
+        fake::script(&format!("{name}-b"), worker);
+        let run_id = start(&bed);
+        assert_eq!(ended(&bed, &run_id), RunState::Completed, "{name}");
+        let sent = last_sent(&format!("{name}-a"));
+        assert!(
+            sent.contains("The worker failed") && sent.contains(&left.replace('\n', "\\n")),
+            "{name}: {sent}"
+        );
+        let task = &tasks_of(&bed, &run_id)[0];
+        assert_eq!(task.cause.as_deref(), Some("failed"), "{name}");
+        let worker = run_of(&bed, &task.child_run_id);
+        assert_eq!((worker.state, worker.pause_kind), (RunState::Failed, None), "{name}");
+        assert!(
+            rows(&bed, "moqui.agent.AgentQuestion", "agentRunId", &task.child_run_id).is_empty(),
+            "{name}: nobody is asked"
+        );
+        if name == "capped" || name == "summed" {
+            let requests = fake::requests(&format!("{name}-b"));
+            let last = requests.last().unwrap();
+            assert_eq!(requests.len(), 3, "two turns and a last step: {name}");
+            // the last step's calls are not stored: a later message to the worker would find them open
+            let calls = rows(&bed, super::super::TOOL_CALL, "agentRunId", &task.child_run_id);
+            assert_eq!(calls.len(), 2, "{name}: a call a turn, none of the last step");
+            assert!(
+                last["tools"].as_array().unwrap().is_empty()
+                    && last.to_string().contains("You have reached your limit of turns"),
+                "{name}: {last}"
+            );
+        }
+    }
 }
 
 /// Two workers end at the same moment, as their manager answers: both are read, once, and nothing is lost or left waiting.

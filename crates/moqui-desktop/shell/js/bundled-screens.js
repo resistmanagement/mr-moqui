@@ -520,6 +520,7 @@ module.exports = {
                                   name: "panelDirectUserIds",
                                   multiple: "",
                                   "server-search": "",
+                                  "server-min-length": 1,
                                   "options-url": _ctx.url('searchUsers'),
                                   "options-parameters": _ctx.pickParameters,
                                   "options-extra": _ctx.contactOptions,
@@ -931,6 +932,7 @@ module.exports = {
                                           name: "panelDirectUserIds",
                                           multiple: "",
                                           "server-search": "",
+                                          "server-min-length": 1,
                                           "options-url": _ctx.url('searchUsers'),
                                           "options-parameters": _ctx.pickParameters,
                                           "options-extra": _ctx.contactOptions,
@@ -1310,6 +1312,9 @@ module.exports = {
             // the account's local addresses (plans/archive/Chat-Mesh.md §4.8): {entered, announced, remembered, pinned}, and its dialog
             lanStatus: null,
             lanBox: { open: false, entered: '', busy: false, result: '' },
+            // the account menu's Updates (moquiDesktop.release): {available, current, latest, newer, enabled, lastCheckMs, page}
+            releaseStatus: null,
+            releaseBox: { open: false, busy: false, result: '' },
             // speech on this computer (moqui.speech, plans/archive/Machine-Learning.md §2.10): whether the app has it, and its dialog
             speechBuilt: false,
             speechBox: { open: false, models: [], result: '' }
@@ -1338,6 +1343,8 @@ module.exports = {
         meshOffered() { return !!(this.meshStatus && this.meshStatus.available); },
         // a host that keeps local addresses, with an account signed in
         lanOffered() { const desktop = host(); return !!(desktop && typeof desktop.lan === 'function' && this.state && this.state.signedIn); },
+        // a host with the release check (the apps; a browser has none)
+        releaseOffered() { const desktop = host(); return !!(desktop && typeof desktop.release === 'function'); },
         // the radio linked and connected: offline, what is sent goes by it
         meshUp() { return !!(this.meshStatus && this.meshStatus.connected && this.meshStatus.linked); },
         meshTip() {
@@ -2456,6 +2463,25 @@ module.exports = {
                 this.lanBox.result = said || '';
             }, (err) => { this.lanBox.result = String((err && err.message) || err || t('That did not work')); }).then(() => { this.lanBox.busy = false; });
         },
+        // the release check (moquiDesktop.release): the status as the dialog opens, a check now, the daily switch
+        openRelease() {
+            Object.assign(this.releaseBox, { open: true, result: '' });
+            return this.releaseAction('status');
+        },
+        releaseAction(action) {
+            this.releaseBox.busy = true;
+            if (action !== 'status') this.releaseBox.result = '';
+            return host().release(action).then((answer) => {
+                this.releaseStatus = answer || null;
+                if (action === 'check' && answer) {
+                    this.releaseBox.result = answer.newer ? t('A newer release is out.') : answer.latest ? t('This app is up to date.') : t('No release found yet.');
+                }
+            }, (err) => { this.releaseBox.result = String((err && err.message) || err || t('That did not work')); }).then(() => { this.releaseBox.busy = false; });
+        },
+        openReleasePage() {
+            const page = this.releaseStatus && this.releaseStatus.page;
+            if (page) host().openExternal(page).catch((err) => { this.releaseBox.result = String((err && err.message) || err); });
+        },
         openDevices() {
             this.devicesOpen = true;
             this.devicesLoaded = false;
@@ -3121,6 +3147,32 @@ module.exports = {
                                                   _createVNode(_component_q_item_section, null, {
                                                     default: _withCtx(() => [
                                                       _createTextVNode(_toDisplayString(_ctx.t('Local network addresses')), 1)
+                                                    ]),
+                                                    _: 1
+                                                  })
+                                                ]),
+                                                _: 1
+                                              }, 8, ["onClick"])), [
+                                                [_directive_close_popup]
+                                              ])
+                                            : _createCommentVNode("", true),
+                                          (_ctx.releaseOffered)
+                                            ? _withDirectives((_openBlock(), _createBlock(_component_q_item, {
+                                                key: 7,
+                                                clickable: "",
+                                                class: "m-shell-updates",
+                                                onClick: _ctx.openRelease
+                                              }, {
+                                                default: _withCtx(() => [
+                                                  _createVNode(_component_q_item_section, { avatar: "" }, {
+                                                    default: _withCtx(() => [
+                                                      _createVNode(_component_q_icon, { name: "sym_o_system_update" })
+                                                    ]),
+                                                    _: 1
+                                                  }),
+                                                  _createVNode(_component_q_item_section, null, {
+                                                    default: _withCtx(() => [
+                                                      _createTextVNode(_toDisplayString(_ctx.t('Updates')), 1)
                                                     ]),
                                                     _: 1
                                                   })
@@ -3861,6 +3913,170 @@ module.exports = {
                                     loading: _ctx.lanBox.busy,
                                     onClick: _ctx.saveLan
                                   }, null, 8, ["label", "loading", "onClick"]),
+                                  _withDirectives(_createVNode(_component_q_btn, {
+                                    flat: "",
+                                    "no-caps": "",
+                                    label: _ctx.t('Close')
+                                  }, null, 8, ["label"]), [
+                                    [_directive_close_popup]
+                                  ])
+                                ]),
+                                _: 1
+                              })
+                            ]),
+                            _: 1
+                          })
+                        ]),
+                        _: 1
+                      }, 8, ["modelValue", "onUpdate:modelValue"]),
+                      _createVNode(_component_q_dialog, {
+                        modelValue: _ctx.releaseBox.open,
+                        "onUpdate:modelValue": $event => ((_ctx.releaseBox.open) = $event)
+                      }, {
+                        default: _withCtx(() => [
+                          _createVNode(_component_q_card, {
+                            class: "m-shell-updates-box",
+                            style: {"min-width":"320px","max-width":"480px"}
+                          }, {
+                            default: _withCtx(() => [
+                              _createVNode(_component_q_card_section, { class: "text-h6" }, {
+                                default: _withCtx(() => [
+                                  _createTextVNode(_toDisplayString(_ctx.t('Updates')), 1)
+                                ]),
+                                _: 1
+                              }),
+                              (_ctx.releaseStatus)
+                                ? (_openBlock(), _createBlock(_component_q_list, {
+                                    key: 0,
+                                    dense: ""
+                                  }, {
+                                    default: _withCtx(() => [
+                                      _createVNode(_component_q_item, null, {
+                                        default: _withCtx(() => [
+                                          _createVNode(_component_q_item_section, null, {
+                                            default: _withCtx(() => [
+                                              _createVNode(_component_q_item_label, { caption: "" }, {
+                                                default: _withCtx(() => [
+                                                  _createTextVNode(_toDisplayString(_ctx.t('This app')), 1)
+                                                ]),
+                                                _: 1
+                                              }),
+                                              _createTextVNode(_toDisplayString(_ctx.releaseStatus.current), 1)
+                                            ]),
+                                            _: 1
+                                          })
+                                        ]),
+                                        _: 1
+                                      }),
+                                      (_ctx.releaseStatus.available !== false)
+                                        ? (_openBlock(), _createBlock(_component_q_item, {
+                                            key: 0,
+                                            class: "m-shell-updates-latest"
+                                          }, {
+                                            default: _withCtx(() => [
+                                              _createVNode(_component_q_item_section, null, {
+                                                default: _withCtx(() => [
+                                                  _createVNode(_component_q_item_label, { caption: "" }, {
+                                                    default: _withCtx(() => [
+                                                      _createTextVNode(_toDisplayString(_ctx.t('Latest release')), 1)
+                                                    ]),
+                                                    _: 1
+                                                  }),
+                                                  _createElementVNode("span", null, [
+                                                    _createTextVNode(_toDisplayString(_ctx.releaseStatus.latest || _ctx.t('None found yet')), 1),
+                                                    (_ctx.releaseStatus.newer)
+                                                      ? (_openBlock(), _createElementBlock("span", {
+                                                          key: 0,
+                                                          class: "text-positive"
+                                                        }, " · " + _toDisplayString(_ctx.t('newer than this app')), 1))
+                                                      : _createCommentVNode("", true)
+                                                  ]),
+                                                  (_ctx.releaseStatus.lastCheckMs)
+                                                    ? (_openBlock(), _createBlock(_component_q_item_label, {
+                                                        key: 0,
+                                                        caption: ""
+                                                      }, {
+                                                        default: _withCtx(() => [
+                                                          _createTextVNode(_toDisplayString(_ctx.t('Checked')) + " " + _toDisplayString(_ctx.when(_ctx.releaseStatus.lastCheckMs)), 1)
+                                                        ]),
+                                                        _: 1
+                                                      }))
+                                                    : _createCommentVNode("", true)
+                                                ]),
+                                                _: 1
+                                              })
+                                            ]),
+                                            _: 1
+                                          }))
+                                        : _createCommentVNode("", true)
+                                    ]),
+                                    _: 1
+                                  }))
+                                : _createCommentVNode("", true),
+                              (_ctx.releaseStatus && _ctx.releaseStatus.available === false)
+                                ? (_openBlock(), _createBlock(_component_q_card_section, {
+                                    key: 1,
+                                    class: "q-pt-none text-body2 m-muted"
+                                  }, {
+                                    default: _withCtx(() => [
+                                      _createTextVNode(_toDisplayString(_ctx.t('This build of the app does not check for releases.')), 1)
+                                    ]),
+                                    _: 1
+                                  }))
+                                : (_ctx.releaseStatus)
+                                  ? (_openBlock(), _createBlock(_component_q_card_section, {
+                                      key: 2,
+                                      class: "q-pt-none"
+                                    }, {
+                                      default: _withCtx(() => [
+                                        _createVNode(_component_q_toggle, {
+                                          "model-value": _ctx.releaseStatus.enabled === true,
+                                          class: "m-shell-updates-daily",
+                                          label: _ctx.t('Check for a new release once a day'),
+                                          "onUpdate:modelValue": (on) => _ctx.releaseAction(on ? 'on' : 'off')
+                                        }, null, 8, ["model-value", "label", "onUpdate:modelValue"]),
+                                        _createElementVNode("div", { class: "text-caption m-muted" }, _toDisplayString(_ctx.t('The app asks the project\'s code repository for its release tags and sends nothing about you, your account or this device. Privacy has the details.')), 1)
+                                      ]),
+                                      _: 1
+                                    }))
+                                  : _createCommentVNode("", true),
+                              (_ctx.releaseBox.result)
+                                ? (_openBlock(), _createBlock(_component_q_card_section, {
+                                    key: 3,
+                                    class: "text-body2 m-shell-updates-result"
+                                  }, {
+                                    default: _withCtx(() => [
+                                      _createTextVNode(_toDisplayString(_ctx.releaseBox.result), 1)
+                                    ]),
+                                    _: 1
+                                  }))
+                                : _createCommentVNode("", true),
+                              _createVNode(_component_q_card_actions, {
+                                align: "right",
+                                class: "q-gutter-xs"
+                              }, {
+                                default: _withCtx(() => [
+                                  (_ctx.releaseStatus && _ctx.releaseStatus.page)
+                                    ? (_openBlock(), _createBlock(_component_q_btn, {
+                                        key: 0,
+                                        unelevated: "",
+                                        "no-caps": "",
+                                        color: "primary",
+                                        class: "m-shell-updates-page",
+                                        label: _ctx.t('Open the release page'),
+                                        onClick: _ctx.openReleasePage
+                                      }, null, 8, ["label", "onClick"]))
+                                    : _createCommentVNode("", true),
+                                  (_ctx.releaseStatus && _ctx.releaseStatus.available !== false)
+                                    ? (_openBlock(), _createBlock(_component_q_btn, {
+                                        key: 1,
+                                        flat: "",
+                                        "no-caps": "",
+                                        label: _ctx.t('Check now'),
+                                        loading: _ctx.releaseBox.busy,
+                                        onClick: $event => (_ctx.releaseAction('check'))
+                                      }, null, 8, ["label", "loading", "onClick"]))
+                                    : _createCommentVNode("", true),
                                   _withDirectives(_createVNode(_component_q_btn, {
                                     flat: "",
                                     "no-caps": "",
@@ -8584,7 +8800,7 @@ const roomTemplate = `
                 <div class="q-pa-sm text-caption row no-wrap items-start m-chat-room-label" :data-e2ee="label.state">
                     <q-icon :name="label.icon" size="16px" class="q-mr-xs" :class="label.lock ? 'text-positive' : 'm-muted'"></q-icon><span class="col">{{label.banner || label.text}}</span></div>
                 <div v-if="isMember && !isDirect && !access.isArchived" class="q-pa-sm row no-wrap items-end q-gutter-x-xs">
-                    <div class="col"><m-drop-down v-model="addPeople.userIds" name="addUserIds" multiple server-search :options-url="url('searchUsers')" :label="t('Add people')"></m-drop-down></div>
+                    <div class="col"><m-drop-down v-model="addPeople.userIds" name="addUserIds" multiple server-search :server-min-length="1" :options-url="url('searchUsers')" :label="t('Add people')"></m-drop-down></div>
                     <q-btn dense unelevated no-caps color="primary" :label="t('Add')" :loading="addPeople.busy" :disable="!(addPeople.userIds || []).length" @click="addMembers"></q-btn>
                 </div>
                 <m-chat-text-members v-if="!isDirect" :base="base" :room-id="roomId" :can-moderate="canModerate" @changed="reloadMeta"></m-chat-text-members>
@@ -14555,6 +14771,7 @@ module.exports = {
                           name: "directUserIds",
                           multiple: "",
                           "server-search": "",
+                          "server-min-length": 1,
                           "options-url": _ctx.url('searchUsers'),
                           "options-parameters": _ctx.pickParameters,
                           "options-extra": _ctx.contactOptions,
@@ -14698,6 +14915,7 @@ module.exports = {
                           name: "roomUserIds",
                           multiple: "",
                           "server-search": "",
+                          "server-min-length": 1,
                           "options-url": _ctx.url('searchUsers'),
                           label: _ctx.t('Members'),
                           class: "q-mt-xs"
@@ -17997,6 +18215,7 @@ module.exports = {
                                                           name: "addUserIds",
                                                           multiple: "",
                                                           "server-search": "",
+                                                          "server-min-length": 1,
                                                           "options-url": _ctx.url('searchUsers'),
                                                           label: _ctx.t('Add people')
                                                         }, null, 8, ["modelValue", "onUpdate:modelValue", "options-url", "label"])
@@ -31311,6 +31530,7 @@ module.exports = {
                                       name: "memberPartyIds",
                                       multiple: "",
                                       "server-search": "",
+                                      "server-min-length": 1,
                                       "options-url": _ctx.url('searchUsers'),
                                       label: _ctx.t('Members'),
                                       class: "q-mt-xs"
@@ -31560,6 +31780,7 @@ module.exports = {
                                               "onUpdate:modelValue": $event => ((_ctx.mailboxDialog.addPartyId) = $event),
                                               name: "addMember",
                                               "server-search": "",
+                                              "server-min-length": 1,
                                               "options-url": _ctx.url('searchUsers'),
                                               label: _ctx.t('Add a member')
                                             }, null, 8, ["modelValue", "onUpdate:modelValue", "options-url", "label"])

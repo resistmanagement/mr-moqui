@@ -47,6 +47,8 @@ pub mod waits;
 pub(crate) mod wall;
 pub(crate) mod workers;
 
+pub use workers::{managed_by, Managed};
+
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -478,6 +480,22 @@ pub fn load_run(facade: &EntityFacade, run_id: &str) -> Result<Option<RunRow>, E
         .map(|row| RunRow::of(&row)))
 }
 
+/// The run of a conversation that began last.
+///
+/// # Errors
+///
+/// Returns an error when the rows cannot be read.
+pub(crate) fn last_run(facade: &EntityFacade, conversation_id: &str) -> Result<Option<RunRow>, Error> {
+    let runs = facade
+        .find(RUN)?
+        .eq("conversationId", Value::string(conversation_id))
+        .order_by("submittedDate", true)
+        .limit(1)
+        .disable_authz()
+        .list()?;
+    Ok(runs.values().first().map(RunRow::of))
+}
+
 /// The run's user, for an owner check; `None` when there is no such run.
 ///
 /// # Errors
@@ -739,8 +757,9 @@ pub fn start_run(factory: &Arc<ExecutionContextFactory>, request: &StartRequest)
             .flatten();
         let limits = RunLimits::of(&agent, &llm.conf().limits, &request.limits, user_steps);
         let quota = crate::usage::check_quota(&facade, &llm.conf().limits, &request.user_id, "agent", now_millis())?;
-        // an @name of a skill loads it after the message (plan 7.5)
-        let mentions = request.text.contains('@').then(|| {
+        // an @name of a skill loads it after the message (plan 7.5), when a user wrote it: a worker's task has its manager's
+        // words, and what the server adds to them (a change)
+        let mentions = (request.task.is_none() && request.text.contains('@')).then(|| {
             crate::skills::SkillIndex::for_audience(
                 factory,
                 &facade,

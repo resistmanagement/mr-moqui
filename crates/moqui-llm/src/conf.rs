@@ -187,6 +187,32 @@ pub enum ReasoningReplay {
     All,
 }
 
+/// How long an Anthropic model's prompt cache keeps a call's prefix (`cache-ttl`): an hour, the default, or five
+/// minutes. A 1-hour write costs twice the input price, a 5-minute one 1.25 times; a read costs the same and starts the
+/// time again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheTtl {
+    #[default]
+    Hour,
+    FiveMinutes,
+}
+
+impl CacheTtl {
+    /// `1h` or `5m`.
+    pub fn parse(text: &str) -> Option<CacheTtl> {
+        match text {
+            "1h" => Some(CacheTtl::Hour),
+            "5m" => Some(CacheTtl::FiveMinutes),
+            _ => None,
+        }
+    }
+}
+
+/// OpenAI's `prompt_cache_options.ttl` as `text` gives it: `30m` or `12h`.
+pub fn prompt_cache_ttl(text: &str) -> Option<String> {
+    matches!(text, "30m" | "12h").then(|| text.to_string())
+}
+
 /// A secret that does not show in `Debug` output.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Secret(pub String);
@@ -222,7 +248,7 @@ pub struct EndpointConf {
     pub auth_header: Option<String>,
     pub auth_scheme: Option<String>,
     pub headers: Vec<(String, String)>,
-    /// Seconds.
+    /// Seconds a connection to the endpoint has to open, within a call's whole time ([`Self::connect_duration`]).
     pub connect_timeout: u64,
     /// Seconds without a byte of the response before a call fails as retryable.
     pub idle_timeout: u64,
@@ -251,6 +277,11 @@ impl EndpointConf {
             local: false,
             disabled: false,
         }
+    }
+
+    /// How long a connection to the endpoint may take to open: `connect_timeout`, at least a second.
+    pub fn connect_duration(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.connect_timeout.max(1))
     }
 
     /// The URL of a request: the base URL and the path (the protocol's own when none is given), with one `/` between.
@@ -373,6 +404,11 @@ pub struct ModelBehavior {
     /// in the history, as a string that holds JSON, for a server that cannot read such an object as its model writes it.
     /// The argument repair turns the string into the object (Chat Completions only).
     pub objects_as_text: bool,
+    /// `cache-ttl`: how long the prompt cache of an Anthropic model keeps a call's prefix, an hour unless 5m is set.
+    pub cache_ttl: CacheTtl,
+    /// `prompt-cache-ttl`: OpenAI's `prompt_cache_options.ttl`, `30m` or `12h`, sent by Chat Completions and Responses;
+    /// `None` sends none (a model that does not take it refuses the call).
+    pub prompt_cache_ttl: Option<String>,
     /// `image-max-side`: the long side of an image as sent, in pixels; `None` is 1568 ([`crate::images::DEFAULT_SIDE`]),
     /// and 2576 the most ([`crate::images::STORED_SIDE`]).
     pub image_max_side: Option<u32>,
@@ -520,6 +556,8 @@ pub struct AutoApproveConf {
     /// Denials in all that end it; 0 is none.
     pub max_denials: u32,
     pub timeout_seconds: u32,
+    /// How long a judgment waits for the model to load first, where it is a built-in one.
+    pub load_timeout_seconds: u32,
     pub environment: Option<String>,
 }
 
@@ -530,6 +568,7 @@ impl Default for AutoApproveConf {
             max_denials_in_row: 3,
             max_denials: 10,
             timeout_seconds: 20,
+            load_timeout_seconds: 120,
             environment: None,
         }
     }
@@ -879,12 +918,23 @@ impl LlmConf {
                     local_only: flag(&element, "local-only", false),
                 });
             }
-            for model in &models {
-                if !endpoints.iter().any(|endpoint| endpoint.id == model.endpoint) {
+            for model in &mut models {
+                let Some(endpoint) = endpoints.iter().find(|endpoint| endpoint.id == model.endpoint) else {
                     problems.push(format!(
                         "llm-facade model {} names endpoint {}, which the conf does not have (a LlmEndpoint row may)",
                         model.id, model.endpoint
                     ));
+                    continue;
+                };
+                if endpoint.protocol == ProtocolId::ChatCompletions
+                    && model.behavior.prompt_cache_ttl.as_deref() == Some("12h")
+                {
+                    problems.push(format!(
+                        "llm-facade model {} prompt-cache-ttl 12h is for Responses: Chat Completions takes 30m; none is \
+                         sent",
+                        model.id
+                    ));
+                    model.behavior.prompt_cache_ttl = None;
                 }
             }
         }
@@ -921,6 +971,7 @@ impl LlmConf {
                 max_denials_in_row: number(&auto, "max-denials-in-row").unwrap_or(base.max_denials_in_row),
                 max_denials: number(&auto, "max-denials").unwrap_or(base.max_denials),
                 timeout_seconds: number(&auto, "timeout-seconds").unwrap_or(base.timeout_seconds),
+                load_timeout_seconds: number(&auto, "load-timeout-seconds").unwrap_or(base.load_timeout_seconds),
                 environment: attr(&auto, "environment"),
             }
         });
@@ -1313,6 +1364,23 @@ fn model_from(element: &MNode, problems: &mut Vec<String>) -> Result<ModelConf, 
             None
         }
     };
+    match attr(element, "cache-ttl") {
+        None => {}
+        Some(text) => match CacheTtl::parse(&text) {
+            Some(ttl) => behavior.cache_ttl = ttl,
+            None => problems.push(format!(
+                "llm-facade model {id} cache-ttl {text} is not 1h or 5m; 1h is used"
+            )),
+        },
+    }
+    if let Some(text) = attr(element, "prompt-cache-ttl") {
+        match prompt_cache_ttl(&text) {
+            Some(ttl) => behavior.prompt_cache_ttl = Some(ttl),
+            None => problems.push(format!(
+                "llm-facade model {id} prompt-cache-ttl {text} is not 30m or 12h; none is sent"
+            )),
+        }
+    }
     behavior.image_max_side = number(element, "image-max-side");
     model.chars_per_token = number(element, "chars-per-token");
     model.disabled = flag(element, "disabled", false);
