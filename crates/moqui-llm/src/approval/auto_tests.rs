@@ -225,7 +225,7 @@ fn approvals(bed: &Bed, run_id: &str) -> Vec<ApprovalView> {
         .find(APPROVAL)
         .unwrap()
         .eq("agentRunId", Value::string(run_id))
-        .order_by("createdDate", false)
+        .order_by("requestedDate", false)
         .disable_authz()
         .list()
         .unwrap()
@@ -521,7 +521,7 @@ fn the_classifier_is_shown_no_text_from_outside_and_none_of_the_agents_own() {
             ("userId", USER),
             ("targetKind", "plan"),
             ("statusId", "AgaExecuted"),
-            ("decisionUserId", USER),
+            ("decidedByUserId", USER),
             ("argumentsJson", &plan.to_string()),
         ],
     );
@@ -891,8 +891,8 @@ fn an_answer_and_a_rejection_are_the_users_words() {
         ("agentRunId", text(&run.run_id)),
         ("statusId", text("AgaRejected")),
         ("targetName", text("git push in x")),
-        ("feedback", text("Never push on a Friday, see PASTED-NOTE")),
-        ("feedbackWords", text("Never push on a Friday, see [pasted: x]")),
+        ("reason", text("Never push on a Friday, see PASTED-NOTE")),
+        ("reasonWords", text("Never push on a Friday, see [pasted: x]")),
         ("decisionDate", at(run::now_millis())),
     ];
     put(&bed, APPROVAL, rejected);
@@ -975,7 +975,7 @@ fn the_counts_of_denials_hold() {
             ("agentApprovalId", Value::string(id)),
             ("agentRunId", Value::string(&run.run_id)),
             ("verdict", Value::string(verdict)),
-            ("createdDate", at(when)),
+            ("requestedDate", at(when)),
         ];
         if judged {
             fields.push(("verdictModelId", Value::string("m")));
@@ -1031,7 +1031,7 @@ fn a_manager_and_its_workers_have_one_count_of_denials() {
                 ("agentRunId", Value::string(run)),
                 ("verdict", Value::string("deny")),
                 ("verdictModelId", Value::string("m")),
-                ("createdDate", at(when)),
+                ("requestedDate", at(when)),
             ],
         );
     };
@@ -1374,4 +1374,58 @@ fn the_model_that_judges_loads_before_it_judges() {
         "{why}"
     );
     assert!(fake::requests(&slow.judge).is_empty());
+}
+
+/// In the conversation's own worktree a change is free, but one of a file that steers an agent asks: later agents of the
+/// conversation read an AGENTS.md there.
+#[test]
+fn a_file_that_steers_an_agent_asks_even_in_a_worktree() {
+    let act = |file: &str| {
+        let request = ApprovalRequest {
+            target_kind: TargetKind::File,
+            target_name: "propose_edit".to_string(),
+            args: json!({"files": [{"file": "component://my-site/README.md", "text": "x"}, {"file": file, "text": "y"}]}),
+            place: ActPlace::Worktree,
+            ..ApprovalRequest::default()
+        };
+        auto::act_of("propose_edit", &request)
+    };
+    for steers in [
+        "my-site:AGENTS.md",
+        "my-site:app/AGENTS.md",
+        "my-site:.claude/settings.json",
+        "my-site:prompt/dev.md",
+    ] {
+        assert!(
+            matches!(act(steers), auto::Act::Ask(ref why) if why.contains("steers an agent")),
+            "{steers}"
+        );
+    }
+    assert!(matches!(act("my-site:service/Order.xml"), auto::Act::Free(_)));
+    assert!(
+        matches!(act("my-site:.env"), auto::Act::Free(_)),
+        "the worktree's own, which is not live"
+    );
+}
+
+/// A commit of a file that steers an agent asks, in a live tree too, where the agents follow its committed AGENTS.md; its
+/// files are names. Another commit is judged.
+#[test]
+fn a_commit_of_a_file_that_steers_an_agent_asks() {
+    let commit = |files: Json| {
+        let request = ApprovalRequest {
+            target_kind: TargetKind::Tool,
+            target_name: "vcs".to_string(),
+            args: json!({"action": "commit", "root": "my-site", "summary": "x", "files": files}),
+            ..ApprovalRequest::default()
+        };
+        auto::act_of("vcs", &request)
+    };
+    let asks = commit(json!(["service/Order.xml", "AGENTS.md"]));
+    assert!(
+        matches!(asks, auto::Act::Ask(ref why) if why.contains("AGENTS.md is what steers an agent")),
+        "{asks:?}"
+    );
+    assert!(matches!(commit(json!(["app/agents.md"])), auto::Act::Ask(_)));
+    assert!(matches!(commit(json!(["service/Order.xml"])), auto::Act::Judge));
 }

@@ -83,6 +83,10 @@ pub(crate) struct Context {
     /// Those worktree roots of `redirect` that are the manager's of a worker's session, which the worker reads and never
     /// writes.
     pub borrowed: Vec<String>,
+    /// A worker's session: it writes in its own worktrees alone.
+    pub worker: bool,
+    /// The worktrees of a worker's manager, each as `redirect` has them: those of its own roots too, whose branch it merges.
+    pub manager: Vec<(String, String)>,
 }
 
 #[cfg(test)]
@@ -95,14 +99,59 @@ impl Context {
         let settings = Settings::of(&factory, None);
         let context = Self {
             factory,
-            facade: moqui_core::testing::open(),
+            facade: {
+                // with dev-aide's own entities
+                let entities = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("entity");
+                let facade = moqui_core::testing::open_groups_with_components("nosql", &[entities]);
+                facade.assume_db_tables();
+                facade
+            },
             settings,
             roots,
             tier: Tier::View,
             redirect: Vec::new(),
             borrowed: Vec::new(),
+            worker: false,
+            manager: Vec::new(),
         };
         (ec, context)
+    }
+
+    /// A repository at `dir` with `files` committed at its head, made when it is not there.
+    pub(crate) fn committed(dir: &Path, files: &[(&str, &str)]) {
+        std::fs::create_dir_all(dir).unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                done.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&done.stderr)
+            );
+        };
+        if !dir.join(".git").exists() {
+            git(&["init", "-q", "-b", "main"]);
+        }
+        for (file, text) in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "Files"]);
     }
 
     /// A git root `id` at `path`, which exists.
@@ -122,6 +171,8 @@ impl Context {
             worktree_of: None,
             conversation_id: None,
             worktree_user_id: None,
+            discovered: false,
+            instructions_trusted: None,
             hosted_branch: None,
         }
     }
@@ -147,6 +198,8 @@ impl Context {
             tier,
             redirect: Vec::new(),
             borrowed: Vec::new(),
+            worker: false,
+            manager: Vec::new(),
         })
     }
 
@@ -167,6 +220,8 @@ impl Context {
             tier: Tier::View,
             redirect: Vec::new(),
             borrowed: Vec::new(),
+            worker: false,
+            manager: Vec::new(),
         })
     }
 
@@ -196,6 +251,17 @@ impl Context {
             )));
         }
         Ok(resolved)
+    }
+
+    /// The most bytes of a file at `relative` of `root` that are written: `generated-max-bytes` for one git marks
+    /// generated, which its generator writes whole, else `max-edit-bytes`.
+    pub(crate) fn max_bytes_of(&self, root: &Root, relative: &str) -> u64 {
+        let generated = root.kind == RootKind::Git && self.git().is_generated(&root.path, relative);
+        if generated {
+            self.settings.generated_max_bytes.max(self.settings.max_edit_bytes)
+        } else {
+            self.settings.max_edit_bytes
+        }
     }
 
     pub(crate) fn git(&self) -> Git {
@@ -1001,11 +1067,9 @@ fn save_checked(
     checks: HempChecks,
 ) -> Result<Parameters, LibError> {
     context.may_write(root, &resolved.relative)?;
-    if content.len() as u64 > context.settings.max_edit_bytes {
-        return Err(LibError::new(format!(
-            "the text is over {} bytes",
-            context.settings.max_edit_bytes
-        )));
+    let most = context.max_bytes_of(root, &resolved.relative);
+    if content.len() as u64 > most {
+        return Err(LibError::new(format!("the text is over {most} bytes")));
     }
     let mut out = Parameters::new();
     let existing = std::fs::read(&resolved.path).ok();
@@ -1786,6 +1850,22 @@ fn store_root(
             row.set(field, Value::string(if flag(parameters, field) { "Y" } else { "N" }));
         }
     }
+    // whose instructions the agents follow is an administrator's to say; the same value sent again changes nothing
+    if parameters.contains_key("instructionsTrusted") {
+        let trusted = match text(parameters, "instructionsTrusted").trim() {
+            "Y" | "true" => "Y",
+            "N" | "false" => "N",
+            _ => "",
+        };
+        let stored = row
+            .get("instructionsTrusted")
+            .map(moqui_lib::object::to_plain_string)
+            .unwrap_or_default();
+        if trusted != stored {
+            require_admin("Whether a root's AGENTS.md is followed")?;
+            row.set("instructionsTrusted", Value::string(trusted));
+        }
+    }
     row.create_or_update(&context.facade)?;
     let mut out = Parameters::new();
     out.insert("rootId".into(), row.get("rootId").cloned().unwrap_or(Value::Null));
@@ -2108,6 +2188,8 @@ mod tests {
             worktree_of: None,
             conversation_id: None,
             worktree_user_id: None,
+            discovered: false,
+            instructions_trusted: None,
             hosted_branch: None,
         };
         let roots = vec![
@@ -2168,6 +2250,8 @@ mod tests {
             worktree_of: None,
             conversation_id: None,
             worktree_user_id: None,
+            discovered: false,
+            instructions_trusted: None,
             hosted_branch: None,
         };
         let git = Git {
