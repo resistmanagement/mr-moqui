@@ -153,18 +153,6 @@
             <reasoning level="medium">{"reasoning_effort":"low"}</reasoning>
             <reasoning level="high">{"reasoning_effort":"low"}</reasoning>
         </model>
-        <!-- Council member (2026-12-06, assist-tools run#Council): Qwen 3.5 9B, a different size and mix from the other two. Its
-            thinking ran away with every token when on, so every level turns it off. tier fast, but gemma-fast stays the Fast pick
-            (the first fast model by id). -->
-        <model id="qwen9" endpoint="default" name="qwen3.5:9b-mlx" tier="fast" context-window="32768"
-                max-output="4096" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
-                max-concurrency="1" temperature="0.5" max-tool-calls="300" side-calls="true">
-            <api-config>{"keep_alive":"2m"}</api-config>
-            <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
-            <reasoning level="low">{"reasoning_effort":"none"}</reasoning>
-            <reasoning level="medium">{"reasoning_effort":"none"}</reasoning>
-            <reasoning level="high">{"reasoning_effort":"none"}</reasoning>
-        </model>
         <!-- As upstream's dev conf has it: Qwen4 at about 3.5 bits, the catalog's qwen4-35b-a3b-gsq-rco-iq3_s in runtime/models
             (./target/release/moqui models fetch qwen4-35b-a3b-gsq-rco-iq3_s), whole on the GPU in about 15 GB with 65536
             tokens of context (plans/Qwen4-Local.md, section 7). -->
