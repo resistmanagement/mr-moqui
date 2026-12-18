@@ -62,6 +62,8 @@ pub mod mx;
 mod oauth;
 mod relay;
 #[cfg(feature = "imap")]
+mod ses;
+#[cfg(feature = "imap")]
 mod remote;
 pub mod report;
 #[cfg(feature = "imap")]

@@ -65,6 +65,18 @@ function hostText(value, what) {
         throw new Error(what + " is a host name or an IPv4 address")
     return found.toLowerCase()
 }
+// A relay's SMTP host, or an Amazon SES API host (ses:REGION or ses:REGION/CONFIGURATION-SET, moqui-mail ses.rs), which sends
+// with the role credentials the conf's email-client@ses-credentials names and no SMTP sign-in
+function mailHostText(value, what) {
+    const found = plainText(value, what)
+    if (/^ses:/i.test(found)) {
+        if (!/^ses:[a-z]{2}(-[a-z]+)+-\d{1,2}(\/[A-Za-z0-9_-]{1,64})?$/i.test(found))
+            throw new Error(what + " for Amazon SES is ses: and the region, such as ses:us-west-2")
+        const [head, set] = found.split("/")
+        return head.toLowerCase() + (set ? "/" + set : "")
+    }
+    return hostText(found, what)
+}
 function portText(value, what) {
     const found = text(value)
     if (!found) return ""
@@ -367,6 +379,7 @@ function engine(def) {
             else if (entry.validate) value = entry.validate(values[entry.name])
             else if (entry.kind === "url") value = urlText(values[entry.name], entry.label)
             else if (entry.kind === "host") value = hostText(values[entry.name], entry.label)
+            else if (entry.kind === "mail-host") value = mailHostText(values[entry.name], entry.label)
             else if (entry.kind === "port") value = portText(values[entry.name], entry.label)
             else if (entry.kind === "choice") {
                 value = text(values[entry.name])
@@ -898,7 +911,7 @@ const relayDefinition = {
     parts: {main: {entity: SERVER, keyField: "emailServerId"}},
     statePart: "main",
     fields: [
-        {name: "smtpHost", label: "SMTP host", kind: "host", endpoint: true, audited: true},
+        {name: "smtpHost", label: "SMTP host", kind: "mail-host", endpoint: true, audited: true, help: "Or ses:REGION to send by the Amazon SES API with the server's role"},
         {
             name: "smtpPort",
             label: "Port",

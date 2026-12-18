@@ -1151,9 +1151,34 @@ fn bare_address(text: &str) -> &str {
     }
 }
 
+/// Whether `host` is an Amazon SES API host (`ses:REGION`, `ses.rs`): sent by the API with a role's credentials, never SMTP.
+fn is_ses(host: &str) -> bool {
+    #[cfg(feature = "imap")]
+    return super::ses::is_ses_host(host);
+    #[cfg(not(feature = "imap"))]
+    return host.trim().to_ascii_lowercase().starts_with("ses:");
+}
+
+fn ses_send(host: &str, to: &[String], raw: &[u8]) -> Result<(), Error> {
+    #[cfg(feature = "imap")]
+    return super::ses::send_raw(host, to, raw).map(|_| ());
+    #[cfg(not(feature = "imap"))]
+    {
+        let _ = (to, raw);
+        Err(Error::new(format!("{host}: this build has no Amazon SES sender (the imap feature)")))
+    }
+}
+
+fn ses_test(host: &str) -> Result<String, Error> {
+    #[cfg(feature = "imap")]
+    return super::ses::test(host);
+    #[cfg(not(feature = "imap"))]
+    Err(Error::new(format!("{host}: this build has no Amazon SES sender (the imap feature)")))
+}
+
 pub(super) fn require_host(host: &str) -> Result<(), Error> {
     // the edge node is this deployment's own; it relays to the internet itself
-    if super::edge_mail::is_edge_host(host) || host_allowed(host) {
+    if super::edge_mail::is_edge_host(host) || is_ses(host) || host_allowed(host) {
         Ok(())
     } else {
         Err(Error::new(format!(
@@ -1717,6 +1742,12 @@ fn deliver(
             message.formatted(),
         );
     }
+    let host = field_text(server, "smtpHost");
+    if is_ses(&host) {
+        let message = build_lettre(letter)?;
+        let to: Vec<String> = message.envelope().to().iter().map(ToString::to_string).collect();
+        return ses_send(&host, &to, &message.formatted());
+    }
     lettre_send(facade, letter, server, signs)
 }
 
@@ -1816,6 +1847,9 @@ pub(super) fn send_built(
     }
     if super::edge_mail::is_edge_host(&host) {
         return super::edge_mail::enqueue_outbound(facade, "", "", "", &[to.to_string()], raw.to_vec());
+    }
+    if is_ses(&host) {
+        return ses_send(&host, &[to.to_string()], raw);
     }
     require_host(&host)?;
     let recipient = to
@@ -2053,6 +2087,10 @@ fn smtp_send_retry(
 /// The `deliveryOutcome` of a send through `server` that failed with `error`: through the edge node it was not queued
 /// (not paired, the kind not listed), so nothing was sent and it is retryable; else as [`smtp_delivery_outcome`].
 fn delivery_outcome(server: &EntityValue, error: &Error) -> &'static str {
+    #[cfg(feature = "imap")]
+    if let Some(outcome) = super::ses::failure_outcome(error) {
+        return outcome;
+    }
     if super::edge_mail::is_edge_host(&field_text(server, "smtpHost")) || refused_before_connecting(server, error) {
         "retryable"
     } else {
@@ -2753,6 +2791,12 @@ fn smtp_step(facade: &EntityFacade, server: &EntityValue) -> TestStep {
     }
     if super::edge_mail::is_edge_host(&host) {
         return TestStep::passed("smtp", "Mail goes out through the edge node's queue".to_string());
+    }
+    if is_ses(&host) {
+        return match ses_test(&host) {
+            Ok(text) => TestStep::passed("smtp", text),
+            Err(err) => TestStep::failed("smtp", err.to_string()),
+        };
     }
     let port = field_text(server, "smtpPort");
     let place = if port.is_empty() {
