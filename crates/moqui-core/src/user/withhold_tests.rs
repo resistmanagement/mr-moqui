@@ -445,6 +445,7 @@ fn load_withheld_reads_the_users_rows_by_type() {
             permissions: BTreeSet::from(["P1".to_string()]),
             artifact_groups: BTreeSet::from(["G1".to_string()]),
             tools: BTreeSet::from(["remember".to_string()]),
+            ceiling: Default::default(),
         }
     );
 }
@@ -1097,4 +1098,162 @@ fn the_script_reads_the_withheld_artifact_groups() {
     assert_eq!(ids(), Value::List(Vec::new()), "a permission only");
     set_withheld(None);
     assert_eq!(ids(), Value::List(Vec::new()));
+}
+
+/// An artifact group `id` of `artifact_type` with one member and an allow record for `user_group` on all actions.
+fn grant_of(world: &World, id: &str, user_group: &str, artifact_type: &str, artifact_name: &str, pattern: bool) {
+    create(
+        world,
+        "moqui.security.ArtifactGroup",
+        &[("artifactGroupId", id), ("description", &format!("{id} rows"))],
+    );
+    create(
+        world,
+        "moqui.security.ArtifactGroupMember",
+        &[
+            ("artifactGroupId", id),
+            ("artifactName", artifact_name),
+            ("artifactTypeEnumId", artifact_type),
+            ("nameIsPattern", if pattern { "Y" } else { "N" }),
+            ("inheritAuthz", "N"),
+        ],
+    );
+    create(
+        world,
+        "moqui.security.ArtifactAuthz",
+        &[
+            ("artifactAuthzId", id),
+            ("userGroupId", user_group),
+            ("artifactGroupId", id),
+            ("authzTypeEnumId", "AUTHZT_ALLOW"),
+            ("authzActionEnumId", "AUTHZA_ALL"),
+        ],
+    );
+}
+
+fn push_as(world: &World, artifact_type: &str, name: &str, authz: Authz) -> Result<(), crate::context::Error> {
+    world
+        .context
+        .push_checked(artifact_type, name, "view", authz, Tarpit::Skip, None)?;
+    world.context.pop().unwrap();
+    Ok(())
+}
+
+fn ceiling(groups: &[&str]) -> Option<Arc<Withheld>> {
+    Some(Arc::new(Withheld {
+        ceiling: groups.iter().map(|id| id.to_string()).collect(),
+        ..Withheld::default()
+    }))
+}
+
+/// The agent's ceiling (its role group) bounds the screens and transitions its work opens, whatever the user may open,
+/// and nothing else: a service, a screen that needs no authorization and work with authorization off are the user's.
+#[test]
+fn the_agent_ceiling_bounds_screens_and_transitions_only() {
+    let world = world();
+    let _entered = world.context.enter();
+    let app = "component://app/screen/App/Clients.xml";
+    let other = "component://tools/screen/System/Security.xml";
+    for (id, kind, name) in [
+        ("C_APP", "AT_XML_SCREEN", app),
+        ("C_OTHER", "AT_XML_SCREEN", other),
+        (
+            "C_APP_T",
+            "AT_XML_SCREEN_TRANS",
+            "component://app/screen/App/Clients.xml/createClient",
+        ),
+        (
+            "C_OTHER_T",
+            "AT_XML_SCREEN_TRANS",
+            "component://tools/screen/System/Security.xml/updateUser",
+        ),
+        ("C_SERVICE", "AT_SERVICE", SERVICE),
+    ] {
+        grant_of(&world, id, "ALL_USERS", kind, name, false);
+    }
+    grant_of(
+        &world,
+        "C_CEIL",
+        "C_AGENT_ROLE",
+        "AT_XML_SCREEN",
+        "component://app/screen/.*",
+        true,
+    );
+    grant_of(
+        &world,
+        "C_CEIL_T",
+        "C_AGENT_ROLE",
+        "AT_XML_SCREEN_TRANS",
+        "component://app/screen/.*",
+        true,
+    );
+    session::set_user("nobody", "nobody");
+    push_as(&world, "AT_XML_SCREEN", other, Authz::Required).expect("the user may open it");
+
+    set_withheld(ceiling(&["C_AGENT_ROLE"]));
+    push_as(&world, "AT_XML_SCREEN", app, Authz::Required).expect("the ceiling permits the app's screen");
+    push_as(
+        &world,
+        "AT_XML_SCREEN_TRANS",
+        "component://app/screen/App/Clients.xml/createClient",
+        Authz::Required,
+    )
+    .expect("and its transition");
+    let err = push_as(&world, "AT_XML_SCREEN", other, Authz::Required).expect_err("the ceiling refuses another app");
+    assert_eq!(ErrorKind::of(&err), ErrorKind::Unauthorized, "{err}");
+    assert!(err.to_string().contains(super::super::authz::CEILING_CLAUSE), "{err}");
+    assert!(
+        !err.to_string().contains("turned off"),
+        "the user turned nothing off: {err}"
+    );
+    push_as(
+        &world,
+        "AT_XML_SCREEN_TRANS",
+        "component://tools/screen/System/Security.xml/updateUser",
+        Authz::Required,
+    )
+    .expect_err("and its transitions");
+    push_as(&world, "AT_XML_SCREEN", other, Authz::NotRequired).expect("a screen on the way is not decided");
+    push_as(&world, "AT_SERVICE", SERVICE, Authz::Required).expect("a service is the user's to run");
+    {
+        let _off = world.context.disable_authz();
+        push_as(&world, "AT_XML_SCREEN", other, Authz::Required).expect("authorization off checks nothing");
+    }
+    assert!(
+        push_as(
+            &world,
+            "AT_XML_SCREEN",
+            "component://app/screen/App/Missing.xml",
+            Authz::Required
+        )
+        .is_err(),
+        "the ceiling never grants what the user may not open"
+    );
+
+    set_withheld(None);
+    push_as(&world, "AT_XML_SCREEN", other, Authz::Required).expect("the user's own again once lifted");
+}
+
+/// An agent's ceiling is its role group, and work for an agent with none has none.
+#[test]
+fn the_agent_ceiling_is_its_role_group() {
+    let world = world();
+    let _entered = world.context.enter();
+    create(
+        &world,
+        "moqui.agent.AgentDefinition",
+        &[("agentId", "c_bounded"), ("roleGroupId", "C_AGENT_ROLE")],
+    );
+    create(&world, "moqui.agent.AgentDefinition", &[("agentId", "c_free")]);
+    assert_eq!(
+        super::agent_ceiling("c_bounded").unwrap(),
+        BTreeSet::from(["C_AGENT_ROLE".to_string()])
+    );
+    assert!(super::agent_ceiling("c_free").unwrap().is_empty());
+    assert!(super::agent_ceiling("c_none").unwrap().is_empty());
+    assert!(super::with_agent_ceiling(None, "c_free").unwrap().is_none());
+    let joined = super::with_agent_ceiling(groups(&["W_ALLOW"]), "c_bounded")
+        .unwrap()
+        .unwrap();
+    assert!(joined.artifact_groups.contains("W_ALLOW") && joined.ceiling.contains("C_AGENT_ROLE"));
 }

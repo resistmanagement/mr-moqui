@@ -117,8 +117,8 @@ pub struct ScreenTest {
     render_mode: Option<String>,
     /// Request headers of every render, such as `X-Moqui-Client-Modes`.
     headers: Vec<(String, String)>,
-    /// Render as an agent's screen session does ([`ScreenTest::agent`]).
-    agent: bool,
+    /// Render as an agent's screen session does ([`ScreenTest::agent`]): the agent's id, `test` for none in particular.
+    agent: Option<String>,
     base_screen_path: String,
     stats: Arc<std::sync::Mutex<ScreenTestStats>>,
     start_time_ms: i64,
@@ -132,7 +132,7 @@ impl ScreenTest {
             base_url: String::new(),
             render_mode: None,
             headers: Vec::new(),
-            agent: false,
+            agent: None,
             base_screen_path: String::new(),
             stats: Arc::new(std::sync::Mutex::new(ScreenTestStats::default())),
             start_time_ms: crate::user::now_millis(),
@@ -248,6 +248,24 @@ impl ScreenTest {
             render = render.method(method.to_ascii_uppercase());
         }
         let mut error_messages = Vec::new();
+        // a named agent's render is bounded as its run is: its role groups over the current narrowing
+        let _ceiling = match self.agent.as_deref().filter(|id| *id != "test") {
+            Some(agent_id) => {
+                match crate::user::withhold::with_agent_ceiling(crate::user::withhold::withheld(), agent_id) {
+                    Ok(narrowing) => Some(crate::user::withhold::scoped_withheld(narrowing)),
+                    Err(err) => {
+                        error_messages.push(format!("The ceiling of agent {agent_id} was not read: {err}"));
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        let _works_for = self
+            .agent
+            .as_deref()
+            .filter(|id| *id != "test")
+            .and_then(WorksFor::begin);
         let output = match render.render() {
             Ok(output) => Some(output),
             Err(err) => {
@@ -305,10 +323,10 @@ impl ScreenTest {
         for (name, value) in &self.headers {
             render = render.header(name.clone(), value.clone());
         }
-        if self.agent {
+        if let Some(agent_id) = &self.agent {
             render = render
                 .origin(super::RenderOrigin::Agent {
-                    agent_id: "test".to_string(),
+                    agent_id: agent_id.clone(),
                     run_id: None,
                 })
                 .transition_gate(super::TransitionGate::Hold)
@@ -321,7 +339,15 @@ impl ScreenTest {
     /// held), so a test sees what reaches a model: an `ai-opt-out` field, section or screen as its placeholder.
     #[must_use]
     pub fn agent(mut self) -> Self {
-        self.agent = true;
+        self.agent = Some("test".to_string());
+        self
+    }
+
+    /// As [`ScreenTest::agent`], as the agent `agent_id`: `ec.user.agentId` is it, and its role groups bound the render as
+    /// they bound its runs ([`crate::user::withhold::with_agent_ceiling`]).
+    #[must_use]
+    pub fn agent_as(mut self, agent_id: impl Into<String>) -> Self {
+        self.agent = Some(agent_id.into());
         self
     }
 
@@ -369,5 +395,35 @@ impl ScreenTest {
         Ok(TestRender {
             output: self.prepared(path, parameters).render()?,
         })
+    }
+}
+
+/// The context works for the test's agent while its render runs, as a run's own context does (`ec.user.agentId`); one that
+/// works for an agent already stays as it is.
+struct WorksFor(Option<crate::context::AgentOrigin>);
+
+impl WorksFor {
+    fn begin(agent_id: &str) -> Option<Self> {
+        crate::context::ExecutionContext::with_current(|ec| {
+            if ec.agent_origin().is_some() {
+                return None;
+            }
+            let before = ec.carried_origin();
+            ec.set_agent_origin(Some(crate::context::AgentOrigin {
+                agent_id: agent_id.to_string(),
+                run_id: None,
+                withheld: None,
+                floor_scope: None,
+                mesh_session: None,
+            }));
+            Some(Self(before))
+        })
+        .flatten()
+    }
+}
+
+impl Drop for WorksFor {
+    fn drop(&mut self) {
+        crate::context::ExecutionContext::with_current(|ec| ec.set_agent_origin(self.0.take()));
     }
 }

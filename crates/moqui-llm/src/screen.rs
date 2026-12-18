@@ -556,13 +556,14 @@ fn conversation_narrowing(
     owner: &str,
     conversation_id: &str,
 ) -> Result<Option<Arc<moqui_core::user::withhold::Withheld>>, Error> {
-    let surface = facade
+    let row = facade
         .find(CONVERSATION)?
         .eq("conversationId", Value::string(conversation_id))
         .disable_authz()
-        .one()?
-        .and_then(|row| crate::text_of(&row, "surfaceEnumId"));
-    crate::run::narrow::of_conversation(surface.as_deref(), owner)
+        .one()?;
+    let surface = row.as_ref().and_then(|row| crate::text_of(row, "surfaceEnumId"));
+    let agent = row.as_ref().and_then(|row| crate::text_of(row, "agentId"));
+    crate::run::narrow::of_conversation(surface.as_deref(), owner, agent.as_deref())
 }
 
 /// Bring a conversation's screen to the user's browser (a drawer turn's sync-in): its live session when this node has

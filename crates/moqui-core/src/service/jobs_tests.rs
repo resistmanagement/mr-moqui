@@ -459,6 +459,7 @@ fn a_queued_call_keeps_its_narrowing_and_refuses_one_that_does_not_read() {
         permissions: ["P1".to_string()].into(),
         artifact_groups: ["G1".to_string()].into(),
         tools: ["remember".to_string()].into(),
+        ceiling: ["R1".to_string()].into(),
     });
     for origin in [
         crate::context::AgentOrigin {

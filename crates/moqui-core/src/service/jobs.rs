@@ -842,6 +842,7 @@ fn withheld_json(withheld: &crate::user::withhold::Withheld) -> serde_json::Valu
         "permissions": withheld.permissions,
         "artifactGroups": withheld.artifact_groups,
         "tools": withheld.tools,
+        "ceiling": withheld.ceiling,
     })
 }
 
@@ -869,6 +870,7 @@ fn withheld_from_json(json: Option<&serde_json::Value>) -> Result<Option<Arc<cra
         permissions: ids("permissions")?,
         artifact_groups: ids("artifactGroups")?,
         tools: ids("tools")?,
+        ceiling: ids("ceiling")?,
     };
     Ok((!withheld.is_empty()).then(|| Arc::new(withheld)))
 }

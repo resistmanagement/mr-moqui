@@ -501,6 +501,10 @@ fn not_allowed(transition: &str, access: &super::discover::Access) -> String {
             "the user is not allowed to run {transition} ({grants} would grant it); that is the answer about \
              permission, and nothing was saved"
         ),
+        Access::Bounded => format!(
+            "{transition} is outside what this assistant may do, whoever asks, so nothing was saved; tell the user it \
+             is for them to do by hand"
+        ),
         _ => format!(
             "the user is not allowed to run {transition}; that is the answer about permission, and nothing was saved"
         ),

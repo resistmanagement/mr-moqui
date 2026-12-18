@@ -57,6 +57,13 @@ pub fn for_surface(surface: Surface, user_id: &str) -> Result<Option<Arc<Withhel
 ///
 /// As [`for_surface`].
 pub fn for_run(run: &super::RunRow) -> Result<Option<Arc<Withheld>>, Error> {
+    let joined = user_narrowing(run)?;
+    // the agent's role group bounds its screens and transitions on every surface
+    Ok(withhold::with_agent_ceiling(joined, &run.agent_id)?)
+}
+
+/// [`for_run`] without the agent's ceiling: what the users turned off, and the floor of a narrow credential.
+fn user_narrowing(run: &super::RunRow) -> Result<Option<Arc<Withheld>>, Error> {
     let own = for_surface(run.surface, run.acting_user())?;
     let narrow_user = run.narrow_user_id.as_deref().filter(|user| !user.is_empty());
     let scope = run.narrow_scope.as_deref().filter(|scope| !scope.is_empty());
@@ -142,17 +149,22 @@ pub fn of_run(facade: &EntityFacade, run_id: &str) -> Result<Option<Arc<Withheld
     for_run(&run)
 }
 
-/// The narrowing of a conversation's work that the browser asks for (its canvas's reads and writes): [`for_surface`]
-/// of its surface and user.
+/// The narrowing of a conversation's work that the browser asks for (its canvas's reads and writes, its page synced in):
+/// [`for_surface`] of its surface and user, with the ceiling of its agent `agent_id`.
 ///
 /// # Errors
 ///
 /// As [`for_surface`].
-pub fn of_conversation(surface_enum_id: Option<&str>, user_id: &str) -> Result<Option<Arc<Withheld>>, Error> {
-    match surface_enum_id.and_then(Surface::parse) {
-        Some(surface) => for_surface(surface, user_id),
-        None => Ok(None),
-    }
+pub fn of_conversation(
+    surface_enum_id: Option<&str>,
+    user_id: &str,
+    agent_id: Option<&str>,
+) -> Result<Option<Arc<Withheld>>, Error> {
+    let own = match surface_enum_id.and_then(Surface::parse) {
+        Some(surface) => for_surface(surface, user_id)?,
+        None => None,
+    };
+    Ok(withhold::with_agent_ceiling(own, agent_id.unwrap_or_default())?)
 }
 
 /// Run `body` as `username` on a context of its own, with nothing on its artifact stack and authorization on, on a

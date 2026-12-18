@@ -1239,6 +1239,9 @@ fn not_permitted_text(screen: &str, note: Option<&super::discover::Access>) -> T
             "The user turned off {what} for agents in Assist settings, so {screen} is closed to you. Tell the user they \
              can turn it back on there; do not work around it."
         ),
+        Some(Access::Bounded) => format!(
+            "{screen} is outside what this assistant opens, whoever asks. Tell the user; do not work around it."
+        ),
         Some(Access::Needs(grants)) if !grants.is_empty() => format!(
             "The user may not view {screen}; {grants} would grant it. That is the answer about permission; tell the user."
         ),

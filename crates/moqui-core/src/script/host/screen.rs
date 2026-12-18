@@ -88,7 +88,8 @@ const SCREEN_JS: &str = r#"(function (proto) {
             header: (name, value) => { o.headers = Object.assign({}, o.headers, { [String(name)]: String(value) }); return t; },
             clientModes: (modes) => t.header("X-Moqui-Client-Modes", Array.isArray(modes) ? modes.join(",") : modes),
             // every render as an agent's screen session renders it (its origin, fenced, writes held): what reaches a model
-            agent: () => { o.agent = true; return t; },
+            // agent("plete_firm"): as that agent, bounded by its role groups as its runs are
+            agent: (id) => { o.agent = id ? String(id) : true; return t; },
             // a qvt render of a server-static screen answers its data-free template: with this, the output also gets the text
             // of the screen's data (its /actions package and each form-list's /actions/<form>), so a spec can look for both
             withStaticData: () => { o.withStaticData = true; return t; },
@@ -388,8 +389,10 @@ fn test_render(call: &mut Call<'_>) -> Result<Ret, HostError> {
                 test = test.header(name.clone(), moqui_lib::object::to_plain_string(value));
             }
         }
-        if matches!(options.get("agent"), Some(Value::Bool(true))) {
-            test = test.agent();
+        match options.get("agent") {
+            Some(Value::Bool(true)) => test = test.agent(),
+            Some(Value::String(agent_id)) if !agent_id.is_empty() => test = test.agent_as(agent_id.clone()),
+            _ => {}
         }
         let method = text("method");
         let rendered = test.test_render(&text("screenPath"), parameters, Some(method.as_str()));

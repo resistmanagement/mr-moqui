@@ -413,6 +413,31 @@ fn a_refusal_names_the_group_that_grants_or_what_was_turned_off() {
         "refused without the narrowing too"
     );
     drop(narrowed);
+    // the agent's own ceiling: opened once it alone is lifted is the agent's bound, whatever the user turned off
+    let bounded = withhold::Withheld {
+        artifact_groups: BTreeSet::from(["DISC_API".to_string()]),
+        ceiling: BTreeSet::from(["AGENT_ROLE".to_string()]),
+        ..withhold::Withheld::default()
+    };
+    let narrowed = withhold::scoped_withheld(Some(Arc::new(bounded)));
+    let user_only = || withhold::withheld().is_some_and(|held| held.ceiling.is_empty());
+    assert_eq!(
+        refused_access(&refusal, &above, user_only),
+        Access::Bounded,
+        "the ceiling, not a user setting"
+    );
+    let full_lift = || withhold::withheld().is_none();
+    assert_eq!(
+        refused_access(&refusal, &above, full_lift),
+        Access::Off("the authorization \"Discovery API\"".to_string()),
+        "the ceiling lifted still refuses: what the user turned off"
+    );
+    assert_eq!(
+        withhold::withheld().map(|held| held.ceiling.len()),
+        Some(1),
+        "the narrowing is put back after each lift"
+    );
+    drop(narrowed);
     moqui_core::user::logout().unwrap();
 }
 

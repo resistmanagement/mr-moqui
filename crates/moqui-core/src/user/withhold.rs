@@ -69,12 +69,19 @@ pub struct Withheld {
     pub artifact_groups: BTreeSet<String>,
     /// Tool names the agent is not offered and may not call. Read by moqui-llm only; [`set_withheld`] ignores them.
     pub tools: BTreeSet<String>,
+    /// The role groups of the agent the work is for (`AgentDefinition.roleGroupId`), its ceiling: a screen or a
+    /// transition that requires authorization is permitted only when they permit it too, whoever the user is
+    /// ([`super::authz`]). Empty is no ceiling. Not something a user turns off: the agent's own bound.
+    pub ceiling: BTreeSet<String>,
 }
 
 impl Withheld {
     /// Whether nothing is withheld.
     pub fn is_empty(&self) -> bool {
-        self.permissions.is_empty() && self.artifact_groups.is_empty() && self.tools.is_empty()
+        self.permissions.is_empty()
+            && self.artifact_groups.is_empty()
+            && self.tools.is_empty()
+            && self.ceiling.is_empty()
     }
 }
 
@@ -336,6 +343,46 @@ pub fn load_withheld(user_id: &str) -> Result<Withheld, Error> {
         }
     }
     Ok(withheld)
+}
+
+/// The ceiling of the agent `agent_id` ([`Withheld::ceiling`]): its role group (`AgentDefinition.roleGroupId`), empty
+/// when it has none or there is no such agent.
+///
+/// # Errors
+///
+/// Returns an error when the agent cannot be read: the work must not go on without its ceiling.
+pub fn agent_ceiling(agent_id: &str) -> Result<BTreeSet<String>, Error> {
+    if agent_id.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let row: Option<EntityValue> = without_authz(|facade| {
+        Ok(facade
+            .find("moqui.agent.AgentDefinition")?
+            .eq("agentId", Value::string(agent_id))
+            .use_cache(true)
+            .one()?)
+    })?;
+    Ok(row
+        .map(|row| text(&row, "roleGroupId"))
+        .filter(|group| !group.is_empty())
+        .into_iter()
+        .collect())
+}
+
+/// `narrowing` with the ceiling of the agent `agent_id` joined ([`agent_ceiling`]): the work of an agent with a role
+/// group is bounded by it on every surface, whatever the user turned off.
+///
+/// # Errors
+///
+/// As [`agent_ceiling`].
+pub fn with_agent_ceiling(narrowing: Option<Arc<Withheld>>, agent_id: &str) -> Result<Option<Arc<Withheld>>, Error> {
+    let ceiling = agent_ceiling(agent_id)?;
+    if ceiling.is_empty() {
+        return Ok(narrowing);
+    }
+    let mut joined = narrowing.map(|held| (*held).clone()).unwrap_or_default();
+    joined.ceiling.extend(ceiling);
+    Ok(Some(Arc::new(joined)))
 }
 
 /// A user group, with its description.

@@ -67,12 +67,19 @@ fn narrowing(
     caller: &Caller,
     conversation_id: Option<&str>,
 ) -> Result<Option<Arc<moqui_core::user::withhold::Withheld>>, DrawerError> {
-    let surface = match conversation_id {
-        Some(id) => text_of(&caller.conversation(id)?, "surfaceEnumId"),
-        None => None,
+    let (surface, agent) = match conversation_id {
+        Some(id) => {
+            let row = caller.conversation(id)?;
+            (text_of(&row, "surfaceEnumId"), text_of(&row, "agentId"))
+        }
+        None => (None, None),
     };
     let surface = surface.unwrap_or_else(|| crate::prompt::Surface::Drawer.enum_id().to_string());
-    Ok(run::narrow::of_conversation(Some(&surface), &caller.user_id)?)
+    Ok(run::narrow::of_conversation(
+        Some(&surface),
+        &caller.user_id,
+        agent.as_deref(),
+    )?)
 }
 
 /// `body` as the user, narrowed by `withheld` when given, on a context of its own with authorization on and nothing on

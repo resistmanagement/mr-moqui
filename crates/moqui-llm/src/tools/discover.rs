@@ -328,6 +328,9 @@ pub enum Access {
     Needs(String),
     /// The user is in a group that would grant it, yet is refused: why (a deny, a condition).
     Denied(String),
+    /// The agent's own ceiling (its role group) refused it, which the user's own access permits: outside what this
+    /// agent opens, whoever asks ([`withhold::Withheld::ceiling`]).
+    Bounded,
 }
 
 impl Access {
@@ -339,6 +342,7 @@ impl Access {
             Access::Denied(why) => (Status::Needs, why.clone()),
             Access::Needs(grants) if grants.is_empty() => (Status::Needs, "the user lacks access".to_string()),
             Access::Needs(grants) => (Status::Needs, format!("needs {grants}")),
+            Access::Bounded => (Status::Agent, "outside what this assistant opens".to_string()),
         }
     }
 }
@@ -375,8 +379,22 @@ pub fn path_access(factory: &ExecutionContextFactory, root: &str, path: &str) ->
 }
 
 /// A refusal's access: off when the decision with the narrowing lifted (`lifted`) permits, else what grants it.
-fn refused_access(refusal: &PathRefusal, above: &[Candidate], lifted: impl FnOnce() -> bool) -> Access {
+fn refused_access(refusal: &PathRefusal, above: &[Candidate], lifted: impl Fn() -> bool) -> Access {
     if let Some(held) = withhold::withheld() {
+        // the agent's ceiling first: lifted alone, with what the user turned off still in place, the path opens
+        if !held.ceiling.is_empty() {
+            let user_only = withhold::Withheld {
+                ceiling: BTreeSet::new(),
+                ..(*held).clone()
+            };
+            let open = {
+                let _user = withhold::scoped_withheld((!user_only.is_empty()).then(|| std::sync::Arc::new(user_only)));
+                lifted()
+            };
+            if open {
+                return Access::Bounded;
+            }
+        }
         let open = {
             let _full = withhold::scoped_withheld(None);
             lifted()

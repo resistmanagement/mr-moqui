@@ -152,6 +152,9 @@ pub(crate) struct AuthInfo {
     /// On a refusal the narrowing made (the shadow decision permits): the artifact group whose record permits without
     /// the narrowing, empty when none is named, for the refusal's text.
     pub(crate) withheld_by: Option<String>,
+    /// On a refusal the agent's ceiling made: its role groups do not permit the frame, which the user's own authority
+    /// does ([`super::withhold::Withheld::ceiling`]).
+    pub(crate) ceiling: bool,
 }
 
 /// What a check reads from the artifact stack: the frame below, whether a frame on the stack carries a deny, and whether
@@ -249,6 +252,7 @@ fn frame_from_json(frame: &serde_json::Value, outer: bool) -> AuthInfo {
             .filter(|_| outer)
             .map(|shadow| Box::new(frame_from_json(shadow, false))),
         withheld_by: None,
+        ceiling: false,
     }
 }
 
@@ -263,6 +267,7 @@ impl AuthInfo {
             aacv: Some(Arc::clone(check)),
             unnarrowed: None,
             withheld_by: None,
+            ceiling: false,
         }
     }
 
@@ -509,6 +514,7 @@ pub(crate) fn denied(artifact_type: &str, name: &str, action: &str, info: &AuthI
             ": {}",
             super::withhold::turned_off(&super::withhold::artifact_group_label(group))
         ),
+        None if info.ceiling => format!(": {}", CEILING_CLAUSE),
         None => String::new(),
     };
     Error::of_kind(
@@ -521,6 +527,9 @@ pub(crate) fn denied(artifact_type: &str, name: &str, action: &str, info: &AuthI
         action: action.to_string(),
     })
 }
+
+/// What a refusal [`denied`] made says when the agent's ceiling refused it.
+pub(crate) const CEILING_CLAUSE: &str = "this agent's role does not permit it";
 
 /// What a refusal [`denied`] made says when a deny record matched.
 const DENY_CLAUSE: &str = " because of a deny record";
@@ -542,7 +551,51 @@ pub(crate) fn is_permitted(
     last: Option<&AuthInfo>,
     ancestor_deny: bool,
 ) -> Result<(bool, AuthInfo), Error> {
-    let Some(withheld) = super::withhold::withheld().filter(|held| !held.artifact_groups.is_empty()) else {
+    let held = super::withhold::withheld();
+    let ceiling = held.clone();
+    let (permitted, mut info) = is_permitted_narrowed(artifact_type, name, action, permit, last, ancestor_deny, held)?;
+    if permitted && !ceiling_permits(ceiling.as_deref(), artifact_type, name, action, permit)? {
+        info.ceiling = true;
+        return Ok((false, info));
+    }
+    Ok((permitted, info))
+}
+
+/// Whether the ceiling of the agent the work is for ([`super::withhold::Withheld::ceiling`], its role groups) permits
+/// a frame: only a screen or a transition that requires authorization, with authorization on, is bounded by it; every
+/// other frame, and work with no ceiling, is.
+fn ceiling_permits(
+    held: Option<&super::withhold::Withheld>,
+    artifact_type: &str,
+    name: &str,
+    action: &str,
+    permit: &Permit<'_>,
+) -> Result<bool, Error> {
+    let Some(held) = held.filter(|held| !held.ceiling.is_empty()) else {
+        return Ok(true);
+    };
+    if !permit.requires_authz
+        || permit.authz_disabled
+        || !matches!(artifact_type, "AT_XML_SCREEN" | "AT_XML_SCREEN_TRANS")
+    {
+        return Ok(true);
+    }
+    let groups: Vec<String> = held.ceiling.iter().cloned().collect();
+    group_permits(&groups, artifact_type, name, action)
+}
+
+/// [`is_permitted`] before the agent's ceiling: the decision as the user's narrowing by what they turned off for agents
+/// has it, with its shadow.
+fn is_permitted_narrowed(
+    artifact_type: &str,
+    name: &str,
+    action: &str,
+    permit: &Permit<'_>,
+    last: Option<&AuthInfo>,
+    ancestor_deny: bool,
+    held: Option<Arc<super::withhold::Withheld>>,
+) -> Result<(bool, AuthInfo), Error> {
+    let Some(withheld) = held.filter(|held| !held.artifact_groups.is_empty()) else {
         let pass = Pass {
             checks: Checks::Narrowed(None),
             answers: None,
