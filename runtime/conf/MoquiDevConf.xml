@@ -116,10 +116,13 @@
             is the thorough tier (about 95 tok/s reading, 10 writing). To go back to Gemma for everything, set
             default-model="default". -->
         <endpoint id="default" url="http://127.0.0.1:11434" local="true" idle-timeout="600"/>
+        <!-- keep_alive 2m on each Ollama model (2026-12-18; Ollama keeps a model 5 minutes by default): Gemma 4 and Qwen 3.8 hold
+             36 GB together, and while both stayed loaded the built-in Qwen 4 could not load (it needs about 15 GB). -->
         <!-- idle-timeout 600 (default 120): Qwen reads about 95 tokens a second, so a long prompt queued behind another run took over 120 s to start answering, and the retries piled up in Ollama -->
         <model id="default" endpoint="default" name="gemma4:moqui" tier="balanced" context-window="32768"
                 max-output="6144" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
                 max-concurrency="1" temperature="0.6" max-tool-calls="300" side-calls="true" objects-as-text="true">
+            <api-config>{"keep_alive":"2m"}</api-config>
             <!-- gemma4:moqui and qwen3.8:moqui are the MLX builds with a 32k context (ollama create from a Modelfile; the base
                  tags load with 262k and waste memory). Gemma 4 replaced Nemotron Cascade 2 (2026-12-05): Cascade looped and
                  got lost on screens. Thinking is on from "low" up. -->
@@ -131,6 +134,7 @@
         <model id="qwen38" endpoint="default" name="qwen3.8:moqui" tier="thorough" context-window="32768"
                 max-output="6144" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
                 max-concurrency="1" temperature="0.3" max-tool-calls="300" side-calls="true">
+            <api-config>{"keep_alive":"2m"}</api-config>
             <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
             <reasoning level="low">{"reasoning_effort":"none"}</reasoning>
             <reasoning level="medium">{"reasoning_effort":"low"}</reasoning>
@@ -143,6 +147,7 @@
         <model id="gemma-fast" endpoint="default" name="gemma4:moqui" tier="fast" context-window="32768"
                 max-output="4096" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
                 max-concurrency="1" temperature="0.4" max-tool-calls="300" side-calls="true" objects-as-text="true">
+            <api-config>{"keep_alive":"2m"}</api-config>
             <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
             <reasoning level="low">{"reasoning_effort":"low"}</reasoning>
             <reasoning level="medium">{"reasoning_effort":"low"}</reasoning>
@@ -154,6 +159,7 @@
         <model id="qwen9" endpoint="default" name="qwen3.5:9b-mlx" tier="fast" context-window="32768"
                 max-output="4096" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
                 max-concurrency="1" temperature="0.5" max-tool-calls="300" side-calls="true">
+            <api-config>{"keep_alive":"2m"}</api-config>
             <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
             <reasoning level="low">{"reasoning_effort":"none"}</reasoning>
             <reasoning level="medium">{"reasoning_effort":"none"}</reasoning>
