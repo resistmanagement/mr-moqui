@@ -56,7 +56,8 @@
     async function viaEmailCode() {
         const sent = await request("sendEmailCode", {});
         if (sent.errors) throw { reasonCode: "notConfirmed", errors: sent.errors };
-        let text = t("Enter the code sent to your email address");
+        // an app may answer that the code comes another way (an authenticator app), and says so
+        let text = sent.codeText || t("Enter the code sent to your email address");
         for (let i = 0; i < TRIES; i++) {
             const code = await dialog({ title: t("Confirm it is you"), message: text, prompt: { model: "", type: "text", isValid: (v) => !!v },
                 ok: { label: t("Confirm"), color: "primary", unelevated: true, noCaps: true } });
