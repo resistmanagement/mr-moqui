@@ -158,7 +158,7 @@
             tunnel models.plete.me, plete-repo deploy/models-gate) share one copy in memory. The helper's config and keys are
             ~/.config/plete-models (qwen4-helper.toml, helper-keys.txt; this server's key is line 1, in runtime/.env).
             Reasoning by OpenAI's names, which the helper maps to Qwen4's (none is off). -->
-        <endpoint id="qwen4_helper" protocol="chat-completions" url="http://127.0.0.1:8090" idle-timeout="600"/>
+        <endpoint id="qwen4_helper" protocol="chat-completions" url="http://127.0.0.1:8090" local="true" idle-timeout="600"/>
         <model id="qwen4-iq3" endpoint="qwen4_helper" name="qwen4-35b-a3b-gsq-rco-iq3_s" tier="balanced" context-window="65536"
                 max-output="8000" prompt-cache-key="true">
             <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
