@@ -153,12 +153,15 @@
             <reasoning level="medium">{"reasoning_effort":"low"}</reasoning>
             <reasoning level="high">{"reasoning_effort":"low"}</reasoning>
         </model>
-        <!-- As upstream's dev conf has it: Qwen4 at about 3.5 bits, the catalog's qwen4-35b-a3b-gsq-rco-iq3_s in runtime/models
-            (./target/release/moqui models fetch qwen4-35b-a3b-gsq-rco-iq3_s), whole on the GPU in about 15 GB with 65536
-            tokens of context (plans/Qwen4-Local.md, section 7). -->
-        <model id="qwen4-iq3" endpoint="local" name="qwen4-35b-a3b-gsq-rco-iq3_s" tier="balanced" context-window="65536"
-                max-output="8000">
-            <reasoning level="none">{"reasoning_effort":"off"}</reasoning>
+        <!-- Qwen4 at about 3.5 bits (catalog qwen4-35b-a3b-gsq-rco-iq3_s in runtime/models), served by a standalone
+            moqui-ml-helper on 127.0.0.1:8090 (2026-12-18) so that this server and production (through the gate and the
+            tunnel models.plete.me, plete-repo deploy/models-gate) share one copy in memory. The helper's config and keys are
+            ~/.config/plete-models (qwen4-helper.toml, helper-keys.txt; this server's key is line 1, in runtime/.env).
+            Reasoning by OpenAI's names, which the helper maps to Qwen4's (none is off). -->
+        <endpoint id="qwen4_helper" protocol="chat-completions" url="http://127.0.0.1:8090" idle-timeout="600"/>
+        <model id="qwen4-iq3" endpoint="qwen4_helper" name="qwen4-35b-a3b-gsq-rco-iq3_s" tier="balanced" context-window="65536"
+                max-output="8000" prompt-cache-key="true">
+            <reasoning level="none">{"reasoning_effort":"none"}</reasoning>
             <reasoning level="low">{"reasoning_effort":"low"}</reasoning>
             <reasoning level="medium">{"reasoning_effort":"low"}</reasoning>
             <reasoning level="high">{"reasoning_effort":"high"}</reasoning>
