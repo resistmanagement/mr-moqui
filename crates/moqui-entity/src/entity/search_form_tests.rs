@@ -349,6 +349,17 @@ fn defaults_apply_only_without_input_and_order_and_paging_are_read() {
         (None, Some(100_000)),
         "an export reads screen-max-rows at most (SEC-DAT-09)"
     );
+    // a limit the find's own code set stays: a board of 500 cards reads 500 rows, not all of them
+    let own = find()
+        .limit(500)
+        .search_form_map(&input(&[("pageNoLimit", "true")]), &BTreeMap::new(), "", "", false)
+        .unwrap();
+    assert_eq!((own.find.offset, own.find.limit), (None, Some(500)));
+    let paged_own = find()
+        .limit(500)
+        .search_form_map(&input(&[("pageNoLimit", "true"), ("pageSize", "20")]), &BTreeMap::new(), "", "", true)
+        .unwrap();
+    assert_eq!((paged_own.find.offset, paged_own.find.limit), (None, Some(500)));
     let skipped = find()
         .search_form_map(&input(&[("testId", "A")]), &BTreeMap::new(), "testId", "", false)
         .unwrap();
