@@ -183,6 +183,8 @@ test("the shell mounts: links, dark mode, and the latest page address", async ()
     // Use the real root setters and menu watcher, with deferred responses instead of timing-sensitive HTTP delays.
     const vm = options.data(), pending = [], completions = [], reloads = [], errors = [];
     Object.keys(options.methods).forEach((name) => { vm[name] = options.methods[name].bind(vm); });
+    // the screen asked for beside its menu data (askAhead, WebrootVue.qvt.preview.spec.js) is left out: these are the menu requests
+    vm.askAhead = () => {};
     Object.keys(options.computed).forEach((name) => {
         const computed = options.computed[name];
         Object.defineProperty(vm, name, { configurable: true,

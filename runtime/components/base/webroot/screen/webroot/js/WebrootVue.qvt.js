@@ -1268,8 +1268,138 @@
         set();
         vm.$nextTick(() => { load.mounting--; });
     };
+    // A link's target screen asked for beside its menu data. Without it the shell asks for the screens only once the menu data has
+    // answered and the shell has drawn the new path, about a tenth of a second after the click. The menu data of an earlier visit to the
+    // same path says what the target's request is (its screen path, extra path and render modes), so setUrl asks for it at once, as
+    // loadComponent will, and loadComponent takes that answer when it asks for the same URL. It serves the navigation that made it
+    // alone: the next one drops it, and an answer nobody took in 15 seconds is not used. Only a user's link with no body.
+    moqui.screenAhead = {
+        // the path as linked (link base, screens and extra path) -> { path, extraPath, renderModes } of the target's loadComponent
+        known: new moqui.LruMap(200),
+        // the request asked ahead: { url, key, promise, controller, at }
+        pending: null,
+        AGE_MS: 15000,
+        learn(linkPath, target) { if (linkPath && target && target.path) this.known.put(linkPath, target); },
+        // the target of a linked path, or null when no menu data said what it is
+        targetOf(linkPath) { return (linkPath && this.known.get(linkPath)) || null; },
+        drop() {
+            const pending = this.pending;
+            this.pending = null;
+            if (pending) pending.controller.abort();
+        },
+        // the request asked ahead for url and key (the headers that vary), once; null when there is none
+        take(url, key) {
+            const pending = this.pending;
+            if (!pending || pending.url !== url || pending.key !== key) return null;
+            this.pending = null;
+            if (Date.now() - pending.at > this.AGE_MS) { pending.controller.abort(); return null; }
+            return pending;
+        }
+    };
+
+    // The scroll places a link keeps (m-link keep-scroll, a Show more that adds rows to the same screen): the page's and those of the
+    // scrolled boxes around the link, each found again after the screen is drawn by its place among the page's elements (the same
+    // screen draws the same boxes), and put back then instead of the page going to its top. Kept for the link's URL for 10 seconds.
+    moqui.keepScroll = {
+        saved: null,
+        pathOf(el) {
+            const path = [];
+            for (let e = el; e && e.parentElement; e = e.parentElement) path.unshift(Array.prototype.indexOf.call(e.parentElement.children, e));
+            return path;
+        },
+        at(path) {
+            let e = root.document.documentElement;
+            for (const index of path) e = e ? e.children[index] : null;
+            return e || null;
+        },
+        take(el, url) {
+            const boxes = [];
+            for (let e = el ? el.parentElement : null; e && e !== root.document.body; e = e.parentElement) if (e.scrollTop > 0) boxes.push([this.pathOf(e), e.scrollTop]);
+            const page = root.document.scrollingElement;
+            this.saved = { url, page: page ? page.scrollTop : 0, boxes, at: Date.now() };
+        },
+        keeping(url) { return !!this.saved && this.saved.url === url && Date.now() - this.saved.at < 10000; },
+        put() {
+            const saved = this.saved;
+            this.saved = null;
+            if (!saved || Date.now() - saved.at >= 10000) return;
+            const page = root.document.scrollingElement;
+            if (page) page.scrollTop = saved.page;
+            saved.boxes.forEach(([path, top]) => { const e = this.at(path); if (e) e.scrollTop = top; });
+        }
+    };
+
+    // A preview of a screen being opened: how the page looked when the user last left that URL, shown at once over the page, dimmed
+    // and inert, until the new screen is drawn. A click on a screen seen before then answers at once, and the fresh screen replaces
+    // the preview a moment later. The look is a copy of the page's elements (no component, script, frame or field of it works, and
+    // its ids and names are gone), kept for the last few URLs of this page and dropped when a form is answered or a preference is
+    // set: a change the user made shows no older look.
+    moqui.screenPreview = {
+        // not in a browser that automation drives (navigator.webdriver): a test reads and clicks the screen itself, never a look of it
+        enabled: !(root.navigator && root.navigator.webdriver),
+        shots: new moqui.LruMap(6),
+        // the preview shown: { page, layer, timer }
+        shown: null,
+        // longest a preview shows when nothing ends it
+        LIMIT_MS: 8000,
+        styled: false,
+        style() {
+            if (this.styled || !root.document || !root.document.head) return;
+            this.styled = true;
+            const style = root.document.createElement("style");
+            style.id = "m-screen-preview-style";
+            style.textContent = ".m-previewing{position:relative}.m-previewing>:not(.m-screen-preview){visibility:hidden}" +
+                ".m-screen-preview{position:absolute;top:0;right:0;bottom:0;left:0;padding:inherit;overflow:hidden;pointer-events:none;opacity:.8}";
+            root.document.head.appendChild(style);
+        },
+        // keep page's look for key (a link URL), unless a preview shows or the page is still loading
+        keep(key, page) {
+            if (!this.enabled || !key || !page || this.shown) return;
+            const content = Array.from(page.children).filter((el) => !el.classList.contains("m-screen-preview"));
+            if (!content.length || !content.some((el) => el.childElementCount > 0)) return;
+            try {
+                const copy = root.document.createDocumentFragment();
+                content.forEach((el) => copy.appendChild(el.cloneNode(true)));
+                copy.querySelectorAll("script, iframe, frame, object, embed, video, audio, canvas, dialog").forEach((el) => el.remove());
+                copy.querySelectorAll("[id], [name], [autofocus], [tabindex]").forEach((el) => {
+                    el.removeAttribute("id"); el.removeAttribute("name"); el.removeAttribute("autofocus"); el.removeAttribute("tabindex");
+                });
+                this.shots.put(key, copy);
+            } catch (err) { console.info("screen look not kept", err); }
+        },
+        drop(key) { if (key) this.shots.remove(key); },
+        clear() { this.shots = new moqui.LruMap(6); },
+        // show the look kept for key over page; whether there was one
+        show(key, page) {
+            this.end();
+            const copy = this.enabled && key && page ? this.shots.get(key) : null;
+            if (!copy) return false;
+            this.style();
+            const layer = root.document.createElement("div");
+            layer.className = "m-screen-preview";
+            layer.setAttribute("aria-hidden", "true");
+            layer.setAttribute("data-moqui-block", "");
+            layer.inert = true;
+            layer.appendChild(copy.cloneNode(true));
+            page.appendChild(layer);
+            page.classList.add("m-previewing");
+            const shown = { page, layer, timer: 0 };
+            shown.timer = root.setTimeout(() => { if (this.shown === shown) this.end(); }, this.LIMIT_MS);
+            this.shown = shown;
+            return true;
+        },
+        end() {
+            const shown = this.shown;
+            if (!shown) return;
+            this.shown = null;
+            root.clearTimeout(shown.timer);
+            shown.layer.remove();
+            shown.page.classList.remove("m-previewing");
+        }
+    };
     // load: the act of Assist's that this is loaded for (moqui.actLoad), with which all its requests go.
-    moqui.loadComponent = (urlInfo, callback, divId, load) => {
+    // ahead: only ask for the screen (moqui.screenAhead), with no callback; nothing when it would not be a request of its own.
+    moqui.loadComponent = (urlInfo, callback, divId, load, ahead) => {
         const jsExt = moqui.urlExtensions.js;
         const vueExt = moqui.urlExtensions.vue;
         const qvtExt = moqui.urlExtensions.qvt;
@@ -1305,6 +1435,7 @@
             console.error(err); moqui.notifyMessages(null, err.message); callback(null);
         };
         const entry = moqui.qvtBundled && moqui.qvtBundled[String(path).replace(/\.(qvue|qjs|qvt)$/, "")];
+        if (ahead && (entry || moqui.bundledComponent(path) || moqui.componentCache.get(path))) return null;
         if (entry && entry.libraries && entry.libraries.length) {
             moqui.loadClientLibraries(entry.libraries).then(() => give(moqui.bundledComponent(path)), failed);
             return { abort() {} };
@@ -1341,6 +1472,7 @@
         const loadBundled = (qvueUrl) => {
             moqui.loadBundledQvue(qvueUrl, path).then(give, failed);
         };
+        if (ahead && (runtimeBuild && (kind === vueExt || kind === jsExt))) return null;
         if (runtimeBuild && kind === vueExt && handles.indexOf("bundled-qvue") >= 0) {
             loadBundled(url);
             return { abort() {} };
@@ -1351,20 +1483,32 @@
             return { abort() {} };
         }
 
-        const controller = new root.AbortController();
         const hasBody = bodyParameters && !moqui.isEmptyObject(bodyParameters);
+        // what besides the URL makes the request (moqui.screenAhead takes an answer only for the same)
+        const aheadKey = (negotiate ? "negotiate" : kind) + "|" + (pagePath || "");
+        const taken = !ahead && !hasBody && !load ? moqui.screenAhead.take(url, aheadKey) : null;
+        if (ahead && (hasBody || load)) return null;
+        const controller = taken ? taken.controller : new root.AbortController();
         const options = { signal: controller.signal, accept: "text/html,application/javascript,*/*", load };
         if (negotiate) options.headers = { "X-Moqui-Client-Modes": moqui.clientModesHeader };
         // a parent level names the page it is loaded for, so a level the user may not open alone answers as that page's frame
         if (pagePath) options.headers = Object.assign(options.headers || {}, { "X-Moqui-Page-Path": encodeURI(pagePath) });
         if (hasBody) { options.method = "POST"; options.params = bodyParameters; }
-        console.info("loadComponent " + url + (divId ? " id " + divId : ""));
+        if (ahead) {
+            moqui.screenAhead.drop();
+            const promise = moqui.request(url, options);
+            // an answer nobody takes, or one dropped, is no error
+            promise.catch(() => {});
+            moqui.screenAhead.pending = { url, key: aheadKey, promise, controller, at: Date.now() };
+            return controller;
+        }
+        console.info("loadComponent " + url + (divId ? " id " + divId : "") + (taken ? " (asked ahead)" : ""));
 
         const done = (comp, cacheable) => {
             if (cacheable) moqui.componentCache.put(path, comp);
             give(comp);
         };
-        moqui.request(url, options).then(async (result) => {
+        (taken ? taken.promise : moqui.request(url, options)).then(async (result) => {
             if (result.status === 205) {
                 rootVm().setUrl(result.headers.get("X-Redirect-To"));
                 return;
@@ -2283,7 +2427,9 @@
     // export, a saveFilename) the screens' own address, so a print view is the standalone document and not the shell around it.
     component("m-link", {
         name: "mLink",
-        props: { href: { type: String, required: true }, loadId: String, loadMethod: String, confirmation: String, disable: Boolean, target: String },
+        props: { href: { type: String, required: true }, loadId: String, loadMethod: String, confirmation: String, disable: Boolean, target: String,
+            // a link that adds to the same screen (a Show more): the page and the boxes around the link keep their scroll places
+            keepScroll: Boolean },
         template: '<a :href="disable ? undefined : anchorHref" :target="target || undefined" :aria-disabled="disable || undefined" :tabindex="disable ? -1 : undefined" @click="go" class="q-link"><slot></slot></a>',
         methods: {
             go(event) {
@@ -2297,7 +2443,10 @@
                 if (event.button !== 0) return;
                 if (this.loadId && this.loadId.length > 0) this.$root.loadContainer(this.loadId, this.href, this.loadMethod);
                 else if (event.ctrlKey || event.metaKey) root.open(this.linkHref, "_blank");
-                else this.$root.setUrl(this.linkHref);
+                else {
+                    if (this.keepScroll) moqui.keepScroll.take(this.$el, this.linkHref);
+                    this.$root.setUrl(this.linkHref);
+                }
             }
         },
         computed: {
@@ -3182,6 +3331,8 @@
     // fn({form, ok, json, status}) after each answer, a refused one too (ok false, the error's json). moqui.onFormAnswer returns the
     // function that takes the listener back.
     moqui.formAnswerListeners = [];
+    // a form's answer may have changed what a kept look of a screen shows (moqui.screenPreview)
+    moqui.formAnswerListeners.push((answer) => { if (answer && answer.ok) moqui.screenPreview.clear(); });
     moqui.onFormAnswer = (fn) => {
         if (typeof fn !== "function") return () => {};
         moqui.formAnswerListeners.push(fn);
@@ -7553,6 +7704,10 @@
                 // A cached (server-static) target screen is used again for new parameters: its data comes from them, so a find or a saved
                 // find on the same path makes a new use. The screens above the target keep theirs.
                 const isTarget = pathIndex === curPathList.length - 1;
+                // the preview of the screen being opened ends when its target draws, or now when the target is already shown
+                // once drawn: the level's next tick (a level that is no component, as a test makes, a moment later)
+                const afterDraw = (fn) => (typeof this.$nextTick === "function" ? this.$nextTick(fn) : Promise.resolve().then(fn));
+                const drawn = () => { if (isTarget) afterDraw(() => { moqui.screenPreview.end(); moqui.keepScroll.put(); }); };
                 const searchNow = isTarget ? rootVm_.currentSearch || "" : "";
                 const reloading = isTarget && rootVm_.reloadTarget === true;
                 const searchChanged = (this.searchUsed !== null && this.searchUsed !== searchNow) || reloading;
@@ -7560,10 +7715,11 @@
                 this.searchUsed = searchNow;
                 if (!newPath || newPath.length === 0) {
                     this.activeComponent = moqui.EmptyComponent;
+                    drawn();
                     return true;
                 }
                 const fullPath = rootVm_.basePath + "/" + curPathList.slice(0, pathIndex + 1).join("/");
-                if (!pathChanged && !searchChanged && moqui.componentCache.containsKey(fullPath)) return false;
+                if (!pathChanged && !searchChanged && moqui.componentCache.containsKey(fullPath)) { drawn(); return false; }
                 // After a link, a level above the target that the page does not keep (a merged fragment, made for one request) stays
                 // when its path is the same and only parameters of the levels below it changed (moqui.frameStays): a click on an
                 // account's tab, or on a conversation in Communications, changes only what is below, as in an app, instead of drawing
@@ -7584,7 +7740,7 @@
                 // The same URL again (reloadTarget) is a reload, a new instance either way.
                 const active = this.activeComponent;
                 if (!pathChanged && !reloading && active && active.mqFollowsParameters === true &&
-                    (moqui.componentCache.get(fullPath) === active || moqui.bundledComponent(fullPath) === active)) return false;
+                    (moqui.componentCache.get(fullPath) === active || moqui.bundledComponent(fullPath) === active)) { drawn(); return false; }
                 const urlInfo = { path: fullPath };
                 if (pathIndex === curPathList.length - 1) {
                     const extra = rootVm_.extraPathList;
@@ -7608,6 +7764,7 @@
                     this.load_ = load;
                     moqui.drawFor(load, this, () => { this.activeComponent = comp; this.useKey++; });
                     rootVm_.loading--;
+                    drawn();
                 }, undefined, load);
                 if (!given) rootVm_.currentLoadRequest = request;
                 return true;
@@ -13341,6 +13498,11 @@
                     return;
                 }
                 formFocus.navigate();
+                // the look of the screen being left is kept, unless the navigation carries a form or remakes the frames, which may
+                // change what any kept look shows (moqui.screenPreview)
+                const quiet = !load && moqui.isEmptyObject(bodyParameters || {}) && this.navKeepsFrames;
+                const leaving = quiet && this.loading <= 0 ? this.currentLinkUrl : null;
+                if (!quiet) moqui.screenPreview.clear();
                 const redirectedFrom = this.currentPath;
                 // what is shown now, for a path that turns out to be no screen (leaveShell)
                 const shown = { href: root.location.href, pathList: this.currentPathList, extraPathList: this.extraPathList,
@@ -13359,6 +13521,9 @@
                 // a link or a response that goes to another screen closes the quick-create dialog
                 this.quickCreateShow = false;
 
+                // a target asked ahead for an earlier navigation is not this one's
+                moqui.screenAhead.drop();
+                const linkedPath = urlInfo.path;
                 // the menu data changes, and that changes the screens and subscreens shown
                 const menuDataUrl = this.appRootPath && this.appRootPath.length && screenUrl.indexOf(this.appRootPath) === 0 ?
                     this.appRootPath + "/menuData" + screenUrl.slice(this.appRootPath.length) : "/menuData" + screenUrl;
@@ -13374,25 +13539,68 @@
                             return;
                         }
                         this.navMenuList = result.json;
+                        // what the target's request is, for the next link to this path (moqui.screenAhead)
+                        if (last && !last.leavesScreen) moqui.screenAhead.learn(linkedPath, this.aheadTarget(result.json));
                         // the path below is this answer's now, and its screens load (Assist reads the page only then)
                         this.menuAnswered = menuGeneration;
                         if (onComplete) this.callOnComplete(onComplete, redirectedFrom);
                     }
                 }, (err) => {
-                    if (menuGeneration === this.menuLoadGeneration) moqui.handleAjaxError(err);
+                    if (menuGeneration === this.menuLoadGeneration) { moqui.screenPreview.end(); moqui.handleAjaxError(err); }
                 });
+                // the target of a path the page has been to is asked for now, beside its menu data
+                if (!load && moqui.isEmptyObject(bodyParameters || {})) this.askAhead(linkedPath);
+                // the requests are made: the look of the screen left is kept (the page is not drawn again before this returns), and
+                // the look kept for this URL, if any, shows until its screen is drawn
+                const page = this.pageElement();
+                if (leaving) moqui.screenPreview.keep(leaving, page);
+                if (quiet) moqui.screenPreview.show(this.currentLinkUrl, page);
+                else moqui.screenPreview.end();
 
                 if (pushState) root.history.pushState(null, this.ScreenTitle, moqui.shownUrl(url));
                 this.rememberHistory();
                 this.urlListeners.forEach((callback) => callback(url, this));
-                root.document.documentElement.scrollTop = 0;
-                root.document.body.scrollTop = 0;
+                // the page goes to its top, unless the link asked to keep its place (moqui.keepScroll, put back once the screen draws)
+                if (!moqui.keepScroll.keeping(url)) {
+                    root.document.documentElement.scrollTop = 0;
+                    root.document.body.scrollTop = 0;
+                }
+            },
+            // the element the screens are drawn in (the q-page of m-qapps-root), whose look moqui.screenPreview keeps
+            pageElement() {
+                const first = this.activeSubscreens[0];
+                const el = first && first.$el ? first.$el.parentElement : null;
+                return el && el.classList && el.classList.contains("q-page") ? el : null;
+            },
+            // The target screen's request that m-subscreens-active makes after this menu data (navMenuList): its path, extra path and
+            // render modes, as loadActive works them out
+            aheadTarget(menuList) {
+                const cur = menuList[menuList.length - 1];
+                if (!cur || typeof cur.path !== "string") return null;
+                const screens = cur.path.split("/").slice(this.basePathSize + 1);
+                if (!screens.length || !screens[screens.length - 1]) return null;
+                const extra = cur.extraPathList || [];
+                const item = menuList[screens.length - 1 + this.basePathSize];
+                return { path: this.basePath + "/" + screens.join("/"), extraPath: extra.length > 0 ? extra.join("/") : null,
+                    renderModes: (item && item.renderModes) || null };
+            },
+            // ask for the target screen of linkedPath now (moqui.screenAhead), with the parameters of the URL being opened
+            askAhead(linkedPath) {
+                const target = moqui.screenAhead.targetOf(linkedPath);
+                if (!target) return;
+                const search = this.currentSearch;
+                const urlInfo = { path: target.path };
+                if (target.extraPath) urlInfo.extraPath = target.extraPath;
+                if (search && search.length > 0) urlInfo.search = search;
+                if (target.renderModes) urlInfo.renderModes = target.renderModes;
+                try { moqui.loadComponent(urlInfo, null, undefined, null, true); } catch (err) { console.info("screen not asked ahead", err); }
             },
             // A path that ends in a transition that answers no screen (leavesScreen in the menu data: a download, a record
             // link's resolver, followed from a toast or a plain link) is the browser's own request, under the screens' path.
             // The shell goes back to what it shows, in its history too: a download leaves this page where it was, and Back
             // from another page returns to it.
             leaveShell(screenUrl, shown, pushState) {
+                moqui.screenPreview.end();
                 this.currentParameters = shown.parameters;
                 this.currentPathList = shown.pathList;
                 this.extraPathList = shown.extraPathList;
@@ -13417,6 +13625,8 @@
             },
             setParameters(parmObj) {
                 this.navLoad = moqui.actLoad;
+                const previewing = !moqui.actLoad && !!parmObj;
+                const leaving = previewing && this.loading <= 0 ? this.currentLinkUrl : null;
                 if (parmObj) {
                     this.currentParameters = Object.assign({}, this.currentParameters, parmObj);
                     // no change of path, so the parameters of the latest history item change
@@ -13427,6 +13637,17 @@
                     this.rememberHistory();
                 }
                 this.reloadSubscreens();
+                // the requests are made and the page is not drawn again before this returns (moqui.screenPreview)
+                const page = this.pageElement();
+                if (leaving) moqui.screenPreview.keep(leaving, page);
+                if (previewing) moqui.screenPreview.show(this.currentLinkUrl, page);
+                this.endPreviewIfLoaded();
+            },
+            // A preview ends when the target screen is drawn (m-subscreens-active). When no target loads (an error, a path whose levels
+            // are all shown), it ends once nothing has loaded for a moment: a level drawn registers the next one's load well within it.
+            endPreviewIfLoaded() {
+                if (!moqui.screenPreview.shown) return;
+                root.setTimeout(() => { if (this.loading <= 0) moqui.screenPreview.end(); }, 300);
             },
             addSubscreen(saComp) {
                 saComp.pathIndex = this.activeSubscreens.length;
@@ -13921,6 +14142,8 @@
                 this.notifyHistoryList = [{ message, type, time, link, icon }].concat(this.notifyHistoryList).slice(0, 25);
             },
             setPreference(key, value) {
+                // a preference may change what a kept look of a screen shows (moqui.screenPreview)
+                moqui.screenPreview.clear();
                 return moqui.request(this.appRootPath + "/apps/setPreference", { method: "POST", params: { moquiSessionToken: this.moquiSessionToken, preferenceKey: key, preferenceValue: value } })
                     .catch(moqui.handleAjaxError);
             },
@@ -14130,6 +14353,8 @@
             },
             // the bar at the top of the page while anything loads
             loading(count, before) {
+                // a preview whose target never draws ends once nothing loads (endPreviewIfLoaded)
+                if (count <= 0) this.endPreviewIfLoaded();
                 if (!this.$q || !this.$q.loadingBar) return;
                 if (count > 0 && !(before > 0)) this.$q.loadingBar.start();
                 else if (count <= 0 && before > 0) this.$q.loadingBar.stop();
@@ -14143,6 +14368,8 @@
                 // the full path, for a minimal path URL: the menu and link paths are in the screen tree, so the servlet context path is not in them
                 this.currentPathList = cur.path.split("/").slice(this.basePathSize + 1);
                 this.reloadSubscreens(this.navKeepsFrames);
+                // nothing to load (the screens shown are this path's): no preview stays
+                this.endPreviewIfLoaded();
 
                 // history and the title of the document
                 let newTitle = (par ? par.title + " - " : "") + cur.title;
