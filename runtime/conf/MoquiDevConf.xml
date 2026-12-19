@@ -142,8 +142,20 @@
         </model>
         <!-- 2026-12-15: light thinking at low and medium. With it off Gemma wrote the tool hint "screen go=<path>" as a tool's
             name and failed 4 of 6 plete questions; with it on, 10 of 10 were right, in about the same time. -->
-        <!-- Fast tier: the same local Gemma, at first with thinking off (2026-12-05, the owner wants every model local for now).
-            It replaced a cloud model that had no key, so every Fast run failed with HTTP 401. -->
+        <!-- Fast tier (2026-12-18, the owner's pick): Meta's Muse Glimmer 1.5 30B (hf.co/meta-models/Muse-Glimmer-1.5-30B-GGUF)
+            on Ollama, as muse-glimmer15:moqui: a text-only build (ollama create from the pulled model without its vision
+            projector, which Ollama 0.40.23 cannot load: "unknown projector type: muse-glimmer-1.5"), num_ctx 32768, the
+            card's sampling (temperature 1.0, top_p 0.95, top_k 64). No reasoning elements: Ollama answers "does not support
+            thinking" to any reasoning_effort for this model, so none is sent; it thinks at the template's default (xhigh),
+            briefly. Gemma 4 had the Fast tier before; its model is kept below as a comment. -->
+        <model id="glimmer-fast" endpoint="default" name="muse-glimmer15:moqui" tier="fast" context-window="32768"
+                max-output="6144" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
+                max-concurrency="1" temperature="1.0" max-tool-calls="300" side-calls="true">
+            <api-config>{"keep_alive":"2m","top_p":0.95}</api-config>
+        </model>
+        <!-- Gemma 4 Fast, until 2026-12-18 (to go back: uncomment, and remove glimmer-fast):
+        <! - Fast tier: the same local Gemma, at first with thinking off (2026-12-05, the owner wants every model local for now).
+            It replaced a cloud model that had no key, so every Fast run failed with HTTP 401. - >
         <model id="gemma-fast" endpoint="default" name="gemma4:moqui" tier="fast" context-window="32768"
                 max-output="4096" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
                 max-concurrency="1" temperature="0.4" max-tool-calls="300" side-calls="true" objects-as-text="true">
@@ -153,6 +165,7 @@
             <reasoning level="medium">{"reasoning_effort":"low"}</reasoning>
             <reasoning level="high">{"reasoning_effort":"low"}</reasoning>
         </model>
+        -->
         <!-- Qwen4 at about 3.5 bits (catalog qwen4-35b-a3b-gsq-rco-iq3_s in runtime/models), served by a standalone
             moqui-ml-helper on 127.0.0.1:8090 (2026-12-18) so that this server and production (through the gate and the
             tunnel models.plete.me, plete-repo deploy/models-gate) share one copy in memory. The helper's config and keys are
