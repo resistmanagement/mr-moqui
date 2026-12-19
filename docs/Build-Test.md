@@ -858,27 +858,27 @@ how it runs are in its [README](../crates/moqui-desktop/README.md) and [Mobile-D
 Prerequisites, beyond those of the server build:
 
 - **Tauri CLI**, the version `./moq desktop` checks for (`TAURI_CLI_VERSION` in `moq`), from cargo, so no Node:
-  `cargo install tauri-cli --version 3.0.0-alpha.6 --locked`.
+  `cargo install tauri-cli --version 3.0.0-alpha.7 --locked`.
 - **CMake, Ninja and a C++ compiler on Windows and macOS**, which build CEF's C++ wrapper there (cef-dll-sys uses the
   Ninja generator; on Linux it only links `libcef.so`, so the Linux build needs neither tool). On Windows,
   `./moq desktop` downloads CMake 4.4.4 and Ninja 1.13.2 into `%USERPROFILE%\.moqui` when they are not on
   `PATH` (`MOQUI_CMAKE` or `MOQUI_NINJA` is a directory that contains the executable, or the executable itself, and
   nothing is downloaded). The C++ compiler stays the Visual Studio Build Tools workload ([Windows](#windows)).
 - **Linux:** the GTK 4 development packages and pkg-config (gtk4-sys); `patchelf` for the AppImage; and `cc`, which
-  quick-sharun and `./moq` use while bundling.
+  quick-sharun uses while bundling.
 - **Network on the first build and for each AppImage:** the first build downloads the CEF binary distribution, about
   1 GB, into the `tauri-cef` cache (`~/.cache/tauri-cef` on Linux, `~/Library/Caches/tauri-cef` on macOS,
   `%LOCALAPPDATA%\tauri-cef` on Windows; `CEF_PATH` for another). The AppImage step downloads quick-sharun.sh, sharun
-  and appimagetool each time. Under Cargo 1.100's build directory layout cef-dll-sys 154 copies the CEF runtime files
-  into `target/<profile>/build/`; the desktop crate's build script copies them from the distribution beside the
-  executable instead (`libcef.dll` on Windows, `libcef.so` on Linux, and `locales/`).
+  and appimagetool each time. On Linux and Windows cef-dll-sys places the runtime files
+  beside the executable. On Linux the app's build script removes an unusable copy of `chrome-sandbox` so a development
+  run can use an installed setuid helper.
 
 ```sh
 # Ubuntu 26.04
 sudo apt install build-essential pkg-config libgtk-4-dev patchelf
 # macOS (with the Xcode command line tools)
 brew install cmake ninja
-cargo install tauri-cli --version 3.0.0-alpha.6 --locked
+cargo install tauri-cli --version 3.0.0-alpha.7 --locked
 ./moq desktop build                    # target/release/bundle: .deb and .AppImage on Linux, .app and .dmg on macOS
 ./moq desktop build --bundles deb      # only those named: deb, appimage or rpm on Linux, app or dmg on macOS
 ```
@@ -904,25 +904,13 @@ desktop` lists them:
   `createUpdaterArtifacts` to the config; both or neither. `TAURI_SIGNING_PRIVATE_KEY` (the key or its file) and
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` sign the artifacts.
 
-On Linux, `./moq desktop build` builds with `cargo tauri build --no-bundle` and then runs `cargo tauri bundle`, with
-these workarounds for tauri-bundler 3.0.0-alpha.5 (the Tauri CLI's):
-
-- Its `.deb` and AppImage steps copy CEF's `libEGL.so` and `libGLESv2.so`, which the CEF 154 Linux distribution no
-  longer has. The bundle step's `CEF_PATH` is `target/desktop-cef`, links to the distribution's files with an empty
-  shared library for each one missing.
-- The quick-sharun.sh it downloads fetches two helper sources (`anylinux.c`, `gtk-class-fix.c`) that
-  Anylinux-AppImages has since removed. `ANYLINUX_LIB_SOURCE` and `GTK_CLASS_FIX_SOURCE` point to the last commit that
-  has them (`ANYLINUX_APPIMAGES_LIB` in `moq`).
-- `STRACE_MODE=0`: quick-sharun would otherwise run the app, and so a node and its Postgres, for a few seconds to
-  see what it loads (under `xvfb-run` when installed). Its `DEPLOY_CHROMIUM` rules cover those libraries without the
-  run.
-- The AppImage is made again without `fix-namespaces.hook`, from the AppDir the bundler leaves beside it, with
-  `quick-sharun.sh --make-appimage`. Where AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 and later)
-  the hook offers on every start to add an AppArmor profile through pkexec. That fails on a path with a space, and
-  would not matter anyway: tauri-runtime-cef starts an AppImage with `--no-sandbox` whenever
-  `kernel.apparmor_restrict_unprivileged_userns` is 1. The `.deb` keeps Chromium's sandbox through a setuid
-  `chrome-sandbox`. With updates on, the remade AppImage is signed again (`cargo tauri signer sign`), since the
-  bundle step's signature is of the image it made.
+On Linux, `./moq desktop build` sets `STRACE_MODE=0` so quick-sharun does not start a node and its Postgres to
+discover libraries while bundling. The bundler creates the AppImage, and `./moq` makes it again without the bundler's
+AppArmor hook (`fix-namespaces-apparmor.hook`) and with one that names the system's time zones (`TZDIR`, as the bundler
+rewrites `/usr/share` in the binaries to the AppImage's own), and signs it again when updates are configured: where AppArmor restricts
+user namespaces (Ubuntu 23.10 and later) the hook asks for the root password before the app starts. The app needs none:
+when an AppImage cannot use a user namespace or a sandbox helper, Chromium starts without its process sandbox, the app
+disables web tabs and says so once. The `.deb` installs a setuid `chrome-sandbox`.
 
 ### Android app
 
@@ -1007,7 +995,7 @@ its own commit, and a release notes the ones the build machine chose (the NDK, t
 | Tool | Version | Pinned by |
 |---|---|---|
 | Rust | 1.100.0, targets `aarch64-linux-android` and `x86_64-linux-android` | `rust-toolchain.toml` |
-| Tauri CLI | 3.0.0-alpha.6 (`cargo install --locked`) | this section and the apps' READMEs |
+| Tauri CLI | 3.0.0-alpha.7 (`cargo install --locked`) | this section and the apps' READMEs |
 | Gradle | 9.6.1, its zip checked by SHA-256 | `gen/android/gradle/wrapper/gradle-wrapper.properties` |
 | Android Gradle plugin | 9.3.1 | `gen/android/build.gradle.kts`, `buildSrc/build.gradle.kts` |
 | Kotlin Gradle plugin | 2.2.10 | `gen/android/build.gradle.kts` |
@@ -1649,7 +1637,8 @@ GSQ-RCO IQ3_S in 5 GB less (`qwen4-iq3-128k` is the same with the window Dev Ass
 built-in model must be set to first); and
 `qwen4-remote`, the same model served by a `moqui-ml-helper serve` on `127.0.0.1:8090`
 ([Ml-Helper, A server on a remote helper](interfaces/Ml-Helper.md#a-server-on-a-remote-helper), with the helper's
-settings). The
+settings); and `muse-glimmer` and `inkling-mini`, Muse Glimmer 1.5 30B and Inkling 2 Mini on a llama.cpp server on ports 8080 and 8081
+([Assist, Models on a llama.cpp server](ai/Assist.md#models-on-a-llamacpp-server)). The
 tests boot on a scratch runtime with no `.env`; a live run takes the `moqui_conf__llm_facade__*` entries of the real one (an endpoint's key, the
 default model) and its `moqui_conf__ml__*` ones (the built-in engine's, such as `model-roots` for a model whose files
 are on another disk) and nothing else of it, and has the built-in engine on the real runtime's models
