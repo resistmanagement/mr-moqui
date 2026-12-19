@@ -148,7 +148,11 @@
             ~/Development/change-manager/muse-inference/serve.sh (port 8101, one request at a time, 32k context, 4 cached prefixes). Chosen over Ollama (a text-only build, muse-glimmer15:moqui: Ollama 0.40.23 cannot load
             the vision part, cannot set its reasoning level and re-reads the whole prompt every step) and over llama.cpp 1.2.0
             with the DFlash draft: muse-inference keeps earlier turns (a follow-up started in 1.4 s, not 58 s), drafts with
-            DFlash2 and takes reasoning_effort. The model has no "none" level, so none is low. -->
+            DFlash2 and takes reasoning_effort. The model has no "none" level, so none is low. Since 2026-12-18 night it is
+            Meta's Mac build with vision (metal-int4-text-vision), with two local patches in the venv: calls to undeclared
+            tools pass through, and response_format json_schema becomes an instruction (the server refuses it otherwise).
+            Images: 8444's database has LlmModelCapability vision=yes for qwen4-iq3, glimmer-fast, default and qwen38
+            (backups/vision-capability-8444.xml); Qwen 4's vision file is mmproj-F16.gguf beside its model. -->
         <endpoint id="muse" protocol="chat-completions" url="http://127.0.0.1:8101" local="true" idle-timeout="600"/>
         <model id="glimmer-fast" endpoint="muse" name="glimmer_1_5" tier="fast" context-window="32768"
                 max-output="6144" prompt-variant="small" result-cap-chars="4000" list-limit="10" reasoning-replay="none"
