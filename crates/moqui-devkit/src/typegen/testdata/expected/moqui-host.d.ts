@@ -1075,6 +1075,9 @@ interface MoquiUserFacade {
     /** The agent this execution context works for: the `AgentDefinition` of the run (an MCP or A2A call, a drawer, chat or job run) whose tool called the service or rendered the screen, and the run's async work; null for a person's own request. */
     readonly agentId: string | null;
     getAgentId(): string | null;
+    /** The run of `agentId`: an app reads the run's conversation by it, such as what the person typed there; null where it has no run. */
+    readonly agentRunId: string | null;
+    getAgentRunId(): string | null;
     /** The `moqui.server.Visit` id of this session, null outside one. */
     readonly visitId: string | null;
     getVisitId(): string | null;
@@ -1378,6 +1381,9 @@ declare function agentTools(path: string): {
 /** In a spec: the answer of a screen's tool for agents run as the current user, or with `preview` what it would change;
  * with `inverse` {value, inverse, messages}, and with `takeBack` the call undone by that inverse. */
 declare function agentTool(path: string, name: string, parameters?: MoquiMap | null, options?: { preview?: boolean; inverse?: boolean; takeBack?: unknown }): unknown;
+
+/** In a spec: body run as the agent's run runs a tool (`ec.user.agentId`, `ec.user.agentRunId`), not fenced; what it returns. */
+declare function asAgent<T>(agentId: string | null, runId: string | null, body: () => T): T;
 
 /** `ec.transaction`: the transaction of the default entity group, as Java's `TransactionFacade`. */
 interface MoquiTransactionFacade {
