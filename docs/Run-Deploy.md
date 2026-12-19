@@ -1630,8 +1630,10 @@ with the binary in it.
 
 - **What goes in**: the package's binary; `runtime/conf/MoquiProductionConf.xml` as `MoquiConf.xml` (`--conf FILE` puts
   in another, such as `conf/edge/MoquiEdgeConf.xml`); `README.txt`; and all of `runtime/` except `log/`, `tmp/`, `save/` and `install/`.
-- **`--no-data`** leaves out the database, the OpenSearch data, `.env` and `cert/`, for a fresh instance or an upgrade.
+- **`--no-data`** leaves out the database, the OpenSearch data, `.env`, `cert/`, the local models (`models/`) and the
+  instance's other files (`sftp/`, the exports, the Dev AIDE's worktrees), for a fresh instance or an upgrade.
   Without it the embedded database goes in as files, so stop the server first.
+- **`--no-downloads`** leaves out what was downloaded into the runtime: OpenSearch, Chromium and the local models.
 - **The seal** (`db/seal.json`) goes in only with the embedded database whose keys it keeps, whatever its method: with
   no database in the archive (an external one, none made yet, or `--no-data`) it is left out, and the archive's first
   start makes its own ([sealed start](#sealed-start)): `moqui operator init`, or `moqui load` or `moqui` at a terminal.
@@ -2260,7 +2262,9 @@ every host gets `webroot.xml`, the apps on paths under it, until a `root-screen`
   apps, which that host does not serve.
 - **Sessions.** The session cookie is tied to its host, with no cookie domain: a person signs in to each host. Over
   https it is `__Host-moqui.session`, which no other host of the domain and no plain-http page can set or shadow; a
-  browser that still holds a `moqui.session` cookie from an older server signs in once again. A
+  browser that still holds a `moqui.session` cookie from an older server signs in once again. On a dev instance the
+  port it listens on follows the name (`__Host-moqui.session.8443`): a browser keeps one set of cookies for every port
+  of a host, so two dev servers on localhost would otherwise sign each other's users out. A
   deployment's own sites share accounts through SSO; mr-pass's Account does that for PASS sites. A server that is the
   sign-in provider for its own other hosts is later work.
 - **Per origin.** Each host is its own origin: CORS, the service worker, the PWA manifest and Web Push subscriptions
