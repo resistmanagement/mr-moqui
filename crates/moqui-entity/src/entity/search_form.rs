@@ -67,6 +67,8 @@ impl EntityFind {
         default_order_by: &str,
         always_paginate: bool,
     ) -> Result<SearchFormResult, Error> {
+        // the limit the caller's code set (an entity-find's `limit`), which `pageNoLimit` keeps
+        let own_limit = self.limit;
         // As Java: a find that did not choose is not read from the cache, which would ignore paging.
         if self.use_cache.is_none() {
             self.use_cache = Some(false);
@@ -157,8 +159,11 @@ impl EntityFind {
             .get("pageNoLimit")
             .is_some_and(|value| matches!(value, Value::Bool(true)) || to_plain_string(value) == "true")
         {
+            // every row, up to screen-max-rows, or the caller's own limit when it set a smaller one (a board that shows
+            // 500 cards asked for its 500, not the 100,000 jobs of a pipeline)
             self.offset = None;
-            self.limit = Some(super::query_rest::screen_max_rows());
+            let most = super::query_rest::screen_max_rows();
+            self.limit = Some(own_limit.map_or(most, |own| own.min(most)));
         }
         Ok(SearchFormResult { find: self, context })
     }
