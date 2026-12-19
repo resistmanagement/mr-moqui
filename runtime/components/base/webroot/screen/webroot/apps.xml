@@ -20,7 +20,9 @@ along with this software (see the LICENSE.md file). If not, see
     <transition name="setPreference">
         <parameter name="preferenceKey"/><parameter name="preferenceValue"/>
         <actions><script><![CDATA[
-            if (!ec.user.userId) { ec.web.sendJsonError(401, ec.l10n.localize('Authentication required')) } else {
+            if (!ec.user.userId) { ec.web.sendJsonError(401, ec.l10n.localize('Authentication required')) }
+            // an agent's own screen session keeps its view to itself: the person's preferences stay as they set them
+            else if (!ec.user.agentId) {
                 // refused when the theme's appearance policy locks the key (STRT_APPEARANCE_POLICY)
                 try { ec.user.setPreference(preferenceKey, preferenceValue) } catch (e) { ec.web.sendJsonError(403, String(e.message || e)) }
             }
@@ -35,7 +37,9 @@ along with this software (see the LICENSE.md file). If not, see
         <parameter name="recordEntity"/><parameter name="recordId"/><parameter name="recordTitle"/><parameter name="screenPath"/>
         <parameter name="screenParameters"/>
         <actions><script><![CDATA[
-            if (!ec.user.userId) { ec.web.sendJsonError(401, ec.l10n.localize('Authentication required')) } else {
+            if (!ec.user.userId) { ec.web.sendJsonError(401, ec.l10n.localize('Authentication required')) }
+            // what an agent opens is not the person's own recent record
+            else if (ec.user.agentId) { ec.web.sendJsonResponse({written: false}) } else {
                 let written = false
                 ec.message.pushErrors()
                 try {
@@ -94,7 +98,9 @@ along with this software (see the LICENSE.md file). If not, see
     <transition name="setPrefGoLast" method="post">
         <parameter name="preferenceKey"/><parameter name="preferenceValue"/>
         <actions><script><![CDATA[
-            if (!ec.user.userId) { ec.web.sendJsonError(401, ec.l10n.localize('Authentication required')) } else {
+            if (!ec.user.userId) { ec.web.sendJsonError(401, ec.l10n.localize('Authentication required')) }
+            // an agent's own screen session keeps its view to itself: the person's preferences stay as they set them
+            else if (!ec.user.agentId) {
                 // refused when the theme's appearance policy locks the key (STRT_APPEARANCE_POLICY)
                 try { ec.user.setPreference(preferenceKey, preferenceValue) } catch (e) { ec.web.sendJsonError(403, String(e.message || e)) }
             }

@@ -243,7 +243,11 @@ impl AgentTool for ScreenTool {
         match answer.held.take() {
             Some(write) => held_write(ctx, &factory, &answer, &write, said_unchanged),
             None => ToolOutcome::Done(ToolResult {
-                text: answer.text.clone(),
+                text: if answer.ok {
+                    answer.text.clone()
+                } else {
+                    lead_with_outcome(&answer.text)
+                },
                 data: Some(
                     json!({"ok": answer.ok, "path": answer.path, "parameters": answer.parameters,
                     "title": answer.title}),
@@ -277,6 +281,15 @@ impl AgentTool for ScreenTool {
             Ok(Resumed::Done(text)) => ToolOutcome::text(text),
             Err(error) => ToolOutcome::Failed(format!("the approval could not be read: {error}")),
         }
+    }
+}
+
+/// An answer whose step failed says so first as well: a model that reads the screen and stops before its last line
+/// would take the screen for the change done (a press after a failed `set` never ran).
+fn lead_with_outcome(text: &str) -> String {
+    match text.rfind("\n--- error ") {
+        Some(at) => format!("not done: {}\n{text}", text[at + "\n--- error ".len()..].trim()),
+        None => text.to_string(),
     }
 }
 
@@ -1032,6 +1045,15 @@ mod tests {
             ),
             "{why}"
         );
+    }
+
+    #[test]
+    fn a_failed_step_is_said_first_as_well() {
+        assert_eq!(
+            lead_with_outcome("path /a\nfocus x\n--- error Note is a field of a closed dialog"),
+            "not done: Note is a field of a closed dialog\npath /a\nfocus x\n--- error Note is a field of a closed dialog"
+        );
+        assert_eq!(lead_with_outcome("path /a\n--- ok"), "path /a\n--- ok");
     }
 
     #[test]

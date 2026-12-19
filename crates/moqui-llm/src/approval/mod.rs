@@ -36,6 +36,7 @@
 
 pub mod audience;
 pub mod auto;
+mod check;
 pub mod grant;
 pub mod handoff;
 pub(crate) mod learn;
@@ -782,6 +783,24 @@ pub fn request(ctx: &mut TurnContext<'_>, request: &ApprovalRequest) -> Requeste
         return Requested::Refused(
             "a write needs a run that can wait for the user's approval, so nothing was changed".to_string(),
         );
+    };
+    // what the agent's app says of it first: it may refuse it, or add what the user is to read on the card
+    let noted;
+    let request = match check::check(ctx, request) {
+        check::Checked::Refused(why) => return Requested::Refused(why),
+        check::Checked::Ask(notes) if notes.is_empty() => request,
+        check::Checked::Ask(notes) => {
+            let said = if request.summary.is_empty() {
+                &request.target_name
+            } else {
+                &request.summary
+            };
+            noted = ApprovalRequest {
+                summary: check::with_notes(said, &notes),
+                ..request.clone()
+            };
+            &noted
+        }
     };
     let by_mode = mode::approves(ctx, request);
     let by_grant = request

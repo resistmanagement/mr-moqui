@@ -1257,6 +1257,193 @@ fn a_triggers_own_writes_do_not_fire_it_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A person without AgentAdmin keeps cron triggers of their own of an agent whose selfTriggers is Y: made safe whatever was
+/// asked (as themselves, cron, approvalHold Y, small limits), never another's, never of an agent that allows none.
+#[test]
+fn a_person_keeps_triggers_of_their_own_only() {
+    let bed = bed("own_triggers", "");
+    let _entered = bed.ctx.enter();
+    let dir = trigger_setup(&bed, "own_triggers");
+    // two people who use agents, without AgentAdmin
+    row(&bed.facade, "moqui.security.UserGroup", &[("userGroupId", "PEOPLE")]);
+    row(
+        &bed.facade,
+        "moqui.security.UserGroupPermission",
+        &[
+            ("userGroupId", "PEOPLE"),
+            ("userPermissionId", "AgentUse"),
+            ("fromDate", "0"),
+        ],
+    );
+    row(
+        &bed.facade,
+        "moqui.security.ArtifactAuthz",
+        &[
+            ("artifactAuthzId", "PEOPLE_ALL_1"),
+            ("userGroupId", "PEOPLE"),
+            ("artifactGroupId", "MEMBERS_ALL"),
+            ("authzTypeEnumId", "AUTHZT_ALLOW"),
+            ("authzActionEnumId", "AUTHZA_ALL"),
+        ],
+    );
+    for id in ["trigger.dana", "trigger.lee"] {
+        row(
+            &bed.facade,
+            "moqui.security.UserAccount",
+            &[("userId", id), ("username", id), ("userFullName", id)],
+        );
+        row(
+            &bed.facade,
+            "moqui.security.UserGroupMember",
+            &[("userGroupId", "PEOPLE"), ("userId", id), ("fromDate", "0")],
+        );
+    }
+    row(
+        &bed.facade,
+        "moqui.agent.AgentDefinition",
+        &[
+            ("agentId", "helper"),
+            ("agentName", "Helper"),
+            ("featureId", "assist"),
+            ("surfaces", "job,drawer"),
+            ("selfTriggers", "Y"),
+        ],
+    );
+    let store = "org.moqui.agent.AgentTriggerServices.store#AgentTrigger";
+    let admins = store_trigger(&[
+        ("triggerId", text("ADMIN1")),
+        ("agentId", text("watcher")),
+        ("triggerTypeEnumId", text("AgttCron")),
+        ("cronExpression", text("0 0 * * * ?")),
+        ("instructions", text("Check the queue.")),
+        ("runAsUserId", text("trigger.user")),
+    ]);
+    login("trigger.dana");
+    // an agent that keeps none of a person's own
+    refused(
+        store,
+        &[
+            ("triggerId", text("OWN0")),
+            ("agentId", text("watcher")),
+            ("cronExpression", text("0 0 8 * * ?")),
+        ],
+        "keeps no triggers of a person's own",
+    );
+    // an agent that approves a write by itself keeps none either
+    row(
+        &bed.facade,
+        "moqui.agent.AgentDefinition",
+        &[
+            ("agentId", "doer"),
+            ("agentName", "Doer"),
+            ("featureId", "assist"),
+            ("surfaces", "job,drawer"),
+            ("selfTriggers", "Y"),
+        ],
+    );
+    row(
+        &bed.facade,
+        "moqui.agent.AgentToolPolicy",
+        &[
+            ("agentToolPolicyId", "DOER_1"),
+            ("agentId", "doer"),
+            ("sequenceNum", "1"),
+            ("toolPattern", "*"),
+            ("classificationEnumId", "AgclWrite"),
+            ("approvalModeEnumId", "AgamPolicy"),
+        ],
+    );
+    refused(
+        store,
+        &[
+            ("triggerId", text("OWN3")),
+            ("agentId", text("doer")),
+            ("cronExpression", text("0 0 8 * * ?")),
+        ],
+        "approves some writes by itself",
+    );
+    // asked as another, on a document, with no hold and big limits: stored as their own, safe
+    let own = field(
+        &call(
+            store,
+            &[
+                ("triggerId", text("OWN1")),
+                ("agentId", text("helper")),
+                ("triggerTypeEnumId", text("AgttDocument")),
+                ("dataDocumentId", text("TestEnum")),
+                ("cronExpression", text("0 0 8 * * ?")),
+                ("instructions", text("Brief me.")),
+                ("runAsUserId", text("trigger.lee")),
+                ("approvalHold", text("N")),
+                ("maxConcurrent", Value::I64(9)),
+                ("maxRunsPerHour", Value::I64(60)),
+                ("maxRunsPerDay", Value::I64(500)),
+            ],
+        ),
+        "triggerId",
+    );
+    let stored = crate::trigger::Trigger::load(&bed.facade, &own).unwrap().unwrap();
+    assert_eq!(
+        (
+            stored.run_as_user_id.as_deref(),
+            stored.kind.as_str(),
+            stored.data_document_id.as_deref(),
+            stored.approval_hold
+        ),
+        (Some("trigger.dana"), "cron", None, true)
+    );
+    assert_eq!(
+        (stored.max_concurrent, stored.max_runs_per_hour, stored.max_runs_per_day),
+        (Some(1), Some(2), Some(crate::trigger::OWN_MAX_RUNS_PER_DAY))
+    );
+    // no schedule, no trigger
+    refused(
+        store,
+        &[("triggerId", text("OWN2")), ("agentId", text("helper"))],
+        "needs a schedule",
+    );
+    // another person neither changes nor takes it, nor an admin's
+    login("trigger.lee");
+    refused(
+        store,
+        &[
+            ("triggerId", text("OWN1")),
+            ("agentId", text("helper")),
+            ("cronExpression", text("0 * * * * ?")),
+            ("paused", text("Y")),
+        ],
+        "not your own",
+    );
+    refused(
+        store,
+        &[
+            ("triggerId", text(&admins)),
+            ("agentId", text("helper")),
+            ("cronExpression", text("0 * * * * ?")),
+        ],
+        "not your own",
+    );
+    let again = crate::trigger::Trigger::load(&bed.facade, &own).unwrap().unwrap();
+    assert_eq!((again.cron.as_deref(), again.paused), (Some("0 0 8 * * ?"), false));
+    // its owner pauses it
+    login("trigger.dana");
+    call(
+        store,
+        &[
+            ("triggerId", text("OWN1")),
+            ("agentId", text("helper")),
+            ("paused", text("Y")),
+        ],
+    );
+    assert!(
+        crate::trigger::Trigger::load(&bed.facade, &own)
+            .unwrap()
+            .unwrap()
+            .paused
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A trigger whose runs fail opens its breaker at its failure limit, pauses its job, tells the admins and its run-as
 /// user in the inbox and fires no more; a completed run resets the count; an admin closes the breaker again.
 #[test]

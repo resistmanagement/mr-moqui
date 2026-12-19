@@ -122,6 +122,86 @@ fn admin() -> bool {
     }
 }
 
+/// The most runs a day of a person's own trigger (an agent's `selfTriggers`), and when it names none.
+pub const OWN_MAX_RUNS_PER_DAY: i64 = 12;
+pub const OWN_RUNS_PER_DAY: i64 = 4;
+
+/// A person's own trigger of an agent whose `selfTriggers` is Y, stored without AgentAdmin: the agent is one they may use,
+/// the trigger they change is their own, and the row is made safe whatever was asked: cron only, as themselves, each write
+/// their policy does not approve waiting for their decision (`approvalHold` Y), one run at once, two an hour and a few a day.
+/// `Err` says why it is refused.
+fn own_trigger(facade: &EntityFacade, row: &mut EntityValue, was: Option<&Owned>, me: &str) -> Result<(), String> {
+    if me.is_empty() {
+        return Err("this needs the AgentAdmin permission".to_string());
+    }
+    if let Some(was) = was {
+        if was.run_as.as_deref() != Some(me) {
+            return Err("this needs the AgentAdmin permission: the trigger is not your own".to_string());
+        }
+        if was.agent_id != text_of(row, "agentId") {
+            return Err("your own trigger keeps its agent".to_string());
+        }
+    }
+    let agent_id = text_of(row, "agentId").unwrap_or_default();
+    let agent = facade
+        .find("moqui.agent.AgentDefinition")
+        .and_then(|find| find.eq("agentId", Value::string(&agent_id)).disable_authz().one())
+        .ok()
+        .flatten();
+    let Some(agent) =
+        agent.filter(|agent| flag_of(agent, "selfTriggers") == Some(true) && flag_of(agent, "disabled") != Some(true))
+    else {
+        return Err("this needs the AgentAdmin permission: the agent keeps no triggers of a person's own".to_string());
+    };
+    // unattended, nothing but reads goes ahead by itself: an agent whose policy approves a write on its own keeps no
+    // person's trigger
+    let approves_writes = facade
+        .find("moqui.agent.AgentToolPolicy")
+        .and_then(|find| {
+            find.eq("agentId", Value::string(&agent_id))
+                .eq("approvalModeEnumId", Value::string("AgamPolicy"))
+                .disable_authz()
+                .list()
+        })
+        .map(|rows| {
+            rows.values()
+                .iter()
+                .any(|row| text_of(row, "classificationEnumId").as_deref() != Some("AgclRead"))
+        })
+        .unwrap_or(true);
+    if approves_writes {
+        return Err("this needs the AgentAdmin permission: the agent approves some writes by itself".to_string());
+    }
+    if let Some(permission) = text_of(&agent, "usePermissionId") {
+        if !matches!(moqui_core::user::has_permission(&permission), Ok(true)) {
+            return Err("you may not use this agent".to_string());
+        }
+    }
+    let day = int_of(row, "maxRunsPerDay")
+        .filter(|n| *n > 0)
+        .unwrap_or(OWN_RUNS_PER_DAY)
+        .min(OWN_MAX_RUNS_PER_DAY);
+    row.set("runAsUserId", Value::string(me));
+    row.set("triggerTypeEnumId", Value::string("AgttCron"));
+    row.set("dataDocumentId", Value::Null);
+    row.set("approvalHold", Value::string("Y"));
+    row.set("maxConcurrent", Value::I64(1));
+    row.set("maxRunsPerHour", Value::I64(2));
+    row.set("maxRunsPerDay", Value::I64(day));
+    row.set("batchSeconds", Value::Null);
+    row.set("failureLimit", Value::I64(FAILURE_LIMIT));
+    if text_of(row, "cronExpression").is_none() {
+        return Err("your own trigger needs a schedule (cronExpression)".to_string());
+    }
+    Ok(())
+}
+
+/// Whose a stored trigger was and of which agent, before a change.
+struct Owned {
+    run_as: Option<String>,
+    agent_id: Option<String>,
+}
+
 /// The job of a cron trigger.
 pub fn job_name(trigger_id: &str) -> String {
     format!("agent_trigger_{trigger_id}")
@@ -240,9 +320,8 @@ fn store_state(facade: &EntityFacade, trigger_id: &str, fields: &[(&str, Value)]
 /// `store#AgentTrigger`: create or change a trigger (AgentAdmin) and keep what fires it: the cron job (paused while the
 /// trigger is paused, its breaker open, or it is no cron trigger) and the link of its DataDocument to the trigger feed.
 fn store_agent_trigger(parameters: &Parameters, facade: &EntityFacade) -> Out {
-    if !admin() {
-        return Ok(BTreeMap::new());
-    }
+    // without AgentAdmin, a person keeps only triggers of their own, of an agent that allows them (own_trigger)
+    let own = !matches!(moqui_core::user::has_permission("AgentAdmin"), Ok(true));
     const FIELDS: &[&str] = &[
         "agentId",
         "triggerTypeEnumId",
@@ -273,6 +352,10 @@ fn store_agent_trigger(parameters: &Parameters, facade: &EntityFacade) -> Out {
                 None => None,
             };
             let creating = existing.is_none();
+            let was = existing.as_ref().map(|row| Owned {
+                run_as: text_of(row, "runAsUserId"),
+                agent_id: text_of(row, "agentId"),
+            });
             let mut row = match existing {
                 Some(row) => row,
                 None => {
@@ -294,6 +377,11 @@ fn store_agent_trigger(parameters: &Parameters, facade: &EntityFacade) -> Out {
                     moqui_core::context::ErrorKind::BadRequest,
                     "a trigger needs an agent",
                 ));
+            }
+            if own {
+                let me = moqui_core::user::current_user_id().ok().flatten().unwrap_or_default();
+                own_trigger(facade, &mut row, was.as_ref(), &me)
+                    .map_err(|why| crate::refused(moqui_core::context::ErrorKind::Unauthorized, why))?;
             }
             // D12: a trigger runs as an agent's own service user or as the admin who stores it, never as another person
             if let Some(run_as) = text_of(&row, "runAsUserId") {

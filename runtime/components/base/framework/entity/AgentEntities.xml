@@ -53,6 +53,15 @@ along with this software (see the LICENSE.md file). If not, see
             plan and auto (docs/ai/Assist.md, Modes); empty is manual only</description></field>
         <field name="planInstructionsLocation" type="text-medium"><description>What its plans say: a component's Markdown
             file, sent after the rules of Plan when that mode begins</description></field>
+        <field name="writeCheckServiceName" type="text-medium"><description>A service the agent's app checks each of its writes
+            with before the user is asked (moqui-llm approval/check.rs): called with targetKind, targetName, arguments and
+            summary, as the user and for the run (ec.user.agentRunId), fenced as a read. An error refuses the write before any
+            card, with its message; its notes (a list of texts) are added to the card. One that cannot be called refuses.</description></field>
+        <field name="selfTriggers" type="text-indicator"><description>Y: a person who may use the agent keeps scheduled
+            runs of their own of it (store#AgentTrigger without AgentAdmin): cron only, as themselves, each write their
+            policy does not approve waiting for their decision (approvalHold Y), one run at once, two an hour and at most
+            12 a day (moqui_llm::trigger::own_trigger). The agent's app may check more in a pre-service rule of
+            store#AgentTrigger.</description></field>
         <field name="roleGroupId" type="id"/>
         <field name="runAsUserId" type="id"/>
         <field name="chatUserId" type="id"/>

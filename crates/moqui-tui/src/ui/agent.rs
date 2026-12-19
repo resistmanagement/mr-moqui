@@ -267,7 +267,12 @@ impl<L: ScreenLink> Agent<L> {
             "do" => match self.session().confirm().map(Confirm::choices) {
                 // A confirm's choices are not elements: `do Yes` moves to the choice, then Enter.
                 Some(choices) => self.confirm(choices, &rest),
-                None => self.press_named(&rest),
+                // Nor are an open menu's items (a More menu's Write off): `do Write off` moves to it, then Enter.
+                None => match self.menu_item(&rest) {
+                    Some(Ok(at)) => self.pick_menu(at),
+                    Some(Err(why)) => Err(why),
+                    None => self.press_named(&rest),
+                },
             },
             "find" => {
                 // As `/`, but `/` in a focused text field is a character of its value.
@@ -362,6 +367,48 @@ impl<L: ScreenLink> Agent<L> {
         }
         self.press(KeyPress::plain(Key::Enter));
         Ok(())
+    }
+
+    /// The item of the open menu `text` names: its label, else the one label holding it as whole words. None when no
+    /// menu is open or none is named, so the name goes on to the screen's elements; an error when several are.
+    fn menu_item(&self, text: &str) -> Option<Result<usize, String>> {
+        let Some(Overlay::Menu(menu)) = self.session().top_overlay() else {
+            return None;
+        };
+        let lower = undecorated(text).to_lowercase();
+        let tidy = |label: &str| label.trim_end_matches('…').trim().to_lowercase();
+        if let Some(at) = menu.items.iter().position(|item| tidy(&item.label) == lower) {
+            return Some(Ok(at));
+        }
+        let holding: Vec<usize> = (0..menu.items.len())
+            .filter(|at| holds_words(&tidy(&menu.items[*at].label), &lower))
+            .collect();
+        match holding.as_slice() {
+            [] => None,
+            [at] => Some(Ok(*at)),
+            many => Some(Err(format!(
+                "{text:?} names more than one item of the menu: {}",
+                many.iter()
+                    .map(|at| menu.items[*at].label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// Picks the open menu's item `at`, as Down to it and Enter do.
+    fn pick_menu(&mut self, at: usize) -> Result<(), String> {
+        self.press(KeyPress::plain(Key::Home));
+        for _ in 0..at {
+            self.press(KeyPress::plain(Key::Down));
+        }
+        match self.session().top_overlay() {
+            Some(Overlay::Menu(menu)) if menu.at == at => {
+                self.press(KeyPress::plain(Key::Enter));
+                Ok(())
+            }
+            _ => Err("the menu closed before its item was picked".to_string()),
+        }
     }
 
     fn press(&mut self, press: KeyPress) {
@@ -2006,7 +2053,18 @@ fn holds_words(label: &str, words: &str) -> bool {
 
 /// The kinds an element is named with (`kind_name`), which a suggestion and the element list put after its label.
 const KIND_NAMES: [&str; 13] = [
-    "text", "drop-down", "check", "radio", "button", "link", "list", "dialog", "menu", "tree", "toggle", "edit",
+    "text",
+    "drop-down",
+    "check",
+    "radio",
+    "button",
+    "link",
+    "list",
+    "dialog",
+    "menu",
+    "tree",
+    "toggle",
+    "edit",
     "component",
 ];
 

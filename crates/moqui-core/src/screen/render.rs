@@ -913,6 +913,9 @@ pub(super) fn preview_response() {
 
 fn run_job_now(factory: &Arc<ExecutionContextFactory>, job: &Job<'_>) -> Result<(), Error> {
     let _origin = gate::OriginGuard::install(job.options.origin.clone(), job.header_authenticated);
+    // an agent's own screen session renders for its agent: `ec.user.agentId` says so to the screens and services it runs,
+    // as it does to an agent's tools, so an app keeps from it (and does not write for it) what it keeps from any agent
+    let _works_for = super::agent_tools::WorksFor::begin(&job.options.origin);
     let facade = ScreenFacade::of(factory);
     // An always-standalone JSON mode (`tui`) renders only the last level. Without a `lastStandalone` the walk would
     // otherwise render the webroot shell, whose html text is not a JSON array. The mode may come from the

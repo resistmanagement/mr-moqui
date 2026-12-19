@@ -49,6 +49,15 @@
     define("agentTool", (path, name, params, options) => JSON.parse(__moquiTestHost.agentTool(String(path), String(name),
         JSON.stringify(params == null ? null : T.plain(params, 0)), JSON.stringify(options == null ? null : T.plain(options, 0)))));
 
+    // Run body() as the agent agentId's run runId runs a tool (ec.user.agentId, ec.user.agentRunId), not fenced; what it returns.
+    define("asAgent", (agentId, runId, body) => {
+        const before = __moquiTestHost.setAgent(agentId == null ? null : String(agentId), runId == null ? null : String(runId));
+        try { return body(); } finally {
+            const was = before == null ? null : JSON.parse(before);
+            __moquiTestHost.setAgent(was ? was.agentId : null, was ? was.runId : null);
+        }
+    });
+
     // Run fn(threadNum, args) on n threads, each with its own execution context. fn runs from its source text in each
     // thread's own engine, so it must not use variables of the spec file; args are copied as JSON.
     define("parallel", (n, fn, args, opts) => {

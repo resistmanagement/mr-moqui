@@ -23,6 +23,7 @@
 //! __moquiTestHost.setProperty(name, value | null) -> the property as it was, or null
 //! __moquiTestHost.agentTools(path) -> '{"location", "title", "skill", "tools": [...]}'
 //! __moquiTestHost.agentTool(path, name, argsJson, preview) -> the tool's answer as JSON
+//! __moquiTestHost.setAgent(agentId | null, runId | null) -> the agent the context worked for before, or null
 //! __moquiTestHost.call(name, argsJson) -> the client host's answer (moqui test-client)
 //! __moquiTestHost.settle(promise) -> {status: "fulfilled" | "rejected", value}
 //! ```
@@ -86,6 +87,14 @@ pub(super) static TEST_HOST: HostClass = HostClass {
             [Text, Text, Text, Text],
             None,
             agent_tool
+        ),
+        host_method!(
+            "__moquiTestHost",
+            "setAgent",
+            [OptNullableText, OptNullableText],
+            None,
+            leaf,
+            set_agent
         ),
         // a client host's call may reach anything
         host_method!("__moquiTestHost", "call", [Text, Text], None, call),
@@ -173,6 +182,30 @@ fn set_property(call: &mut Call<'_>) -> Result<Ret, HostError> {
         None => moqui_lib::env::clear_property(&name),
     }
     Ok(before.into())
+}
+
+/// `setAgent(agentId, runId)`: the context works for the agent `agentId` in its run `runId` (`ec.user.agentId`,
+/// `ec.user.agentRunId`), as a tool's call of a run does, unfenced, until it is set again; `null` is a person's own
+/// request. The agent it worked for before, as JSON (`{"agentId", "runId"}`), or `null`. Under `asAgent` (server.js).
+fn set_agent(call: &mut Call<'_>) -> Result<Ret, HostError> {
+    use moqui_core::context::AgentOrigin;
+    let agent_id = call.text(0).map(str::to_string).filter(|id| !id.is_empty());
+    let run_id = call.text(1).map(str::to_string).filter(|id| !id.is_empty());
+    let before = ExecutionContext::with_current(|ec| {
+        let before = ec.agent_origin();
+        ec.set_agent_origin(agent_id.map(|agent_id| AgentOrigin {
+            agent_id,
+            run_id,
+            withheld: None,
+            floor_scope: None,
+            mesh_session: None,
+        }));
+        before
+    })
+    .flatten();
+    Ok(before
+        .map(|origin| serde_json::json!({"agentId": origin.agent_id, "runId": origin.run_id}).to_string())
+        .into())
 }
 
 /// `setConf(selector, value)`: the running conf's attribute at the selector, over the conf files, as its environment

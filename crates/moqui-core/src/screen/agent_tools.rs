@@ -1183,10 +1183,10 @@ impl Drop for OwnErrors {
 /// The context works for the agent while its tool runs or tells what it would do, so that a service keeps from it what it
 /// keeps from any agent (`ec.user.agentId`: the rooms of `find#AgentHiddenRooms`), also where a person's own request asks:
 /// the preview of a call its user edited. A run's own context says so already and stays as it is.
-struct WorksFor(Option<AgentOrigin>);
+pub(super) struct WorksFor(Option<AgentOrigin>);
 
 impl WorksFor {
-    fn begin(origin: &RenderOrigin) -> Option<Self> {
+    pub(super) fn begin(origin: &RenderOrigin) -> Option<Self> {
         let RenderOrigin::Agent { agent_id, run_id } = origin else {
             return None;
         };

@@ -22,7 +22,8 @@ along with this software (see the LICENSE.md file). If not, see
 
     <service verb="store" noun="AgentTrigger" type="rust" location="moqui_llm::trigger::store_agent_trigger"
             transaction="ignore">
-        <description>Create or change a trigger (AgentAdmin) and keep what fires it: the cron job, paused while the trigger
+        <description>Create or change a trigger (AgentAdmin; without it, a person's own cron trigger of an agent whose
+            selfTriggers is Y, made safe: as themselves, approvalHold Y, small run limits) and keep what fires it: the cron job, paused while the trigger
             is paused or its breaker is open, and the link of its DataDocument to the AgentTriggers feed. The breaker and
             its count are not set here (reset#AgentTriggerBreaker).</description>
         <in-parameters>

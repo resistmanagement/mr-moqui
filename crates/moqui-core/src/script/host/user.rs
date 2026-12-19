@@ -138,6 +138,7 @@ pub(super) static USER: HostClass = HostClass {
         method!("ec.user", "loginKeyKind", [], None, leaf, login_key_kind),
         method!("ec.user", "loginKeyId", [], None, leaf, login_key_id),
         method!("ec.user", "agentId", [], None, leaf, agent_id),
+        method!("ec.user", "agentRunId", [], None, leaf, agent_run_id),
         method!("ec.user", "loginRules", [], login_rules),
         method!("ec.user", "initialAdminLocal", [], None, leaf, initial_admin_local),
     ],
@@ -537,6 +538,18 @@ fn agent_id(_: &mut Call<'_>) -> Result<Ret, HostError> {
         .map(|origin| origin.agent_id)
         .filter(|agent_id| !agent_id.is_empty());
     Ok(agent.into())
+}
+
+/// `agentRunId`: the run of the agent this execution context works for ([`crate::context::AgentOrigin`]), as `agentId`;
+/// null where it has no run (a person's own request, an MCP call outside a run). An app reads the run's conversation by it,
+/// such as what the person typed there, or records which run did what.
+fn agent_run_id(_: &mut Call<'_>) -> Result<Ret, HostError> {
+    let run = ExecutionContext::with_current(|ec| ec.agent_origin())
+        .flatten()
+        .filter(|origin| !origin.agent_id.is_empty())
+        .and_then(|origin| origin.run_id)
+        .filter(|run_id| !run_id.is_empty());
+    Ok(run.into())
 }
 
 fn has_permission(call: &mut Call<'_>) -> Result<Ret, HostError> {

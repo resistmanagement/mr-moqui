@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use moqui_tui::{layout_levels, outline_of, Breakpoints, FakeLink, Key, KeyPress, LinkCall, Overlay, Session};
+use moqui_tui::{layout_levels, outline_of, Agent, Breakpoints, FakeLink, Key, KeyPress, LinkCall, Overlay, Session};
 
 const TREE_JSON: &str = r#"{
   "v": 1,
@@ -241,6 +241,30 @@ fn a_button_menu_opens_its_items_and_one_posts() {
         .calls()
         .iter()
         .any(|call| matches!(call, LinkCall::Transition { url, .. } if url == "/tree/approve")));
+}
+
+#[test]
+fn an_agent_picks_an_open_menus_item_by_its_label() {
+    let (_, link) = tree_session();
+    let mut agent = Agent::open(link.clone(), "/tree", 100, 40);
+    assert!(agent.run("do Actions").ok);
+    // the menu's first item is Approve: Print is picked by its name, not by Enter on the first
+    let answer = agent.run("do Print");
+    assert!(answer.ok, "{}", answer.text);
+    assert!(!link
+        .calls()
+        .iter()
+        .any(|call| matches!(call, LinkCall::Transition { url, .. } if url == "/tree/approve")));
+    assert!(agent.run("do Actions").ok);
+    let answer = agent.run("do Approve");
+    assert!(answer.ok, "{}", answer.text);
+    assert!(link
+        .calls()
+        .iter()
+        .any(|call| matches!(call, LinkCall::Transition { url, .. } if url == "/tree/approve")));
+    // a name the menu does not have goes on to the screen's elements
+    assert!(agent.run("do Actions").ok);
+    assert!(!agent.run("do Frobnicate").ok);
 }
 
 #[test]
