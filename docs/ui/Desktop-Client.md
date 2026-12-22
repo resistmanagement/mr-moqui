@@ -201,6 +201,7 @@ while the window is hidden.
 | `mail-state` | a thread's read, flag, archive, move or trash, as absolute values, in order; shown in the stored rows at once; with `seen` at `clientApi` 4 |
 | `chat-edit`, `chat-redact`, `chat-react`, `poll-vote` | a message's edit, redaction, reaction or poll vote, once by its `clientRef`, the four of one message in order (`clientApi` 4) |
 | `internal-send` | an internal message's send, once by its `clientRef`, where the server's `server.features.internalSendRef` says so (a `mail-send` of one becomes it); no files |
+| `window-layout` | An explicit save, rename or delete of a [named layout](#saved-layouts). The server advertises `server.features.windowLayouts`. Edits to one layout are delivered in order. |
 | `map-place` | a place saved on the offline Maps screen (`{clientRef, label, longitude, latitude}`), sent to Maps' `savePlace` once by its `clientRef`, all in one order, where the server's `server.features.placeRef` says so; a refusal keeps no ref, so its retry may be saved, and a 403 with the server's reason fails rather than waiting for a sign-in (plans/archive/Maps-Offline.md §2.5) |
 
 - **WebrootChat's rules:** no answer, 408, 429 and 5xx are tried again after 2, 5, 15 and 60 seconds; 401, and a 403 with
@@ -527,6 +528,38 @@ files the library's `parts.json` lists for the part) are in `libs.txt`; a golden
 - **In the shell, not on the web:** mail's remote images are not offered (the shell's CSP); Chat's "Copy link" copies a
   shell address.
 
+## Saved layouts
+
+Open **Arrange windows → Saved layouts…** in a desktop home or application window to save its
+[tools and positions](Qvt-Client.md#named-layouts). Check **Include current screen** to save the page as well.
+Each window keeps its own current arrangement. The top and bottom handles let you reserve space for tools.
+In the home window, **Float Chat** moves the existing Chat panel out of the page. You can now open Inbox
+without losing that conversation. A configured start screen replaces the home panel.
+
+The bundled home can show its local screens while offline. For other screens it offers to open an application
+window while connected. Applying a layout lists tools it could not open. Apply it again when those tools
+are available. Sync never moves an open window.
+
+The desktop reads `/apps/windowLayouts?includeDefinitions=true` into the account store. **Pending** means that
+a change is in the [outbox](#the-outbox-and-drafts), available after a restart. **Synced** means the server has
+acknowledged it. If a save fails, the dialog shows its reason and **Retry**. Check pending work before signing
+out of a shared device, which removes the account store.
+
+Each queued save has a unique `clientRef` and names the revision it started from. Retrying a lost reply uses
+the same reference. If two devices edited the same layout, the server keeps the existing version and creates
+a **conflict copy** for the later save. Later queued edits follow that copy. A stale rename or delete is refused.
+
+## Shipment printers
+
+Open **Desktop printers…** in an application window's account menu. Select Main and Label printers, verify
+each with a test page and enable automatic printing only for the intended workstation. Enable ZPL II only
+on a compatible raw queue. The bundled home and ordinary web tabs have no printer access.
+
+Choose a usual destination for label purchases. A different selection on one purchase leaves the default
+unchanged. A queue receipt confirms submission. If the outcome is uncertain, check the printer before using
+the shipment's reprint action. See [direct shipment printing](../../crates/moqui-desktop/README.md#direct-shipment-printing)
+for formats, media and driver setup.
+
 ## Chat crypto
 
 The shell owns the account's chat crypto device, named for the computer ("MR Moqui desktop on <host>",
@@ -544,11 +577,14 @@ verifies and is set up there.
 
 ## Web tabs
 
+Choose **Web tabs…** from the tray (the menu bar icon on macOS) to enter an address for a first tab or to
+open the settings. With tabs open, ＋ opens another and ⋯ opens the same settings.
+
 A link from the app to another site opens in the system browser. A setting in the tabs' menu, ⋯, opens links in a tab
 of the app's window instead, beside the app's own first tab; it is off by default, and the warning beside it says why:
 the tabs' Chromium is the one the app was built with and can fall behind Chromium's security releases, so the built-in
-browser is for your MR Moqui servers and sites you trust, and your regular browser for the public internet. A new tab
-(＋) is always there. The strip over the tabs is the app's own: the tabs, ＋
+browser is for your MR Moqui servers and sites you trust, and your regular browser for the public internet.
+The strip over the tabs is the app's own: the tabs, ＋
 for a new one, the address line (an address, never a search), back, forward, reload, a bookmark, ◧ to show the app
 beside the page as a column, the counts of the app (each opens the column on its tray tab) and the call you are in, with
 its microphone and Leave. The menu has a new or private tab (one that keeps nothing after it closes), the bookmarks,

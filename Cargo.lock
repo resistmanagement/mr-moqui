@@ -710,7 +710,7 @@ dependencies = [
 [[package]]
 name = "candle-core"
 version = "0.11.1"
-source = "git+https://github.com/moqui/candle?rev=ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1#ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1"
+source = "git+https://github.com/moqui/candle?rev=7e102045e66f5707228522ec95824dabc4ed5c52#7e102045e66f5707228522ec95824dabc4ed5c52"
 dependencies = [
  "accelerate-src",
  "ash",
@@ -745,7 +745,7 @@ dependencies = [
 [[package]]
 name = "candle-kernels"
 version = "0.11.1"
-source = "git+https://github.com/moqui/candle?rev=ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1#ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1"
+source = "git+https://github.com/moqui/candle?rev=7e102045e66f5707228522ec95824dabc4ed5c52#7e102045e66f5707228522ec95824dabc4ed5c52"
 dependencies = [
  "cudaforge",
 ]
@@ -753,7 +753,7 @@ dependencies = [
 [[package]]
 name = "candle-metal-kernels"
 version = "0.11.1"
-source = "git+https://github.com/moqui/candle?rev=ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1#ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1"
+source = "git+https://github.com/moqui/candle?rev=7e102045e66f5707228522ec95824dabc4ed5c52#7e102045e66f5707228522ec95824dabc4ed5c52"
 dependencies = [
  "block2",
  "half",
@@ -768,7 +768,7 @@ dependencies = [
 [[package]]
 name = "candle-nn"
 version = "0.11.1"
-source = "git+https://github.com/moqui/candle?rev=ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1#ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1"
+source = "git+https://github.com/moqui/candle?rev=7e102045e66f5707228522ec95824dabc4ed5c52#7e102045e66f5707228522ec95824dabc4ed5c52"
 dependencies = [
  "accelerate-src",
  "candle-core",
@@ -787,7 +787,7 @@ dependencies = [
 [[package]]
 name = "candle-vulkan-kernels"
 version = "0.11.1"
-source = "git+https://github.com/moqui/candle?rev=ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1#ba749e047f918b4f56a65fe975a7a2e3cc3cd3c1"
+source = "git+https://github.com/moqui/candle?rev=7e102045e66f5707228522ec95824dabc4ed5c52#7e102045e66f5707228522ec95824dabc4ed5c52"
 
 [[package]]
 name = "castaway"
@@ -4508,7 +4508,7 @@ dependencies = [
 [[package]]
 name = "ironcalc"
 version = "0.9.1"
-source = "git+https://github.com/moqui/IronCalc?rev=4f6fd71f5836140443dcf500ec6eb38c23c60444#4f6fd71f5836140443dcf500ec6eb38c23c60444"
+source = "git+https://github.com/moqui/IronCalc?rev=64683a04e4db728d764f04ffab17826fd527e298#64683a04e4db728d764f04ffab17826fd527e298"
 dependencies = [
  "bitcode",
  "chrono",
@@ -4523,7 +4523,7 @@ dependencies = [
 [[package]]
 name = "ironcalc_base"
 version = "0.9.1"
-source = "git+https://github.com/moqui/IronCalc?rev=4f6fd71f5836140443dcf500ec6eb38c23c60444#4f6fd71f5836140443dcf500ec6eb38c23c60444"
+source = "git+https://github.com/moqui/IronCalc?rev=64683a04e4db728d764f04ffab17826fd527e298#64683a04e4db728d764f04ffab17826fd527e298"
 dependencies = [
  "bitcode",
  "chrono",
@@ -5456,6 +5456,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "calamine",
+ "csv",
  "encoding_rs",
  "flate2",
  "foldhash 0.2.0",
@@ -5470,6 +5471,7 @@ dependencies = [
  "inventory",
  "ironcalc",
  "jiff",
+ "mail-parser",
  "md-5",
  "memchr",
  "moqui-db",
@@ -5575,6 +5577,7 @@ dependencies = [
  "postgres-types",
  "postgresql_embedded",
  "rcgen",
+ "rustix",
  "rustls",
  "socket2",
  "tar",
@@ -7766,7 +7769,7 @@ dependencies = [
 [[package]]
 name = "quickjs-oxide"
 version = "0.5.0"
-source = "git+https://github.com/moqui/quickjs-oxide?rev=292a275855d9706a4309f5350799e462c5ec08b3#292a275855d9706a4309f5350799e462c5ec08b3"
+source = "git+https://github.com/moqui/quickjs-oxide?rev=181d9fad3bcfe1dc089cf3bce49d32ec4e1feaac#181d9fad3bcfe1dc089cf3bce49d32ec4e1feaac"
 dependencies = [
  "num-bigint 0.5.1",
  "num-traits",
@@ -7777,7 +7780,7 @@ dependencies = [
 [[package]]
 name = "quickjs-oxide-core"
 version = "0.5.0"
-source = "git+https://github.com/moqui/quickjs-oxide?rev=292a275855d9706a4309f5350799e462c5ec08b3#292a275855d9706a4309f5350799e462c5ec08b3"
+source = "git+https://github.com/moqui/quickjs-oxide?rev=181d9fad3bcfe1dc089cf3bce49d32ec4e1feaac#181d9fad3bcfe1dc089cf3bce49d32ec4e1feaac"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -7787,7 +7790,7 @@ dependencies = [
 [[package]]
 name = "quickjs-oxide-regexp"
 version = "0.5.0"
-source = "git+https://github.com/moqui/quickjs-oxide?rev=292a275855d9706a4309f5350799e462c5ec08b3#292a275855d9706a4309f5350799e462c5ec08b3"
+source = "git+https://github.com/moqui/quickjs-oxide?rev=181d9fad3bcfe1dc089cf3bce49d32ec4e1feaac#181d9fad3bcfe1dc089cf3bce49d32ec4e1feaac"
 
 [[package]]
 name = "quinn"

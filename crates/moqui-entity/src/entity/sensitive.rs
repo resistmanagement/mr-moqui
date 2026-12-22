@@ -130,6 +130,9 @@ const AUDIT_ENTITY_KEYS: &[&str] = &[
     // link digests, the latest position (and the XMPP app's, kept apart) and the trail, which only
     // org.moqui.maps.LocationServices reads and writes, for the owner and the current audience; no generic tool, REST
     // resource or agent reads them, an ADMIN's included
+    // The run services enforce ownership and read-only administrator access, including for the outputs.
+    "agentrunrecord",
+    "agentrunoutput",
     "locationshare",
     "locationshareaudience",
     "locationshareaudiencemember",
@@ -183,6 +186,11 @@ const SERVICE_WRITTEN_ENTITY_KEYS: &[&str] = &[
     "ingestkey",
     // a managed instance's environment (and so its machine access), dependencies and secret bindings decide which vault
     // items its provision opens, and its actions are its record (plans/archive/Vault-Instances.md §4.1)
+    // Helper identity, TLS pinning, permissions and membership must change only through the audited services.
+    // File access policy controls whether local downloads may write an external directory.
+    "llmhelper",
+    "llmmodelserver",
+    "llmlocalmodel",
     "instanceenvironment",
     "instancecluster",
     "appinstance",
@@ -768,6 +776,10 @@ mod tests {
         assert!(!is_secret_config_entity("moqui.database.DatabaseConnection"));
         assert!(is_restricted_generic_entity("moqui.database.DatabaseConnection"));
         assert!(!is_audit_entity("moqui.entity.EntityAuditLog"));
+        for name in ["moqui.agent.code.AgentRunRecord", "moqui.agent.code.AgentRunOutput"] {
+            assert!(is_restricted_generic_entity(name));
+            assert!(is_generic_write_refused(name));
+        }
         // shared live locations: only their own services read them, never a generic read, an ADMIN's included
         for name in [
             "moqui.maps.LocationShare",
@@ -860,6 +872,9 @@ mod tests {
         }
         // an instance's environment and secret bindings: read by the tools, written only by the instance services
         for name in [
+            "moqui.llm.LlmHelper",
+            "moqui.llm.LlmModelServer",
+            "moqui.llm.LlmLocalModel",
             "moqui.server.instance.InstanceEnvironment",
             "moqui.server.instance.AppInstanceSecret",
             // an instance's extensions (K5) take the instance's own protection: written only by its services

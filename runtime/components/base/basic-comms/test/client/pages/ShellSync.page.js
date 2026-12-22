@@ -5,6 +5,9 @@
 // transition. The duration of the visual animation is not part of those checks.
 Quasar.QDialog.props.transitionDuration.default = 40;
 Quasar.QMenu.props.transitionDuration.default = 40;
+// The server is a stand-in here, so the network is too: a browser with no network interface (an offline build's container)
+// says it is offline, which Chat reads beside the host's own answers.
+Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
 const until = async (check, what, ms) => {
     const end = Date.now() + (ms || 5000);
     await Vue.nextTick();
@@ -2526,6 +2529,47 @@ test("a compose from the phone (sms: and smsto: links): to a thread's number it 
         simHost.held = false;
         moqui.sim.told("threads", {});
         root.setUrl("/qapps/BasicComms/Chat?chatRoomId=R1");
+    }
+});
+
+test("saved layouts survive reopening Arrange offline, show failures and follow the conflict copy after reconnect", async () => {
+    const prior = host.kinds;
+    const wasOnline = server.online;
+    const position = JSON.stringify(moqui.floats.snapshot());
+    const base = {layoutId: "work", layoutName: "Work", revision: "before", definition: "original"};
+    const cache = [base];
+    answers["/apps/windowLayouts"] = () => ({layouts: clone(cache)});
+    host.kinds = {...prior, kinds: [...prior.kinds, "window-layout"]};
+    const change = {layoutId: "work", layoutName: "Work", baseRevision: "before", clientRef: "local1", saveAction: "save", definition: "mine"};
+    try {
+        server.online = false;
+        const open = () => moqui.layouts.storeFor(outbox);
+        await open().write(change);
+        assert.equal((await open().list())[0].status, "Pending");
+        move("local1", {state: "failed", error: "Save refused"});
+        const first = (await open().list())[0];
+        assert.equal(first.problem, "Save refused");
+        assert.equal(first.status, "Save failed");
+        await open().retry(first.retry);
+        assert.equal(opOf("local1").state, "retry");
+        await open().write({...change, baseRevision: "local1", clientRef: "local2", definition: "my second edit"});
+        server.online = true;
+        base.revision = "remote";
+        base.definition = "other device";
+        cache.push({...base, layoutId: "local1", revision: "local1", layoutName: "Work (conflict copy)", definition: "mine"});
+        drop("local1");
+        tell({kind: "sent", op: "window-layout", clientRef: "local1", json: { receipt: { layoutId: "local1", conflict: true }}});
+        const rows = await open().list();
+        assert.equal(rows.length, 2);
+        assert.equal(rows.find(row => row.layoutId === "work").definition, "other device");
+        assert.equal(rows.find(row => row.layoutId === "local1").definition, "my second edit");
+        assert.equal(rows.find(row => row.layoutId === "local1").layoutName, "Work (conflict copy)");
+        assert.equal(JSON.stringify(moqui.floats.snapshot()), position, "sync never reapplies a layout");
+    } finally {
+        drop("local1"); drop("local2");
+        host.kinds = prior;
+        server.online = wasOnline;
+        delete answers["/apps/windowLayouts"];
     }
 });
 })();

@@ -82,8 +82,10 @@
 
     <!-- For development, record more: screen content as spans, and entity frame times as metrics. Screens, transitions
         and services have both by default. Set moqui_conf__telemetry__sample_ratio=1 to keep every span, not only those of error and
-        slow traces. -->
-    <telemetry>
+        slow traces. Development stores every root and keeps each kept trace whole, with its statements (the volume
+        rules off). -->
+    <telemetry root-sample-ratio="1" visit-root-sample-ratio="1" kept-trace-interval-seconds="0" kept-traces-per-hour="0"
+            kept-trace-spans="0" slow-statement-ms="0">
         <artifact type="AT_XML_SCREEN_CONTENT" spans="true" metrics="true"/>
         <artifact type="AT_ENTITY" spans="false" metrics="true"/>
         <!-- OTLP over gRPC over HTTP/2 on the HTTPS listener -->
@@ -185,6 +187,25 @@
             tunnel models.plete.me, plete-repo deploy/models-gate) share one copy in memory. The helper's config and keys are
             ~/.config/plete-models (qwen4-helper.toml, helper-keys.txt; this server's key is line 1, in runtime/.env).
             Reasoning by OpenAI's names, which the helper maps to Qwen4's (none is off). -->
+        <!-- Native Glimmer, with the same sampling and effort as muse-glimmer on llama.cpp below. -->
+        <model id="glimmer" endpoint="local" name="muse-glimmer-1.5-30b-int4" tier="balanced" context-window="131072"
+                max-output="16000" temperature="1.0">
+            <api-config>{"top_p":0.95,"top_k":64,"min_p":0}</api-config>
+            <reasoning level="none">{"reasoning_effort":"low"}</reasoning>
+            <reasoning level="low">{"reasoning_effort":"low"}</reasoning>
+            <reasoning level="medium">{"reasoning_effort":"medium"}</reasoning>
+            <reasoning level="high">{"reasoning_effort":"high"}</reasoning>
+            <reasoning level="max">{"reasoning_effort":"xhigh"}</reasoning>
+        </model>
+        <model id="glimmer-iq3" endpoint="local" name="muse-glimmer-1.5-30b-gsq-rco-iq3_xxs" tier="balanced" context-window="131072"
+                max-output="16000" temperature="1.0">
+            <api-config>{"top_p":0.95,"top_k":64,"min_p":0}</api-config>
+            <reasoning level="none">{"reasoning_effort":"low"}</reasoning>
+            <reasoning level="low">{"reasoning_effort":"low"}</reasoning>
+            <reasoning level="medium">{"reasoning_effort":"medium"}</reasoning>
+            <reasoning level="high">{"reasoning_effort":"high"}</reasoning>
+            <reasoning level="max">{"reasoning_effort":"xhigh"}</reasoning>
+        </model>
         <endpoint id="qwen4_helper" protocol="chat-completions" url="http://127.0.0.1:8090" local="true" idle-timeout="600"/>
         <model id="qwen4-iq3" endpoint="qwen4_helper" name="qwen4-35b-a3b-gsq-rco-iq3_s" tier="balanced" context-window="65536"
                 max-output="8000" prompt-cache-key="true">

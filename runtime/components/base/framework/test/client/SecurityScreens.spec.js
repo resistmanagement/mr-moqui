@@ -45,8 +45,9 @@ feature("a /qapps document render mode goes to the same path and query under /ap
         const csv = anon.get("/qapps/tools/Home?pageNoLimit=true&renderMode=csv")
         const doubled = anon.get("/qapps//evil.example/x?renderMode=xsl-fo")
         const s = formSession(USER, PASSWORD)
-        const shell = s.get("/qapps/system/Operations/SupportSummary?renderMode=html")
-        const followed = s.get("/qapps/system/Operations/SupportSummary?renderMode=html-print", { follow: true })
+        // Compare the two render modes on a small page without gathering the instance diagnostics for a printout.
+        const shell = s.get("/qapps/tools/StatusFlows?renderMode=html")
+        const followed = s.get("/qapps/tools/StatusFlows?renderMode=html-print", {follow: true})
         return { print, csv, doubled, shell, followed }
     },
     then({ print, csv, doubled, shell, followed }) {
@@ -59,7 +60,7 @@ feature("a /qapps document render mode goes to the same path and query under /ap
         shell.status == 200
         shell.text.includes("moqui-config")
         followed.status == 200
-        followed.url.includes("/apps/system/Operations/SupportSummary?renderMode=html-print")
+        followed.url.includes("/apps/tools/StatusFlows?renderMode=html-print")
         followed.text.includes("@page")
         !followed.text.includes("moqui-config")
     },
@@ -232,6 +233,9 @@ feature("A01 the login form posts to the login path", {
     when() { return { body: session().get("/Login").text } },
     then({ body }) {
         body.includes("Login/login")
+        body.includes("Login/resetPassword")
+        body.includes("Login/changePassword")
+        body.includes("/js/login-water.js")
         !body.toLowerCase().includes("javascript:")
     },
 })
@@ -252,12 +256,14 @@ feature("A01 an anonymous data import does not fetch a location", {
 })
 
 // test_a01_more.py: test_apps_qzsign_without_login_is_401
-feature("A01 qzSign without a login is 401 and not a signature", {
-    when() { return { res: session().get("/apps/qzSign", { params: { message: "hello" } }) } },
-    then({ res }) {
-        res.status == 401 || res.status == 403
-        !res.text.toLowerCase().includes("qz-private-key")
-        res.magic != "%PDF"
+feature("A01 the retired print signing route is absent even with a login", {
+    when() {
+        requireFixture(USER, PASSWORD)
+        const s = formSession(USER, PASSWORD)
+        return {res: s.get("/apps/qzSign", {params: {message: "hello"}})}
+    },
+    then({res}) {
+        res.status == 404
     },
 })
 

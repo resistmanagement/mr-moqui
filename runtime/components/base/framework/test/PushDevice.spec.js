@@ -15,7 +15,7 @@ const TOKEN_PREFIX = "pushdevice-spec-"
 const TOKEN_URI = "https://oauth2.pushdevice-spec.invalid/token"
 const FCM_BASE = "https://fcm.pushdevice-spec.invalid"
 const SEND_URL = FCM_BASE + "/v1/projects/demo-project/messages:send"
-// the QZ signer's RSA test key (crates/moqui-lib/testdata/qz-test-key-pkcs8.pem)
+// the shared RSA test key (crates/moqui-lib/testdata/rsa-test-key-pkcs8.pem)
 const KEY = [
     "-----BEGIN PRIVATE KEY-----",
     "MIIEvwIBADANBgkqhkiG9w0BAQEFAASCBKkwggSlAgEAAoIBAQC6yj4GKhXZtCnO",
@@ -487,7 +487,8 @@ feature("a ring's end goes to the apps only; a message FCM refuses, or an FCM ou
         // FCM down: tried three times for the first device, the second not tried, neither counted against
         http.clear()
         http.add(tokenAnswer)
-        http.add(fcmAnswer(503, {error: {code: 503, status: "UNAVAILABLE"}}))
+        // Exercise all three attempts without waiting for the default exponential backoff.
+        http.add({...fcmAnswer(503, {error: {code: 503, status: "UNAVAILABLE"}}), headers: {"Retry-After": "0"}})
         const down = sendPush({})
         const downTries = http.requests().filter(request => request.url == SEND_URL).length
         return {ended, endedBody, rejected, rejectedTries, down, downTries, a: row(TOKEN_PREFIX + "a"), b: row(TOKEN_PREFIX + "b")}

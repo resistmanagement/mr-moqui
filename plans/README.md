@@ -53,6 +53,9 @@ results. The [shared review protocol](ui-review-shared-gallery.md#common-review-
   [artifact authoring](ui-review-dev-aide-authoring.md), including the guided terminal editors.
 
 **Phase 13: LLM, A2A and Assist**
+- [Document Reading](archive/Document-Reading.md) and the [legacy format review](archive/Document-Legacy-Review.md)
+  are archived. See [Assist](../docs/ai/Assist.md#reading-documents) for selecting files and checking citations,
+  and the [service reference](../docs/dev/JS-Framework-Services.md#documentservices) for sources and formats.
 - [Self-Audit.md](Self-Audit.md): the owner of an instance has it reviewed by a model of their choice, from what people ask
   Assist and take back: an internal report, and as an option one to file upstream, with security problems apart. For 0.1.0;
   plan of 2026-12-16, nothing built.
@@ -147,6 +150,8 @@ results. The [shared review protocol](ui-review-shared-gallery.md#common-review-
 - [JMP-Chat2.md](JMP-Chat2.md): a JMP (jmp.chat) number after [JMP-Chat](archive/JMP-Chat.md) (plan, Dec 2, 2026): the XMPP client adapter (J6) ready for a live account (self-service for a JID elsewhere, files out by the account's HTTP upload, texts from the person's own phone, catch-up across a restart, refused sends failing their deliveries, the bot's commands over the session), Jingle calls over that session (STUN, DTMF, the ring timeout), and the live run on a real number; phases JC0 to JC5.
 
 **Desktop and mobile apps**
+- [Layout-Print.md](Layout-Print.md) covers flexible work areas, named layouts, the Commons/Comms drawer and
+  native desktop printing for documents and labels.
 - [Release-Checks.md](Release-Checks.md): learning of a new release without going to look (plan, Nov 30, 2026, nothing built; short, to expand before it is built; it came out of the archived [Autofill-Tools](archive/Autofill-Tools.md)): the project's scheduled watch of Chromium and CEF against the desktop app's pin, a release feed per product with a security mark, the apps' update check with a warning on web tabs when behind a security release, a server's check off by default with a check by hand, shown as System "Needs attention" readiness checks with one notification per release, and installed components checked against their git remote's version tags or a release feed; nothing installs by itself; phases RC1 to RC3.
 
 **Deployment**

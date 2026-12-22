@@ -10,7 +10,11 @@ set -o pipefail
 # Every command below belongs to the throwaway fixture. A caller's runtime can contain directory symlinks into a
 # live workspace, and its worker override changes the defaults these checks exercise. Explicit env overrides on
 # individual checks still work; unsetting these here affects only this self-test process and its children.
-unset MOQUI_RUNTIME MOQ_TEST_WORKERS VAULT_WASM_ENSURED MOQ_GPL_HELPER_URL
+unset MOQUI_TEST_TEMPLATE_DIR MOQUI_TEST_SNAPSHOT_DIR MOQ_TEST_DB_LOG
+unset MOQUI_RUNTIME MOQ_TEST_WORKERS MOQ_TEST_PARALLEL MOQUI_TEST_SPEED VAULT_WASM_ENSURED MOQ_GPL_HELPER_URL
+# Nor the offline mode a source release's ./moq sets for what it runs, where a build clones no GPL helper: the checks of
+# an offline build set it themselves.
+unset CARGO_NET_OFFLINE npm_config_offline
 # A build here never clones the GPL helper from GitHub: the checks that build it set MOQ_GPL_HELPER= (the default rule)
 # and give it a local repository or a dry run.
 export MOQ_GPL_HELPER=0
@@ -139,6 +143,10 @@ cp "$SRC/.cargo/config.toml" "$R/.cargo/"
 cat >"$R/target/release/moqui" <<'EOF'
 #!/bin/sh
 # moqui stub: records its arguments and env, and fakes save-db / load-save.
+if [ -n "${MOQ_TEST_DB_LOG:-}" ]; then
+    [ -n "${MOQUI_TEST_SNAPSHOT_DIR:-}" ] && [ -d "$(dirname "$MOQUI_TEST_SNAPSHOT_DIR")" ] || exit 9
+    echo "$MOQUI_TEST_SNAPSHOT_DIR" >>"$MOQ_TEST_DB_LOG"
+fi
 echo "stub: $* conf=${MOQUI_CONF:-}" >>"$(dirname "$0")/calls.log"
 case $1 in
     embedded) [ "$2" = checksum ] && echo "0000000000000000000000000000000000000000000000000000000000000000  runtime" ;;
@@ -187,6 +195,7 @@ if [ "$pkg" = moqui-ml-helper ]; then
 fi
 if [ "${t##*/}" = gpl-helper ]; then
     # the GPL helper's build, in its clone: the moqui-mesh patch rewrites its lock, and the binary lands in target/gpl-helper
+    cp Cargo.lock "$(dirname "$0")/../gpl-lock.seen"
     echo patched >>Cargo.lock
     [ -z "${CARGO_STUB_HELPER_FAIL:-}" ] || exit 1
     # an interrupted build: the signal (INT or TERM) to the subshell that started cargo and to cargo, as a Ctrl-C to
@@ -558,6 +567,40 @@ check "the desktop bundle refuses a missing ML helper" 1 'no ML helper beside ta
     env PATH="$FIX/rustc-win:$PATH" bash "$FIX/moq-fn.sh" "$R" stage_desktop_ml_helper "$FIX/desktop-bin"
 mv "$FIX/mlh.keep" "$R/target/release/moqui-ml-helper"
 rm -rf "$FIX/desktop-bin"
+# the macOS bundle, with a uname and tools of its own: the .app kept beside a dmg, ad hoc signing, Finder asked first
+mkdir -p "$FIX/mac-bin" "$FIX/mac-bundle/MR-Moqui.app"
+printf '#!/bin/sh\necho Darwin\n' >"$FIX/mac-bin/uname"
+printf '#!/bin/sh\necho "osascript: $*" >&2\nexit "${OSASCRIPT_STUB_STATUS:-0}"\n' >"$FIX/mac-bin/osascript"
+printf '#!/bin/sh\nexit "${CODESIGN_STUB_STATUS:-0}"\n' >"$FIX/mac-bin/codesign"
+chmod +x "$FIX"/mac-bin/*
+mac_fn() {
+    env -u CI -u APPLE_SIGNING_IDENTITY -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD PATH="$FIX/mac-bin:$PATH" \
+        ${MAC_ENV:+"$MAC_ENV"} bash "$FIX/moq-fn.sh" "$R" "$@"
+}
+check "a dmg keeps its app on macOS" 0 '^app,dmg$' -- mac_fn desktop_bundles dmg
+check "bundles with the app stay as they are" 0 '^dmg,app$' -- mac_fn desktop_bundles dmg,app
+check "no bundles named stay none" 0 '^$' -- mac_fn desktop_bundles ''
+check "a deb is no macOS bundle" 0 '^deb$' -- mac_fn desktop_bundles deb
+check "the macOS app is signed ad hoc by default" 0 '"signingIdentity":"-"' -- mac_fn desktop_adhoc_config
+MAC_ENV=APPLE_SIGNING_IDENTITY=me
+lacks "an identity given is the one that signs" 'signingIdentity' -- mac_fn desktop_adhoc_config
+MAC_ENV=APPLE_CERTIFICATE=x
+check "a certificate needs its password" 1 'needs APPLE_CERTIFICATE_PASSWORD' -- mac_fn desktop_signing_info
+MAC_ENV=
+check "a dmg asks for Finder first" 0 'osascript: .*application "Finder"' -- mac_fn ask_finder_for_dmg dmg
+check "the config's bundles have a dmg" 0 'osascript: ' -- mac_fn ask_finder_for_dmg ''
+lacks "an app alone needs no Finder" 'osascript' -- mac_fn ask_finder_for_dmg app
+MAC_ENV=CI=true
+lacks "CI=true asks for no Finder" 'osascript' -- mac_fn ask_finder_for_dmg dmg
+MAC_ENV=OSASCRIPT_STUB_STATUS=1
+check "no permission for Finder stops the build" 1 'Privacy & Security > Automation' -- mac_fn ask_finder_for_dmg dmg
+MAC_ENV=
+check "the app's signature is checked" 0 '' -- mac_fn check_desktop_signature "$FIX/mac-bundle"
+MAC_ENV=CODESIGN_STUB_STATUS=1
+check "a signature that does not verify stops the build" 1 'does not verify' -- mac_fn check_desktop_signature "$FIX/mac-bundle"
+MAC_ENV=
+check "a build that left no app stops" 1 'no app bundle' -- mac_fn check_desktop_signature "$FIX/mac-bin"
+rm -rf "$FIX/mac-bin" "$FIX/mac-bundle"
 check "run --enterprise" 0 'target/enterprise/moqui$' -- dry "$M" run --enterprise
 check "build --embed" 0 'features maximal\\?,devtools\\?,embed-production -p moqui$' -- dry "$M" build --embed production
 check "build --embed=all with the programs" 0 'features lite\\?,embed-all\\?,embed-opensearch\\?,embed-chromium -p moqui$' -- \
@@ -680,6 +723,8 @@ printf '[package]\nname = "crate-x"\n' >"$R/runtime/components/addon/crate-x/Car
 printf '[workspace]\n\n[patch.crates-io]\n# a patched crate\ncrate-p = { path = "patches/crate-p" }\n\n[profile.release]\nlto = true\n' \
     >"$R/Cargo.toml"
 : >"$R/Cargo.lock"
+check "single build refuses to omit a Rust component" 1 'generated application crate' -- dry "$M" test-framework --single-build
+lacks "a native component selects the package build by default" 'CARGO_PROFILE_TEST_OPT_LEVEL' -- dry "$M" test-framework
 check "build links an add-on component crate" 0 'Linking component crate crate-x' -- "$M" build --debug
 # On Windows the path in that Cargo.toml is a forward-slash drive path (D:/...), which cargo.exe can open. A Git Bash
 # /d/... path is not: cargo.exe looks for D:\d\... and does not find the crate. A backslash in a TOML basic string is
@@ -1248,8 +1293,8 @@ check "help chromium-download" 0 'AppArmor profile' -- "$M" help chromium-downlo
 check "help test-all" 0 'whole regression suite' -- "$M" help test-all
 check "test-all dry run offline webroot" 0 'moqui test-client webroot --offline$' -- dry "$M" test-all
 check "test-all dry run offline dev-aide" 0 'moqui test-client runtime/components/dev/dev-aide --offline$' -- dry "$M" test-all
-check "test-all dry run turns the demo component on" 0 'moq test --release --nobuild -D demo_disabled=false demo$' -- dry "$M" test-all
-check "test-all dry run runs cargo test" 0 'cargo test --workspace$' -- dry "$M" test-all
+check "test-all dry run turns the demo component on" 0 'moq test --debug --nobuild -D demo_disabled=false demo$' -- dry "$M" test-all
+check "test-all dry run runs cargo test" 0 'cargo test --workspace --no-fail-fast$' -- dry "$M" test-all
 lacks "test-all dry run has no node suite" 'node --test' -- dry "$M" test-all
 lacks "test-all dry run runs no acceptance test" 'gate3|client_browser|tui_screens|test-slow|--slow|--acceptance' -- dry "$M" test-all
 check "test-all has no --slow" 1 'unknown option --slow' -- "$M" test-all --slow
@@ -1264,16 +1309,35 @@ lacks "test-framework runs no app suite" '\(apps\)' -- dry "$M" test-framework
 check "help test-clients" 0 'crates/moqui-client-tauri' -- "$M" help test-clients
 check "help test-baseline" 0 'baseline-reference.json' -- "$M" help test-baseline
 check "test-baseline runs the baseline test alone" 0 \
-    'cargo test -p moqui-host --test it baseline:: -- --ignored --test-threads=1 --nocapture$' -- dry "$M" test-baseline
+    'cargo test --workspace --no-fail-fast --test it baseline:: -- --ignored --test-threads=1 --nocapture$' -- dry "$M" test-baseline
 check "test-baseline refuses another option" 1 'test-baseline takes --record' -- "$M" test-baseline --nope
-check "test-framework runs the speed baseline first" 0 '^== speed baseline' -- \
+check "test-framework builds before measuring the baseline" 0 '^== workspace build' -- \
     sh -c "MOQ_DRY_RUN=1 '$M' test-framework 2>&1 | grep '^== ' | head -n 1"
 check "test-framework skips the baseline with a pinned speed" 0 'not run: MOQUI_TEST_SPEED is 2' -- \
     sh -c "MOQUI_TEST_SPEED=2 MOQ_DRY_RUN=1 '$M' test-framework 2>&1"
-check "test-clients runs the client's tests" 0 'cargo test -p moqui-client$' -- dry "$M" test-clients
-check "test-clients runs the apps' tests" 0 'cargo test --manifest-path crates/moqui-mobile/Cargo.toml$' -- dry "$M" test-clients
+check "default build prepares all test targets once" 0 'CARGO_PROFILE_TEST_OPT_LEVEL=1 .*cargo test --workspace --no-fail-fast --no-run$' -- \
+    dry "$M" test-framework
+check "single build refuses a conflicting package" 1 'no package option' -- dry "$M" test-framework --single-build --release
+check "single build stops if the workspace did not compile" 1 'FAILED  workspace build' -- \
+    env CARGO_STUB_FAIL=1 "$M" test-framework --single-build
+# The two branches run in subshells. A failure of either must reach the task, with both in its summary.
+printf 'exit 0\n' >"$R/scripts/moq-test.sh"
+check "parallel framework reports cargo failure and finishes the specs" 1 'passed  moqui test demo \([0-9]+s\)' -- \
+    env MOQUI_TEST_SPEED=1 MOQ_TEST_PARALLEL=1 CARGO_STUB_FAIL=1 "$M" test-framework --release --nobuild
+printf 'exit 7\n' >"$R/scripts/moq-test.sh"
+check "parallel framework reports a script failure" 1 'FAILED  scripts/moq-test.sh \(exit 7,' -- \
+    env MOQUI_TEST_SPEED=1 MOQ_TEST_PARALLEL=1 "$M" test-framework --release --nobuild
+printf 'exit 0\n' >"$R/scripts/moq-test.sh"
+check "parallel framework reports elapsed time on success" 0 'Wall time [0-9]+s' -- \
+    env MOQUI_TEST_SPEED=1 MOQ_TEST_PARALLEL=1 "$M" test-framework --release --nobuild
+check "parallel framework keeps the workspace time" 0 '^passed  cargo test --workspace \([0-9]+s\)' -- \
+    cat "$R/target/test-framework-times.txt"
+check "test-clients runs the client's tests" 0 'cargo test -p moqui-client --no-fail-fast$' -- dry "$M" test-clients
+check "test-clients accepts an explicit no-fail-fast once" 0 'cargo test -p moqui-client --no-fail-fast -- --list$' -- \
+    dry "$M" test-clients client -- --no-fail-fast -- --list
+check "test-clients runs the apps' tests" 0 'cargo test --manifest-path crates/moqui-mobile/Cargo.toml --no-fail-fast$' -- dry "$M" test-clients
 check "test-clients runs the phone APK's and its plugins' tests" 0 \
-    'cargo test --manifest-path crates/moqui-mobile/Cargo.toml --workspace --features moqui-mobile/phone$' -- \
+    'cargo test --manifest-path crates/moqui-mobile/Cargo.toml --workspace --features moqui-mobile/phone --no-fail-fast$' -- \
     dry "$M" test-clients mobile
 check "test-clients builds into target/" 0 "export CARGO_TARGET_DIR=$R/target\$" -- dry "$M" test-clients tauri
 check "test-clients starts a crate's lock from the repository's" 0 \
@@ -1281,10 +1345,10 @@ check "test-clients starts a crate's lock from the repository's" 0 \
 check "test-clients writes the desktop's app crate first" 0 "write $R/target/moqui-app/Cargo.toml" -- \
     dry "$M" test-clients desktop
 lacks "test-clients of one crate runs no other" 'moqui-mobile|moqui-desktop|-p moqui-client' -- dry "$M" test-clients tauri
-check "test-clients takes a crate's name" 0 'cargo test --manifest-path crates/moqui-desktop/Cargo.toml$' -- \
+check "test-clients takes a crate's name" 0 'cargo test --manifest-path crates/moqui-desktop/Cargo.toml --no-fail-fast$' -- \
     dry "$M" test-clients moqui-desktop
 check "test-clients passes cargo test's arguments on" 0 \
-    'cargo test --manifest-path crates/moqui-client-tauri/Cargo.toml -- --list$' -- dry "$M" test-clients tauri -- -- --list
+    'cargo test --manifest-path crates/moqui-client-tauri/Cargo.toml --no-fail-fast -- --list$' -- dry "$M" test-clients tauri -- -- --list
 check "test-clients unknown crate" 1 'no client crate server' -- "$M" test-clients server
 check "test-clients unknown option" 1 'unknown option --release' -- "$M" test-clients --release
 lacks "test-framework runs no crate outside the workspace" 'manifest-path|moqui-desktop' -- dry "$M" test-framework
@@ -1317,9 +1381,37 @@ printf 'suite(["Walk"], { server: { components: ["app-x"] } })\n' >"$R/runtime/c
 : >"$R/runtime/components/addon/app-y/test/client/Page.spec.js"
 printf '// No server: offline\nsuite(["Page"])\n' >"$R/runtime/components/addon/app-y/test/client/suite.js"
 : >"$R/runtime/components/base/fw-x/test/Fw.spec.js"
-check "test-apps runs the app specs" 0 'moq test --release --nobuild -- app-x --workers 4$' -- dry "$M" test-apps
-check "test-apps serves the app client specs" 0 'moq test-client --release --nobuild -- --serve app-x$' -- dry "$M" test-apps
-check "test-framework runs the framework specs" 0 'moq test --release -- fw-x --workers 4$' -- dry "$M" test-framework
+# The database workers share the machine with the workspace tests only in a parallel run.
+mkdir -p "$FIX/cpus"
+printf '#!/bin/sh\necho "$CPU_COUNT"\n' >"$FIX/cpus/nproc"
+chmod +x "$FIX/cpus/nproc"
+framework_workers() {
+    : >"$CALLS"
+    env PATH="$FIX/cpus:$PATH" CPU_COUNT="$1" MOQUI_TEST_SPEED=1 MOQ_TEST_PARALLEL=1 MOQ_TEST_WORKERS="${2:-}" \
+        "$M" test-framework --release --nobuild || return 1
+    cat "$CALLS"
+}
+check "parallel framework leaves room on eight CPUs" 0 'stub: test .*fw-x .*--workers 2' -- framework_workers 8
+check "parallel framework keeps four workers on a larger machine" 0 'stub: test .*fw-x .*--workers 4' -- framework_workers 12
+check "parallel framework honors the worker override" 0 'stub: test .*fw-x .*--workers 3' -- framework_workers 8 3
+check "test-apps without a shared build can use an installed release" 0 'moq test --release --nobuild -- app-x' -- dry "$M" test-apps
+check "build a shared test server for the app checks" 0 'passed  workspace build' -- \
+    env MOQ_TEST_DB_LOG="$FIX/db-framework" MOQUI_TEST_SPEED=1 MOQ_TEST_PARALLEL=0 "$M" test-framework
+check "one snapshot directory for server and browser specs" 0 '^1$' -- \
+    sh -c 'sort -u "$1" | grep -c .' sh "$FIX/db-framework"
+check "a second suite can use the server" 0 'passed  moqui test \(apps\)' -- \
+    env MOQ_TEST_DB_LOG="$FIX/db-apps" "$M" test-apps
+check "a second suite starts with a fresh snapshot directory" 1 '' -- \
+    test "$(head -1 "$FIX/db-framework")" = "$(head -1 "$FIX/db-apps")"
+check "the suite removes its own database directory" 1 '' -- test -d "$(dirname "$(head -1 "$FIX/db-apps")")"
+lacks "test-apps reuses the framework server without Cargo" 'cargo ' -- dry "$M" test-apps
+check "test-apps runs the app specs" 0 'moq test --debug --nobuild -- app-x --workers 4$' -- dry "$M" test-apps
+check "test-apps serves the app client specs" 0 'moq test-client --debug --nobuild -- --serve app-x$' -- dry "$M" test-apps
+check "single build reuses the integration test server" 0 'moq test --debug --nobuild -- fw-x --workers 4$' -- \
+    dry "$M" test-framework
+check "single build uses the same server for app specs" 0 'moq test --debug --nobuild.* -- app-x --workers 4$' -- \
+    dry "$M" test-all
+check "test-framework can still build a release package for the specs" 0 'moq test --release -- fw-x --workers 4$' -- dry "$M" test-framework --release
 lacks "test-framework leaves the app specs out" 'app-x' -- dry "$M" test-framework
 # security proofs: their own tree, in the regression suites, never among the server specs
 mkdir -p "$R/runtime/components/base/fw-x/test/proofs" "$R/runtime/components/addon/app-y/test/proofs"
@@ -1327,19 +1419,26 @@ mkdir -p "$R/runtime/components/base/fw-x/test/proofs" "$R/runtime/components/ad
 printf 'suite(["V3Web"], { server: { components: ["fw-x"] } })\n' >"$R/runtime/components/base/fw-x/test/proofs/suite.js"
 : >"$R/runtime/components/addon/app-y/test/proofs/V8Access.spec.js"
 printf 'suite(["V8Access"], { server: { components: ["app-y"] } })\n' >"$R/runtime/components/addon/app-y/test/proofs/suite.js"
-check "test-framework serves the framework proofs" 0 'moq test-client --release --nobuild -- --serve --proofs fw-x$' -- dry "$M" test-framework
-check "test-apps serves the app proofs" 0 'moq test-client --release --nobuild -- --serve --proofs app-y$' -- dry "$M" test-apps
-lacks "test-apps runs no server spec of a component with only proofs" 'moq test --release --nobuild -- .*app-y' -- dry "$M" test-apps
+check "test-framework serves the framework proofs" 0 'moq test-client --debug --nobuild -- --serve --proofs fw-x$' -- dry "$M" test-framework
+: >"$R/runtime/components/base/fw-x/test/client/Walk.spec.js"
+printf 'suite(["Walk"], { server: { components: ["fw-x"] } })\n' >"$R/runtime/components/base/fw-x/test/client/suite.js"
+check "test-framework schedules served browsers before offline browsers" 0 '--serve --proofs fw-x .*--serve fw-x .*webroot --offline' -- \
+    sh -c "MOQ_DRY_RUN=1 '$M' test-framework 2>&1 | grep 'moq test-client ' | tr '\\n' ' '"
+check "test-apps serves the app proofs" 0 'moq test-client --debug --nobuild -- --serve --proofs app-y$' -- dry "$M" test-apps
+lacks "test-apps runs no server spec of a component with only proofs" 'moq test --debug --nobuild -- .*app-y' -- dry "$M" test-apps
 lacks "accept runs no proof" '--proofs' -- dry "$M" accept
-check "test-all runs both" 0 'moq test --release --nobuild -- app-x --workers 4$' -- dry "$M" test-all
+check "test-all runs both" 0 'moq test --debug --nobuild -- app-x --workers 4$' -- dry "$M" test-all
 # with no package, every step runs the binary named as the suite starts, not the newer one when each runs: the suite's
 # cargo test writes target/debug/moqui, which the specs after it would otherwise take
 mkdir -p "$R/target/release" "$R/target/debug"
 printf '#!/bin/sh\n' >"$R/target/release/moqui"
 printf '#!/bin/sh\n' >"$R/target/debug/moqui"
 chmod +x "$R/target/release/moqui" "$R/target/debug/moqui"
+mv "$R/target/debug/moqui" "$R/target/debug/moqui.old"
+cp "$R/target/debug/moqui.old" "$R/target/debug/moqui"
 touch -t 202001010000 "$R/target/release/moqui"
 touch -t 202001010001 "$R/target/debug/moqui"
+check "a plain debug rebuild cannot impersonate the shared server" 0 'moq test --release --nobuild -- app-x' -- dry "$M" test-apps
 check "test-apps --nobuild pins the newer debug binary for every step" 0 'moq test-client --debug --nobuild.* -- --serve app-x$' -- \
     dry "$M" test-apps --nobuild
 touch -t 202001010002 "$R/target/release/moqui"
@@ -1348,7 +1447,8 @@ check "test-apps --nobuild pins the newer release binary" 0 'moq test --release 
 check "test-framework --nobuild names the package to its specs" 0 'moq test --release --nobuild.* -- fw-x --workers 4$' -- \
     dry "$M" test-framework --nobuild
 rm -f "$R/target/release/moqui" "$R/target/debug/moqui"
-check "MOQ_TEST_WORKERS sets the workers" 0 'moq test --release --nobuild -- app-x --workers 2$' -- env MOQ_TEST_WORKERS=2 MOQ_DRY_RUN=1 "$M" test-apps
+check "cold test-apps builds only the server and helper integration targets" 0 '--no-run --test cli --test serve_mode$' -- dry "$M" test-apps
+check "MOQ_TEST_WORKERS sets the workers" 0 'moq test --debug --nobuild -- app-x --workers 2$' -- env MOQ_TEST_WORKERS=2 MOQ_DRY_RUN=1 "$M" test-apps
 # acceptance: its own tree, run only by accept and accept-all
 mkdir -p "$R/runtime/components/addon/app-x/test/acceptance/client"
 : >"$R/runtime/components/addon/app-x/test/acceptance/Sweep.spec.js"
@@ -1357,7 +1457,7 @@ printf 'suite(["Scenario"], { server: { components: ["app-x"] } })\n' >"$R/runti
 lacks "test-apps runs no acceptance spec" '--acceptance' -- dry "$M" test-apps
 mkdir -p "$R/runtime/components/addon/app-y/test/acceptance"
 : >"$R/runtime/components/addon/app-y/test/acceptance/Only.spec.js"
-check "test-apps leaves out test/acceptance" 0 'moq test --release --nobuild -- app-x --workers 4$' -- dry "$M" test-apps
+check "test-apps leaves out test/acceptance" 0 'moq test --debug --nobuild -- app-x --workers 4$' -- dry "$M" test-apps
 rm -r "$R/runtime/components/addon/app-y/test/acceptance"
 check "accept runs the acceptance specs" 0 'moq test -- app-x --acceptance$' -- dry "$M" accept
 check "accept serves the acceptance client specs" 0 'moq test-client --nobuild -- --serve --acceptance app-x$' -- dry "$M" accept app-x
@@ -1370,10 +1470,10 @@ check "accept refuses a top-level acceptance/" 1 'move acceptance/ there .*app-y
 check "accept of another component ignores it" 0 'moq test -- app-x --acceptance$' -- dry "$M" accept app-x
 rmdir "$R/runtime/components/addon/app-y/acceptance"
 check "accept-all runs the Rust acceptance tests" 0 'cargo test-slow$' -- dry "$M" accept-all
-check "accept-all runs the opt-in host tests" 0 'cargo test -p moqui-host --test gate3 --test client_browser --test tui_screens$' -- \
+check "accept-all runs the opt-in host tests" 0 'cargo test --no-fail-fast -p moqui-host --test gate3 --test client_browser --test tui_screens$' -- \
     dry "$M" accept-all
-check "accept-all runs gate3_browser" 0 'cargo test -p moqui-host --test gate3_browser$' -- dry "$M" accept-all
-check "accept-all runs the import evidence" 0 'cargo test -p moqui-host --test it -- --ignored --nocapture --test-threads=1 clean_import_restart import_evidence::$' -- \
+check "accept-all runs gate3_browser" 0 'cargo test --no-fail-fast -p moqui-host --test gate3_browser$' -- dry "$M" accept-all
+check "accept-all runs the import evidence" 0 'cargo test --no-fail-fast -p moqui-host --test it -- --ignored --nocapture --test-threads=1 clean_import_restart import_evidence::$' -- \
     dry "$M" accept-all
 check "accept-all writes a dated junit directory" 0 '--junit .*/junit/[0-9]{8}-[0-9]{6}$' -- dry "$M" accept-all --junit junit
 check "accept-all takes no component" 1 'unknown argument' -- "$M" accept-all app-x
@@ -1416,6 +1516,11 @@ check "release-version passes its arguments" 0 'moqui-release -- version --root 
 check "release-tag pushes only when asked" 0 'moqui-release -- tag --root .* --push$' -- dry "$M" release-tag --push
 # entity compatibility (plans/archive/Data-Model-Review.md §7 F2) and the old writers: no snapshot passes until 0.1.0's is frozen
 check "compat-check passes with no snapshot yet" 0 'no snapshot yet' -- dry "$M" compat-check
+printf '[workspace.package]\nversion = "0.1.0-rc1"\n' >"$R/Cargo.toml"
+check "compat-check passes for a prerelease of the first release" 0 'no snapshot yet' -- dry "$M" compat-check
+printf '[workspace.package]\nversion = "0.1.1-rc1"\n' >"$R/Cargo.toml"
+check "compat-check needs a snapshot for a prerelease past the first release" 1 'past 0.1.0' -- dry "$M" compat-check
+rm -f "$R/Cargo.toml"
 check "compat-check refuses an unknown set" 1 'no set mobile' -- dry "$M" compat-check --set mobile
 check "release-audit reports entity compatibility" 0 'no snapshot yet' -- dry "$M" release-audit --version 9.9.9
 check "release-test checks entity compatibility" 0 'moq compat-check --nobuild$' -- \
@@ -1432,7 +1537,7 @@ mkdir -p "$R/compatibility/0.0.9" && printf '{"format":2}\n' >"$R/compatibility/
 check "release-test fails the old writers without a prior binary once a release is frozen" 0 'old_writers_missing 0.0.9$' -- \
     dry "$M" release-test --version 9.9.9 --skip lints,regression,acceptance,clients,android,build,source
 rm -rf "$R/compatibility"
-check "accept-all gives the import evidence the binary it tests" 0 'env MOQUI_TEST_BINARY=.*/target/release/moqui cargo test -p moqui-host --test it' -- \
+check "accept-all gives the import evidence the binary it tests" 0 'env MOQUI_TEST_BINARY=.*/target/release/moqui cargo test --no-fail-fast -p moqui-host --test it' -- \
     dry "$M" accept-all
 # the import rehearsal (scripts/data-model/Rehearsal.py): settings never on the command line
 check "import-rehearsal runs the rehearsal with the binary" 0 'Rehearsal.py --binary .*/target/release/moqui --empty-schema .*/moqui-java$' -- \
@@ -1644,7 +1749,12 @@ EOF
     # build builds (the cargo stub) with its tracked lock put back.
     mkdir -p "$FIX/src/mr-gpl-helper"
     printf '[package]\nname = "mr-gpl-helper"\n' >"$FIX/src/mr-gpl-helper/Cargo.toml"
-    printf '# tracked lock\n' >"$FIX/src/mr-gpl-helper/Cargo.lock"
+    {
+        printf '# tracked lock\n'
+        printf '[[package]]\nname = "%s"\nversion = "0.1.0"\nsource = "git+https://github.com/moqui/mr-moqui?rev=1#1"\n\n' \
+            moqui-media moqui-mesh
+        printf '[[package]]\nname = "other"\nversion = "0.1.0"\nsource = "registry+x"\n'
+    } >"$FIX/src/mr-gpl-helper/Cargo.lock"
     (cd "$FIX/src/mr-gpl-helper" && git init -q && git add . && git commit -qm init) || exit 1
     git clone -q --bare "$FIX/src/mr-gpl-helper" "$FIX/repos/mr-gpl-helper.git"
     git clone -q "$FIX/repos/mr-gpl-helper.git" "$R/helpers/mr-gpl-helper"
@@ -1657,6 +1767,15 @@ EOF
         "cargo: build --profile dev --target-dir [^ ]*gpl-helper --config patch.\"https://github.com/moqui/mr-moqui\".moqui-mesh.path=\"$R/crates/moqui-mesh\"" -- \
         cat "$R/cargo.log"
     check "the GPL helper's lock is put back" 0 '^$' -- git -C "$R/helpers/mr-gpl-helper" status --porcelain
+    # with this checkout at another version than the lock's, cargo would leave the patches unused
+    rm -f "$R/target/debug/moqui-gpl-helper"
+    printf '[workspace.package]\nversion = "0.1.1-rc1"\n' >"$R/Cargo.toml"
+    check "the GPL helper builds at another version of this checkout" 0 'The GPL helper is at target/debug/moqui-gpl-helper' -- \
+        env MOQ_GPL_HELPER= "$M" build --debug
+    check "its lock has the patched crates at this checkout's version, the others as they were" 0 '^0.1.1-rc1 0.1.1-rc1 0.1.0 1$' -- \
+        awk '/^version/ { gsub(/"/, "", $3); printf "%s ", $3 } /^source/ { n++ } END { print n }' "$R/gpl-lock.seen"
+    check "and is put back" 0 '^$' -- git -C "$R/helpers/mr-gpl-helper" status --porcelain
+    rm -f "$R/Cargo.toml" "$R/gpl-lock.seen"
     rm -f "$R/target/debug/moqui-gpl-helper"
     check "a GPL helper that does not build is a warning" 0 'cargo build of the GPL helper .* failed' -- \
         env MOQ_GPL_HELPER= CARGO_STUB_HELPER_FAIL=1 "$M" build --debug
@@ -1836,6 +1955,46 @@ fi
 
 # ========== archive ==========
 
+# PGXS reports physical paths. A symlink in TMPDIR must not become part of the embedded extension's paths.
+if have tar && have make && have rustc && [[ $(uname -s) = Darwin || $(uname -s) = Linux ]]; then
+    pg=$FIX/pg-payload
+    mkdir -p "$pg/postgres/bin" "$pg/src" "$pg/temp"
+    ln -s "$pg/temp" "$pg/link"
+    cat >"$pg/postgres/bin/pg_config" <<'EOF'
+#!/bin/sh
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+case "$1" in
+    --pkglibdir) echo "$root/lib" ;;
+    --sharedir) echo "$root/share" ;;
+esac
+EOF
+    chmod +x "$pg/postgres/bin/pg_config"
+    tar -czf "$pg/postgres.tar.gz" -C "$pg" postgres
+    sed -n "s/^PGVECTOR_VERSION = { value = \"\([0-9.]*\)\".*/default_version = '\1'/p" "$SRC/.cargo/config.toml" >"$pg/src/vector.control"
+    touch "$pg/src/LICENSE"
+    cat >"$pg/src/Makefile" <<'EOF'
+root = $(dir $(PG_CONFIG))..
+all:
+	@if [ "$$(uname -s)" = Darwin ]; then test -d "$(PG_SYSROOT)"; fi
+install:
+	mkdir -p "$(root)/lib" "$(root)/share/extension"
+	touch "$(root)/lib/vector.so"
+	cp vector.control "$(root)/share/extension/"
+EOF
+    check "pgvector uses the local SDK and installation-relative paths" 0 '^  lib/vector.so$' -- \
+        env TMPDIR="$pg/link" MOQUI_PGVECTOR_SRC="$pg/src" MOQUI_PGVECTOR_ARCHIVE="$pg/out.tar.gz" \
+        bash "$SRC/scripts/pg-payload.sh" pgvector "$pg/postgres.tar.gz"
+    # macOS tar hides AppleDouble entries when listing as well as when unpacking.
+    if have python3; then
+        check "pgvector embeds only extension files" 0 '' -- python3 -c '
+import sys, tarfile
+with tarfile.open(sys.argv[1]) as archive:
+    assert sorted(m.name for m in archive if not m.isdir()) == [
+        "lib/vector.so", "share/doc/pgvector/LICENSE", "share/extension/vector.control"]
+' "$pg/out.tar.gz"
+    fi
+fi
+
 if have zip && have unzip && have tar && have gzip; then
     O=$FIX/out
     mkdir -p "$O"
@@ -1934,6 +2093,8 @@ if have zip && have unzip && have tar && have gzip; then
         check "$kind conf is the production conf, not the runtime's" 0 '' -- \
             cmp "$O/x/$top/MoquiConf.xml" "$R/runtime/conf/MoquiProductionConf.xml"
         check "$kind readme" 0 'keep this archive private' -- cat "$O/x/$top/README.txt"
+        check "$kind readme has the steps of a first start, with no database in it" 0 'initial_admin_enabled=true' -- \
+            cat "$O/x/$top/README.txt"
         check "$kind readme says the tests are left out" 0 'each component.s test/, plan/ and plans/' -- \
             cat "$O/x/$top/README.txt"
         check "$kind readme says the seal is left out" 0 'the seal \(db/seal.json: no database goes in with it\)' -- \
@@ -1945,6 +2106,10 @@ if have zip && have unzip && have tar && have gzip; then
     check "archive name gets .zip" 0 "Created $O/one.zip" -- "$M" archive "$O/one"
     check "archive name top dir" 0 ' one/moqui' -- unzip -l "$O/one.zip"
     if [ "$kinds" != zip ]; then
+        mkdir -p "$FIX/darwin-bin" && printf '#!/bin/sh\n[ "$1" = -sm ] && echo Darwin arm64 || echo Darwin\n' >"$FIX/darwin-bin/uname"
+        chmod +x "$FIX/darwin-bin/uname"
+        check "archive --tgz on macOS leaves out the extended attributes" 0 'tar -czf .* --no-xattrs -C ' -- \
+            env PATH="$FIX/darwin-bin:$PATH" MOQ_DRY_RUN=1 "$M" archive --nobuild --tgz "$O/mac"
         check "archive --tgz name gets .tgz" 0 "Created $O/two.tgz" -- "$M" archive --tgz "$O/two"
         check "archive .tar.gz name is a tgz" 0 ' three/moqui' -- \
             sh -c "'$M' archive '$O/three.tar.gz' && tar -tzf '$O/three.tar.gz' | sed 's/^/ /'"
@@ -2148,6 +2313,8 @@ if have zip && have unzip && have tar && have gzip; then
     check "archive with the database keeps the seal" 0 ' withdb/db/seal.json' -- \
         sh -c "'$M' archive '$O/withdb.zip' && unzip -l '$O/withdb.zip'"
     check "archive with the database keeps its data" 0 ' withdb/db/embedded/data/PG_VERSION' -- unzip -l "$O/withdb.zip"
+    check "its readme says to unseal it" 0 'asks for the passphrase of its seal' -- unzip -p "$O/withdb.zip" withdb/README.txt
+    lacks "its readme has no first start" 'initial_admin_enabled' -- unzip -p "$O/withdb.zip" withdb/README.txt
     lacks "archive --no-data still leaves out the seal" 'db/seal.json' -- \
         sh -c "'$M' archive --no-data '$O/nodata.zip' && unzip -l '$O/nodata.zip'"
     rm -rf "$R/runtime/db/embedded" "$R/runtime/db/seal.json" "$R/runtime/db/seal.json.lock"

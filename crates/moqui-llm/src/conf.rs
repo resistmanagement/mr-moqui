@@ -236,6 +236,10 @@ pub fn mask_secret(secret: &str) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointConf {
+    pub(crate) helper_id: Option<String>,
+    pub(crate) helper_queue: Option<u32>,
+    pub(crate) helper_certificate: Option<String>,
+    pub(crate) members: Vec<crate::helpers::pool::Member>,
     pub id: String,
     pub protocol: ProtocolId,
     pub url: String,
@@ -263,6 +267,10 @@ impl EndpointConf {
         Self {
             id: id.into(),
             protocol,
+            helper_id: None,
+            helper_queue: None,
+            helper_certificate: None,
+            members: Vec::new(),
             url: url.into(),
             path: None,
             api_key: None,
@@ -618,16 +626,20 @@ impl Default for AssistConf {
             max_attachments: 5,
             attachment_types: [
                 "text/*",
-                "application/json",
-                "application/xml",
-                "application/pdf",
+                "application/x-yaml",
+                "application/x-zip-compressed",
+                "application/x-gzip",
+                "application/csv",
                 "image/png",
                 "image/jpeg",
                 "image/gif",
                 "image/webp",
             ]
-            .iter()
-            .map(|kind| (*kind).to_string())
+            .into_iter()
+            .chain(moqui_core::document::media_types().into_values())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_string)
             .collect(),
             max_audio_bytes: 10 * 1024 * 1024,
             browser_dictation: false,

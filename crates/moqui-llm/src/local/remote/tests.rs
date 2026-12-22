@@ -119,6 +119,28 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
+fn catalog_memory_is_only_used_without_a_placement_from_the_helper() {
+    let scratch = Scratch::new("catalog-fit");
+    let engine = RemoteEngine::with_spawn(
+        scratch.config(),
+        scratch.conf("auto", None),
+        in_process(EngineHooks::default()),
+    );
+    let spec = scratch.spec();
+    for available in [123, 456] {
+        let report = engine.fit_report_with(&spec, || Memory {
+            total_bytes: Some(1024),
+            available_bytes: Some(available),
+        });
+        assert_eq!((report.total, report.free), (Some(1024), Some(available)));
+    }
+    assert_eq!(engine.spawns(), 0);
+    embed(&engine, &spec);
+    engine.fit_report_with(&spec, || panic!("the running helper supplies the placement"));
+    engine.shutdown();
+}
+
+#[test]
 fn an_idle_helper_is_stopped_and_started_again_at_the_next_need() {
     let scratch = Scratch::new("idle");
     // the model stays loaded once its session is let go (at 0 minutes it is unloaded then)
@@ -504,10 +526,16 @@ fn a_helper_that_never_says_it_is_ready_is_killed_and_one_before_version_4_is_no
 #[test]
 fn asks_of_an_idle_helper_hold_its_stop_off_only_while_they_wait() {
     let scratch = Scratch::new("asks");
+    // A real memory probe (vm_stat on macOS) can take longer than the polling interval under load.
+    // Keep the helper calls real but give the idle thread a predictable gap between them.
+    let hooks = EngineHooks {
+        memory: Arc::new(|_| Memory::default()),
+        ..EngineHooks::default()
+    };
     let engine = RemoteEngine::with_spawn(
         scratch.config(),
         scratch.conf("auto", Some(Duration::from_millis(300))),
-        in_process(EngineHooks::default()),
+        in_process(hooks),
     );
     assert_eq!(embed(&engine, &scratch.spec()), vec![vec![3.0, 1.0]]);
     // a page asking the status and a fit every 50 ms does not keep it

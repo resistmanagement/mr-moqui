@@ -85,8 +85,8 @@ is logged and skipped, and the others are kept. A file that is not JSON, or has 
 
 ## The framework's models
 
-`runtime/components/base/framework/ml/catalog.json` lists the Qwen3 defaults (plans §2.3, D30 to D32), each at its
-pinned revision with only the files its script reads:
+`runtime/components/base/framework/ml/catalog.json` lists the Qwen and Glimmer models. Each entry pins
+a revision and names the files its script reads.
 
 | Id | Mode | Script | Settings |
 | --- | --- | --- | --- |
@@ -98,6 +98,8 @@ pinned revision with only the files its script reads:
 | `qwen3-tts-1.7b-customvoice` | `tts` | `qwen3_tts.js` | the 0.6B's: Qwen3-TTS-12Hz-1.7B-CustomVoice, more natural, 4.5 GB on a GPU at bf16 with its codec at f32; the family `qwen3-tts`'s GPU variant (`devices` `["gpu"]`) on candle's CUDA and Vulkan (`keeps_up_on` `["cpu", "cuda", "vulkan"]`: on candle's Vulkan RTF 0.32 on an RTX 5070 Ti, on an M1 Pro's Metal 1.08 alone) |
 | `qwen3-1.7b-q8_0` | `chat` | `chat.js` | `max_tokens` (8192: the context, held to the file's 40960), `temperature` (0.7), `top_p` (0.8), `top_k` (20): Qwen's own GGUF (`Qwen/Qwen3-1.7B-GGUF`), 1.8 GB |
 | `qwen3-4b-q4_k_m` | `chat` | `chat.js` | the same; `Qwen/Qwen3-4B-GGUF`'s Q4_K_M, 2.5 GB |
+| `muse-glimmer-1.5-30b-int4` | `chat` | `glimmer.js` | [Meta INT4](#muse-glimmer-15-30b) with `max_tokens` 131072, `contexts` 1, `kv_cache` auto and `drafts` 15 |
+| `muse-glimmer-1.5-30b-gsq-rco-iq3_xxs` | `chat` | `glimmer.js` | [ISTA-DASLab IQ3_XXS](#muse-glimmer-15-30b) with the same settings, a Q4_K drafter and optional BF16 projector |
 | `qwen4-35b-a3b-ud-q4_k_xl` | `chat` | `qwen4.js` | `places_itself`, `max_tokens` (131072), `kv_cache` (auto; fp8 for 262144 on two GPUs of 16 GB), `second_device` (auto), `mtp_drafts` (2), `top_k` (20), `parked_mb` (none: the conf's `ml@parked-mb`, 8192), `prefixes` (8), `batches` (the sessions share the model), and the other sampling settings by thinking or not, with no `contexts` (its plan chooses them: the callers served at once, each on a context of its own); its placement, cache and sampling settings offered on its Set up page: Unsloth's GGUF (`unsloth/Qwen4-35B-A3B-GGUF`'s UD-Q4_K_XL, a body of 24.7 GB and an engram of 11.5 GB), for CUDA GPUs (`devices` `["gpu"]`, `keeps_up_on` `["cuda"]`) |
 | `qwen4-35b-a3b-ud-iq4_nl` | `chat` | `qwen4.js` | the same, with `max_tokens` 65536, `kv_cache` fp8, `mtp_drafts` 0 and `parked_mb` 2048, and `contexts` 1 (its GPU's memory is the system's RAM, so the plan chooses no more): Unsloth's UD-IQ4_NL (a body of 21.6 GB and the same engram), for a Mac with 32 GB of memory, on its GPU by Metal (`keeps_up_on` `["metal"]`) |
 | `qwen4-35b-a3b-ud-q3_k_xl` | `chat` | `qwen4.js` | the UD-IQ4_NL entry's: Unsloth's UD-Q3_K_XL (a body of 19.4 GB and the same engram), in 2 GB less memory at the same speed |
@@ -162,8 +164,12 @@ pinned revision with only the files its script reads:
 - **Qwen4** (plans/Qwen4-Local.md) runs whole in Rust (`ec.ml.Qwen4`, docs/dev/JS-ML.md, "Whole models in Rust"):
   `ml/qwen4.js` renders, streams and keeps the conversation, with `ml/chat.js`'s contract and its text side
   (`lib/chat_text.js`: the template, untrusted text, tool calls held to a grammar, stops). Its own plan places it
-  over the session's GPU, a second CUDA GPU when the first lacks room (`second_device`), and the RAM for the experts
-  that fit nowhere else; the attention cache is allocated at load for the whole context, so a context the GPUs cannot
+  over the session's GPU, a second GPU when the first lacks room (`second_device`), and RAM for the remaining experts.
+  On CUDA, `auto` takes the first other GPU that opens. On a discrete Vulkan GPU, `auto` prefers the other discrete
+  card with the most free memory among those with at least half the primary card's capacity. If the split would not
+  fit, or `cpu_expert_layers` is set, it uses the single-card plan. Set `none` to disable the second GPU or name it
+  explicitly (`cuda:N` or `vulkan:N`) to require a fitting split.
+  The attention cache is allocated at load for the whole context, so a context the GPUs cannot
   hold refuses the load with the plan's numbers. Its multi-token prediction block drafts `mtp_drafts` tokens a step,
   kept by speculative sampling, so a sampled reply follows the model's own distribution. Sampling defaults are the
   model card's: thinking `temperature` 1.0, `top_p` 0.95, `presence_penalty` 0; without thinking 0.7, 0.8 and 1.5;
@@ -285,7 +291,56 @@ GGUF's load, time to the first token of a 500-token prompt, prefill and decode t
 Speed is measured in a release build (`--release`):
 the dev profile builds gemm with debug assertions, which make its matmul about eight times slower.
 
+### Muse Glimmer 1.5 30B
+
+Read the [Muse Glimmer usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md)
+before downloading. Keep the target and its matching DFlash2 GGUF together. Select their directory
+with **Use in place** to use existing files. Each row lists the suffixes after
+`Muse-Glimmer-1.5-30B-`, `dflash-Muse-Glimmer-1.5-30B-` and `mmproj-Muse-Glimmer-1.5-30B-`.
+
+| Catalog ID | Target | DFlash2 | Optional image projector |
+| --- | --- | --- | --- |
+| `muse-glimmer-1.5-30b-int4` | `INT4-Q4_K.gguf` | `INT4-Q4_K.gguf` | `INT4.gguf` |
+| `muse-glimmer-1.5-30b-gsq-rco-iq3_xxs` | `GSQ-RCO-IQ3_XXS.gguf` | `Q4_K.gguf` | `BF16.gguf` |
+
+The ISTA-DASLab target and drafter total 13.3 GiB on disk. The helper reads the 2.5 GiB BF16
+embedding table by row on the CPU. CUDA and Metal use 188 MiB extra for a lossless conversion of
+the IQ1_S and Q2_0 blocks. The placement plan measures each layer from the GGUF tensor table.
+
+The BF16 image projector adds 3.6 GiB on disk and uses about 7.2 GiB when expanded to FP32.
+Keep a text-only installation if no matching projector is available. The helper accepts still
+images, with no video or audio input for this model.
+
+The 52 layers share a pattern. Thirteen attend to the full context and 39 keep the most recent
+2,048 tokens. The `kv_cache` choice concerns only the global layers. The default `auto` uses FP16
+on a GPU and FP32 on the CPU. On compatible GPUs, `fp8` uses E4M3 for both keys and values.
+`int4` stores groups of 32 with per-group quantization parameters. Either option can change
+the generated words. The GGUF weights stay the same. Compare the per-device estimates including temporary
+memory before increasing `contexts`. Set `drafts` to zero for target-only decoding or up to 15 for
+DFlash2. Check the effective device split, context size and cache precision in the placement plan.
+
+On two GPUs, select the faster card first. The catalog's `layer_split` setting defaults to
+`primary`, keeping as many layers there as fit after reserving working memory and cache space.
+Choose `balanced` to distribute estimated memory use evenly. The two DFlash2 selector tables
+take about 395 MiB in host RAM. Sampling reads the chosen rows directly from those tables.
+
+At 1,048,576 tokens the 13 global layers alone need 13 GiB per context in FP16, 6.5 GiB
+in FP8 or about 4.06 GiB of sealed INT4 blocks. Allow additional space for the INT4 active tail,
+sliding windows, weights and temporary buffers. INT4 unpacking and CUDA's FP8 tensor-core
+attention can each need up to 1 GiB of FP16 scratch per GPU at that length. A successful placement estimate does not establish
+that a full prompt can finish within the request time or input limits.
+
+The chat script renders the GGUF template and keeps reasoning, ATEM tool calls and final text
+separate. An output schema applies to the final channel. The model always reasons, so `none`
+selects low effort. See [Assist](Assist.md#choosing-a-model) for the independent judge decision.
+
 ## Images
+
+Glimmer reserves space for its optional projector when loading. If it cannot load the projector,
+text remains available and requests with images are refused. Each image uses up to 1,024 tokens.
+Turns with images are encoded again, including images from earlier messages in the prompt.
+
+### Qwen4 images
 
 A chat model sees images with a vision tower, a second, smaller model that turns an image into tokens of the prompt. The
 Qwen4 entries have one (`vision`: Unsloth's `mmproj-F16.gguf`, 0.9 GB, 0.84 GiB loaded). It is optional:
@@ -495,6 +550,14 @@ any pickles, which are never loaded. A script from the model's directory is show
 the model is pinned to that hash, and a changed file is refused until it is confirmed again. Its files are the admin's,
 so the store makes none of them read-only: replace a loaded model's weight file by writing beside it and renaming, or
 unload it first, never by copying over it ([Replacing a model's file](#the-store)).
+
+### Unique files and read-only directories
+
+For an existing collection, add its parent to the configured model roots and choose **Use in place**
+under file access. Verify the files there. **Detach** removes the association and leaves the contents
+alone. Choose writable storage only for a directory the engine may change. In the managed store,
+catalog files with identical SHA-256 digests can share the verified download across variants. Removing
+one variant leaves the others usable. A missing or mismatched digest cannot justify reusing a file.
 
 ## Sessions
 
@@ -1104,6 +1167,28 @@ System › LLM and Agents › Models › Built-in (`tools/screen/System/Llm/Mode
 - **Bind** writes the `LlmFeatureBinding` the Models page edits, to the `LlmModel` on the local endpoint that names the
   model, made with the model's id (else `local-<id>`) when there is none.
 
+### Choosing a helper
+
+**Built-in** manages the local child. **Manage remote helpers** opens the machine list. Viewing it
+reads cached status. A scheduled check refreshes health and offered models each minute. **Refresh**
+also retrieves the catalog. Management requires AgentAdmin, ML_MODEL_ADMIN and INSTANCE_ADMIN, plus
+the environment's approver group when one is set. Actions are recorded as instance actions.
+
+1. [Pair a helper](../interfaces/Ml-Helper.md#pairing-with-a-managing-server) or provision it in
+   [Instances](../Run-Deploy.md#managed-instances). Select its name.
+2. Open **Set up** on the model. **Check placement** previews the proposed settings. **Compare
+   variants and helpers** uses the same context on each saved device. It reports download size,
+   memory, current load and the output rate of the last successful test, including queue and prefill
+   time. For copies of the same size with a confirmed fit it prefers spare capacity, lower load and
+   more free memory. It does not start a load.
+3. Save settings for that machine. Choose Download, Copy from an approved source, or an existing
+   **Use in place** directory on that machine. Check the catalog's usage notice before downloading.
+4. Verify, load and **Try** the chat model. Try uses just the selected helper. Bind a feature to the
+   discovered model. Configure other copies under the same catalog name for [failover](Gateway.md#serving-one-model-from-several-helpers).
+   Disable one pool member to take that copy out of service, or the helper to stop all new routing to it.
+
+A hand-configured inference endpoint can still serve models without giving the manager control of its files.
+
 ### Setting up a model
 
 A catalog model's Set up (`tools/screen/System/Llm/Models/BuiltInModel.xml`, from Installed or Catalog; the services
@@ -1117,7 +1202,7 @@ AgentAdmin's) is the page for what running it takes, before its files are here a
   or what an unset one does, what it takes and what it does. Change sets one alone on the row's `settingsJson`, read
   as its type and refused outside its range or choices (`contexts 99 is not 1 to 16`); empty clears it. A choice or a
   boolean is a drop-down. The page says they apply at the model's next load. Qwen4 offers its contexts, cache type,
-  second GPU and what is kept for other models (neither for the Metal variant, whose contexts are 1), drafted tokens,
+  second GPU (UD-Q4_K_XL and GSQ-RCO IQ3_S), what is kept for other models (UD-Q4_K_XL), drafted tokens,
   parked memory, experts in RAM, prompt piece, reserve, what it does when another model needs its GPU memory (`make_room`, which every catalog model offers), engram cache (charged against the RAM at admission, as parked memory is), decode threads (at
   most this machine's logical CPUs as a form sets it; a value kept from a larger machine is held to them at the load), thinking and sampling; the Qwen3 chat models their sampling and kept conversations.
 - **Where it would load** (a model that places itself): the plan's answer at its settings, before a load: what goes on

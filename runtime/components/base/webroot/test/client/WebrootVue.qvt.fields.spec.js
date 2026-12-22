@@ -6,7 +6,7 @@ spec({ server: false, timeout: 60 })
 // browser refused a completed form. Required now checks the selected value.
 feature("a required drop-down refuses an empty choice and submits a chosen one", {
     expect() {
-        const page = browser.newPage()
+        const page = browser.newPage({settleAfterAction: false})
         page.setContent(`<!doctype html><html><head><link rel="stylesheet" href="/libs/quasar/quasar.prod.css"></head><body><div id="app">
             <m-form action="/staff" :fields-initial="{projectId:''}" v-slot="form">
                 <m-drop-down id="staff-project" name="projectId" label="Project" required required-manual-select v-model="form.fields.projectId"
@@ -107,7 +107,7 @@ feature("compact density draws a field that only shows a value as label and valu
 // +n control in its header shows them, and they come back as it widens.
 feature("compact fields keep their value inside the box; a list's text wraps and its columns fit its width", {
     expect() {
-        const page = browser.newPage({ viewport: { width: 1700, height: 900 } })
+        const page = browser.newPage({viewport: {width: 1700, height: 900}, settleAfterAction: false})
         page.setContent(`<!doctype html><html><head><link rel="stylesheet" href="/libs/quasar/quasar.prod.css"><link rel="stylesheet" href="/css/WebrootVue.qvt.css">
             <link rel="stylesheet" href="/libs/material-icons/material-icons.css"></head>
             <body><div id="app" style="width:2450px">
@@ -139,10 +139,10 @@ feature("compact fields keep their value inside the box; a list's text wraps and
               <div role="rowgroup" class="tbody"><div role="row" class="tr" tabindex="0"><div role="gridcell" class="td"><q-checkbox dense size="sm" :model-value="false"></q-checkbox></div>
                 <div role="gridcell" class="td"><div class="form-group"><a id="order" href="/order" class="m-link-text">CS_SO_PICK</a></div></div>
                 <div role="gridcell" class="td"><div class="form-group"><span id="status" class="m-status">In Progress</span></div></div>
-                <div role="gridcell" class="td"><div class="form-group"><a id="owner" href="/owner" class="m-link-text">Ziziwork Industries Incorporated Holding Company</a>&nbsp;</div></div>
+                <div role="gridcell" class="td"><div class="form-group"><a id="owner" href="/owner" class="m-link-text">Biziwork Industries Incorporated Holding Company</a>&nbsp;</div></div>
                 <div role="gridcell" class="td"><div class="form-group text-right"><span id="total" class="BigDecimal currency text-right">$1,234,567.89</span></div></div>
                 <div role="gridcell" class="td"><div class="form-group"><span id="placed" class="Timestamp">2026-12-05 03:08</span></div></div>
-                <div role="gridcell" class="td"><div class="form-group"><span id="facility">Ziziwork Main Warehouse and Distribution Center of the Northern Region</span></div></div>
+                <div role="gridcell" class="td"><div class="form-group"><span id="facility">Biziwork Main Warehouse and Distribution Center of the Northern Region</span></div></div>
                 <div role="gridcell" class="td"><div class="form-group"><span id="note" class="m-clip">A long description kept to one line in its column of the list, whole on hover</span></div></div>
                 <div role="gridcell" class="td"><div class="form-group"><q-btn id="receive" dense no-caps label="Receive All Items"></q-btn></div></div>
               </div><div role="row" class="tr" id="short" tabindex="-1"><div role="gridcell" class="td"><q-checkbox dense size="sm" :model-value="true"></q-checkbox></div>

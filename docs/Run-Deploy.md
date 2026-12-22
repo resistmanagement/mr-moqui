@@ -73,6 +73,9 @@ On the server:
    sudo chown -R root:root /opt/moqui/moqui /opt/moqui/MoquiConf.xml /opt/moqui/conf   # read-only to the server
    ```
 
+   The embedded Postgres loads `libgssapi_krb5.so.2` and libxml2, which a minimal system may lack: on Debian and Ubuntu,
+   `sudo apt install libgssapi-krb5-2 libxml2` (on Ubuntu 26.04 `libxml2-16`).
+
 2. Put the certificate for your host in `/opt/moqui/cert/`, for example certbot's `cert/erp.example.com/fullchain.pem`
    and `privkey.pem` ([certificates](#certificates)), or set a name up with ACME once the server runs. A key file
    there works and is named in a warning; once unsealed, `moqui operator secret put tls-key/<name> --file <key>` keeps
@@ -1291,7 +1294,18 @@ leaving the cargo artifacts alone, then loads and saves. Stop the server before 
 The job `backup_EmbeddedDatabase_daily` backs up the embedded clusters while the server runs. It is paused in the seed
 data; set it running on System › Operations › Jobs, or with `moqui_conf__database_backup__scheduled=true`, which each boot applies
 (`false` pauses it). It runs daily at 02:00 and keeps 7 daily, 5 weekly and 12 monthly archives, and every yearly one,
-in `runtime/db/backup`, or the directory in `database-backup@dir`.
+in `runtime/db/backup`, or the directory in `database-backup@dir`. `database-backup@cron` sets the job's cron expression at
+each boot, such as `moqui_conf__database_backup__cron="0 0 5 * * ?"` for 05:00 in the instance's time zone; the Jobs
+screen does not edit this seed job's schedule.
+
+- **Failure alerts**: set the secret `database-backup@alert-webhook` to a public HTTPS URL to receive a JSON POST
+  with `event` set to `backup_failed`, the `backupErrors` count and a `mirrorFailed` flag. Empty disables delivery.
+  The sender follows no redirects and waits up to five seconds for a 2xx response. Diagnostics stay on the server.
+
+- **Telemetry rows left out**: a dump keeps the definitions of the bulk telemetry tables (`search.otel_spans*`,
+  `otel_logs*`, `otel_metrics*`, `browser_replays*`) and none of their rows, as they are kept only days and can be most of
+  the database. `database-backup@exclude-table-data` sets other `pg_dump --exclude-table-data` patterns, comma-separated,
+  or `none` to dump every row. A physical backup copies every table.
 
 - **Modes**: `backupMode=dump`, the default, writes a `pg_dump` file of each database: `moqui-<stamp>-d.dump` and
   `moqui_content-<stamp>-d.dump`, with the same stamp. `incremental` takes `pg_basebackup` fulls and block
@@ -1726,10 +1740,18 @@ moqui operator listener HTTPS on --service dav   # a service carried on a listen
 
 **The role report** (`moqui operator surface`, Sealed-Secrets §3.9): for the serving node, the build's package and
 features and what it leaves out, each listener as `listeners` prints it, each integration and its state, each key file
-on disk (a TLS private key in `runtime/cert`, `db/edge_member_key`, a QZ Tray `qz-private-key.pem`: a usable key
-on disk, whose secret belongs in the seal's store), the names of secrets `runtime/.env` still sets (never a value),
+on disk (TLS keys in `runtime/cert`, `db/edge_member_key` and loose `*-private-key.pem` files in `runtime/conf`
+or `runtime/classes`), the names of secrets `runtime/.env` still sets (never a value),
 and the accounts in privileged groups. Compare it with what the node's role needs; a manager reads the same report
 over its link (`surface-report`).
+
+**Upgrading shipment printing.** Configure [desktop printers](../crates/moqui-desktop/README.md#direct-shipment-printing)
+on each workstation. Browser users can keep using network printers and document downloads. The old QZ Tray
+signing route has been removed. Upgrading leaves any `qz-private-key.pem` in place. Once no other deployment
+needs the corresponding certificate, retire its trust on the workstations and remove the key using your
+key-retirement procedure. The shell ignores the old printer preferences. A seed reload can leave obsolete
+`qz.*` entries in the generic administrative preference lists. Retire any user and group overrides before
+removing their `UserPreferenceKey` enumeration rows.
 
 **Methods** (`seal@method`, or `init --method`):
 
@@ -2296,7 +2318,8 @@ The component keeps the apps writable and takes away running code or SQL, bulk i
 writes in Tools and System, SSH, WebDAV, MCP, A2A, the LLM gateway, mail to other hosts, and changes that would lock
 visitors out of the shared login ([its README](../runtime/components/dev/demo/README.md)). Restore the saved database on
 a schedule with `./moq reload-save --release demo`, with the server stopped. Do not run a demo as `moqui_conf__instance__purpose=dev`:
-the Dev AIDE loads there.
+the Dev AIDE loads there. The project's own demo server, with its container, its nightly reset and mr-pass's Shop on a host of
+its own, is in [`runtime/conf/demo-server`](../runtime/conf/demo-server/README.md).
 
 ## A local server with an edge node
 
@@ -3164,6 +3187,43 @@ index the data again on the second instance. Another component's drill names its
 [Dogfood](../plans/Dogfood.md#12-framework-changes)); a restore of an incremental archive in the drill (only the dumps).
 
 ## Managed instances
+
+### Provisioning an ML helper
+
+The Linux host must support Landlock ABI 4 or later and allow the helper to install its seccomp
+filter. The managed transfer worker requires Landlock even for a loopback test.
+
+In **System › Instances** choose an environment and its Docker or Podman host. A request to
+provision an ML helper, including one required as a dependency, needs both INSTANCE_ADMIN and
+ML_MODEL_ADMIN and the environment's approval. Automatic pairing is part of that provision.
+Managing the helper from **LLM and Agents** also requires AgentAdmin. Provision the
+`ml-helper` kind with a verified image digest. The seed image names are
+`ghcr.io/moqui/moqui-ml-helper:vulkan` and `ghcr.io/moqui/moqui-ml-helper:cuda`.
+These are build and registry targets. Check that the chosen image is available on the host or in
+your registry before using it. The Vulkan image also serves CPU models.
+
+- Leave the GPU field empty for CPU. On Docker, `nvidia:0,1` requests two specific devices or
+  `nvidia:all` requests all. Podman needs corresponding CDI devices. Install and test the host's
+  GPU runtime separately. The build host's CUDA toolkit alone cannot provide container devices.
+- For a Vulkan render node use e.g. `render:128:105` for `/dev/dri/renderD128` with supplementary
+  group 105. Substitute the actual device and group. A rootless Podman host may require the
+  `:keep-id` suffix for the container user namespace. Confirm the device inside the helper with
+  **Refresh**. Do not disable confinement to work around a device permission error.
+- Keep the models and control volumes across replacements. The host store option uses the
+  instance's directory under `/mnt/moqui-models`. Prepare it for the container user (1000:1000).
+  Keep administration state separate from model files.
+
+The instance receives its TLS and bootstrap secrets from the environment. Provision attempts
+[pairing](interfaces/Ml-Helper.md#pairing-with-a-managing-server) over HTTPS. Check the instance
+action report for recovery instructions if the instance started but the handover failed. Go to
+**Helpers** to select models and set locality. The container health check needs no management key.
+Check the authenticated status and run Try before putting a new copy into a pool.
+
+For upgrades, disable the helper for new requests, let active calls finish, then use the usual
+instance deployment by digest. Retain the previous digest and volumes for rollback. Refresh, check
+the API version, load a model and re-enable the helper. Roll back if status or inference fails.
+
+### Instance management
 
 A server can provision and run other instances, MR Moqui, Postgres, MySQL and OpenSearch, on Docker and Podman hosts,
 with every credential in an operational vault ([Vaults](security/Vaults.md#operational-vaults)). This is System ›

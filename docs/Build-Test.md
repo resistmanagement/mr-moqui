@@ -651,6 +651,11 @@ psql; `./moq build` runs it the first time. curl uses `https_proxy` when it is s
 A plain `cargo build` of a package with embedded Postgres asks for it.
 `scripts/pg-payload.sh check` checks an archive, and every one staged under `target/`, for psql and readline.
 
+`pgvector` for the embedded Postgres is a second, small archive beside it. `scripts/pg-payload.sh pgvector` builds
+the pinned version against the Postgres archive with the C compiler and `make`, and `./moq build` runs it the first
+time; `MOQUI_PGVECTOR=0` builds without it, and a build that cannot make it goes on with a warning and no vector
+search on the embedded database ([Vector-Search.md](data/Vector-Search.md#pgvector)).
+
 ### Embedded runtime and programs
 
 Every binary carries part of the runtime (`crates/moqui-embedded`), which a runtime reads where it has no file of its
@@ -891,12 +896,16 @@ load only when the tray's Developer tools makes the node a dev instance. The bun
 `tauri-cef` cache, as `notices/chromium-credits.html` (`target/desktop-notices`). The checks on installed bundles are in
 [Mobile-Desktop-Exit-Checks](../plans/Mobile-Desktop-Exit-Checks.md).
 
-Signing and updates are on when their variables are set, else the bundles are unsigned with no updater; `./moq help
-desktop` lists them:
+Signing and updates are on when their variables are set, else the bundles are unsigned (the macOS app signed ad hoc)
+with no updater; `./moq help desktop` lists them:
 
 - **macOS signing:** `APPLE_SIGNING_IDENTITY`, or `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD` (a base64
   .p12). The Tauri CLI signs the app, the sidecar and the CEF helpers with the hardened runtime and
-  `entitlements.plist`.
+  `entitlements.plist`. With neither, they are signed ad hoc, without the hardened runtime: an app with no signature of
+  its own does not verify, and macOS calls a downloaded one damaged. The build checks that the signature verifies.
+- **The dmg on macOS:** Finder lays out its window, so the build (and `./moq release-archives`, at its start) asks for the
+  terminal's permission to control Finder; `CI=true` makes a dmg with a plain window and does not ask. The `.app` stays
+  in `target/release/bundle/macos` with `--bundles dmg` too, for the build's checks.
 - **Notarization:** `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID`, or `APPLE_API_KEY` and
   `APPLE_API_ISSUER` (and `APPLE_API_KEY_PATH`). `./moq` checks that each set is complete.
 - **Updates:** `MOQUI_DESKTOP_UPDATER_PUBKEY` (the public key of `cargo tauri signer generate`, or its file) and
@@ -977,7 +986,14 @@ does not install, and Play takes only a signed AAB):
   `MOQUI_ANDROID_KEY_PASSWORD_FILE`). `./moq` checks that the set is complete.
 
 A release build runs Gradle with no daemon (`-Dorg.gradle.daemon=false`), so no process is left with the passwords
-in its environment, and refuses a prerelease version (`0.2.0-beta.1`), whose version code would be the release's.
+in its environment. A prerelease version (`0.2.0-rc1`) has its release's version code, so it is built only as an APK
+(`--release --apk`), never as a bundle for Play.
+
+**A test release's APK** is signed with a throwaway key and has an id of its own, `MOQUI_ANDROID_APP_ID=org.moqui.mobile.rc`
+with `MOQUI_ANDROID_APP_LABEL="MR Moqui Test"`, so it installs beside the real app (not `org.moqui.mobile.test`, which is
+the instrumented tests' package). Android installs no update signed by
+another key: under the default id, the real release would not install until the test one is removed, with its data. Keep
+the key until the last test release, so each one updates the one before.
 
 ```sh
 keytool -genkeypair -keystore ~/keys/moqui-upload.jks -alias upload -keyalg RSA -keysize 4096 -validity 10000
@@ -1066,7 +1082,7 @@ help and their helpers, and `scripts/moq-test.sh` tests them all.
 ./moq test mr-mantle           # run a component's JavaScript specs; extra args go to moqui test (--spec, --db snapshot)
 ./moq test-client framework    # a component's test/client specs against the running server (docs/dev/JS-Test-Client.md)
 ./moq test-load mr-marble --script OrderToCash   # a load script against the running server (docs/tools/Load-Runner.md)
-./moq test-apps                # the application tests: the specs of runtime/components/addon, no cargo
+./moq test-apps                # the application specs under runtime/components/addon, no Rust tests
 ./moq test-framework           # the framework tests: cargo, moq, the specs of components/base and components/dev
 ./moq test-all                 # the whole regression suite: test-framework, then test-apps
 ./moq accept mr-boss           # a component's acceptance suite (test/acceptance/), only with the user's permission
@@ -1119,8 +1135,10 @@ crate: the tree is not rustfmt-clean, and the change gets lost among unrelated r
 
 ### Reading the results
 
-- **A failing test binary stops `cargo test`,** and the `cargo test --workspace` step of `./moq test-framework` with it,
-  so the crates after it did not run. `cargo test --workspace --no-fail-fast` runs them all and lists every failure.
+- **Cargo runs all test targets in the suite.** The `moq` test tasks pass `--no-fail-fast` so a failing test
+  binary leaves the other targets to run. Cargo lists the failed targets at the end and the task exits nonzero.
+  Compilation errors can still prevent tests from running. For the same behavior outside `moq`, use
+  `cargo test --workspace --no-fail-fast`.
 - **Tests that fail only under load.** The edge, XMPP and call tests bind ports and wait on timers; in a full parallel
   run one can time out or meet a port another took. Run it alone (`cargo test -p moqui-host --test it -- <module>::<name>`),
   twice. One that passes alone is flaky under load: say so in the report and go on. One that fails alone is a
@@ -1207,7 +1225,7 @@ entities they extend).
   a new required field, a new unique index, or a new foreign key on an existing table, and lists a new plain index for
   review: on a very large table its release notes give it as SQL to run beforehand with `CONCURRENTLY`. With no snapshot it
   says `no snapshot yet` and passes until a release is made: once a `v*` tag exists, or the version is past 0.1.0, it
-  fails. It runs in `./moq release-test` and `./moq release-audit`, and in CI: the `check` pipeline's framework job for
+  fails (a prerelease and its tag do not count). It runs in `./moq release-test` and `./moq release-audit`, and in CI: the `check` pipeline's framework job for
   the framework set and the `main` pipeline, which gets the add-ons, for both (`ci.xml`). A version's directory stays
   while its members may still write beside a newer one; removing it ends that support.
 - **The freeze.** At the release, in the release tree after `./moq component-get` and before the tags
@@ -1282,13 +1300,16 @@ Addendum 2), with the commands for each step:
    strong copyleft) and the version numbers, and each repository's Moderators write its `ReleaseNotes.md` section
    (`## Release <version>`), every incompatible change with its migration notes first.
 2. **The versions**, once it is approved: `./moq release-version <version>` (`--check` first) sets the framework's, the
-   app crates', each component's, their `depends-on` and `addons.xml`'s; `./moq release-version <version> <component>`
-   a component released on its own. `./moq compat-check --freeze <version>` freezes the release's model
+   app crates', the helpers', each component's that `addons.xml` lists, their `depends-on` and `addons.xml`'s;
+   `./moq release-version <version> <component>` a component released on its own. An add-on checked out beside them
+   that `addons.xml` does not list is not in the release. `./moq compat-check --freeze <version>` freezes the release's model
    ([Entity compatibility](#entity-compatibility)). Commit them in each repository just before tagging.
 3. **The tags**: `./moq git fetch`, then `./moq release-tag --push` tags `v<version>` in each repository at that version,
    with its release notes section as the message, and for a major or minor release makes `release<major>.<minor>`
    there. It refuses unless the version checks pass and each of those repositories is clean, on its default branch
-   and even with its upstream.
+   and even with its upstream. A prerelease (`0.1.0-rc1`) is tagged the same way, with no branch and no freeze: go back to
+   the plain version in a commit after the tags. Use `rc` from the first one on: the apps' release check orders them as
+   semantic versions do (`rc1` before `test1`, and `rc10` before `rc2`).
 4. **The builds**: a `v*` tag starts CI's `release` pipeline (`ci.xml`): the source archive, the release build and
    archive with the ML helper's download, and the offline source check. The release's downloads are made with
    `./moq release-archives` on a Linux x86-64 machine and a Mac ([Release archives](#release-archives)) and published
@@ -1307,7 +1328,7 @@ from the source archive or a clone. `./moq release-archives` makes them on the m
 | `mr-moqui-desktop_<version>_amd64.deb` | Linux x86-64, in the build image | `./moq desktop build --bundles deb` |
 | `mr-moqui-mobile-<version>-android.apk` | Linux x86-64 | `./moq android build --release --apk` (the universal APK, signed) |
 | `mr-moqui-<version>-macos-aarch64.tar.gz` | macOS, Apple silicon | `./moq build --release`, `./moq archive --tgz --no-data --no-downloads` |
-| `mr-moqui-desktop-<version>-macos-aarch64.dmg` | macOS, Apple silicon | `./moq desktop build --bundles dmg`, not signed for 0.1.0 |
+| `mr-moqui-desktop-<version>-macos-aarch64.dmg` | macOS, Apple silicon | `./moq desktop build --bundles dmg`, signed ad hoc for 0.1.0 |
 
 Beside them: `<file>.sha256` for each, `SHA256SUMS`, and `DOWNLOADS.md`, which is [Downloads](Downloads.md) with the
 version and the commit. Copy the Mac's files beside the Linux ones and run `./moq release-archives --check <dir>`, which
@@ -1347,12 +1368,45 @@ runs the scripted TUI screens, which `cargo test` leaves out. A gate that only o
 there. The engine's GPU builds are linted where their toolkits are: candle's Vulkan where `glslc` is, CUDA where
 `nvcc` is.
 
-`./moq test-framework` runs the framework's suites in turn and lists which passed: `cargo test`,
+`./moq test-framework` lists the result and elapsed time of each suite and the total wall time. It runs `cargo test --workspace`,
 `scripts/moq-test.sh` (the tests of `./moq`), `moqui test` for the components of `runtime/components/base` and
 `runtime/components/dev`, the demo component's specs (it is off by default, so the suite turns it on, with SSH off as on a demo server), the offline client
 specs of webroot and dev-aide, and the served client specs of those components. `./moq test-apps` runs `moqui test` and
-`moqui test-client --serve` over the components of `runtime/components/addon` only, with no cargo build or test; it builds the
-binary only when it is missing. `./moq test-all` is both in turn. `./moq help <task>` lists each one's suites.
+`moqui test-client --serve` over the application components. It runs no Rust tests. `./moq test-all` is both in turn.
+`./moq help <task>` lists each one's suites.
+
+By default `./moq test-framework` builds the workspace tests, server and CPU ML helper together. The integration
+tests already need `target/debug/moqui` and the helper. One build avoids compiling dependencies again for
+release, especially without sccache. The workspace uses level 1 optimization with line tables and debug
+assertions. Third-party dependencies keep their usual test profile settings. Cargo checks freshness for the
+baseline and workspace tests after building all targets up front.
+
+Run `./moq test-apps` next to reuse that server without Cargo. A hard link beside the server identifies it
+even if another debug build replaces the executable. Without a matching server, the app task uses an existing
+release binary. With neither, it builds just the two integration targets that produce the server and helper.
+`./moq test-all` shares the build across both suites. Use `--single-build` to require the shared build, or
+`--release` to select the release package. Extra Rust component crates require the generated application
+crate and default to the release package. Desktop and mobile builds remain separate.
+
+Each invocation of `test-framework`, `test-apps` or `test-all` creates a private directory under
+`target/test-db.*` and removes it on exit. The first use of a component set loads and snapshots its data.
+Workers and browser servers restore independent databases from that snapshot. A different component set
+or instance purpose may need another load. The Rust integration tests share their own freshly seeded
+cluster template within the run. `test-all` keeps both caches across its framework and app stages.
+Running the two commands separately reuses the server binary and starts the databases afresh.
+
+Each regression command saves its latest summary under `target/` as `test-framework-times.txt`,
+`test-apps-times.txt` or `test-all-times.txt`. Step times include any build the step runs and can overlap.
+The speed baseline runs alone before the tests. It selects just the host's `it` target with the workspace's
+features so Cargo reuses that executable. On machines with at least eight logical CPUs the Rust tests then
+run alongside the component tests. When the suites overlap on eight or fewer logical CPUs, the framework
+server specs use two database workers to leave room for the other suite. Otherwise they use four.
+Set `MOQ_TEST_WORKERS` to choose the count explicitly. With a shared build, the shell checks overlap the server specs before
+the Rust tests start, to reduce competition between database workers. With a separate package build the
+shell checks run before the component tests. Component output goes to the log named at the start and prints
+after both groups finish. Set `MOQ_TEST_PARALLEL=0` to run in sequence on a machine short of memory, or `1`
+to overlap on fewer CPUs. Explicit `--debug` runs stay sequential because Cargo writes `target/debug/moqui`.
+Release reports also stay sequential.
 
 ### The script engine
 
@@ -1533,10 +1587,10 @@ binary.
 |---|---|
 | `--spec Name[,Name]` | The specs to run, by file name without `.spec.js` (`component/Name` for one component's, where two have a spec of the name), with the specs their `dependsOn` names, each run before the spec that names it. With components named, a name is a spec of those components; a `dependsOn` name the spec's own component lacks is found in the other components of the pool, and its component joins the run (`moqui test mr-boss --spec X` brings the mr-pass specs X depends on) |
 | `--feature text` | Only the features whose names contain the text |
-| `--workers N` | Run the specs in N child processes, each on its own copy of the `--db snapshot` database, which the run makes once first. A component's `suite.js` chain and what a spec's `dependsOn` names stay in one worker; every other spec may run in any worker, on a database without the other specs' writes, so a spec that reads another spec's data names it in `dependsOn`. The summary, JUnit files and feature times are of the whole run; each worker's results and log are under `runtime/tmp/test-workers-<pid>`, kept when the run does not pass (or with `--keep`) and removed when it does. Not with `--serve` |
+| `--workers N` | Run the specs in N child processes, each on its own copy of the `--db snapshot` database. The parent makes a missing snapshot once and leaves restores to the children. For the main scratch database each restore uses one job per four available CPUs, at least one and at most four. A component's `suite.js` chain and what a spec's `dependsOn` names stay in one worker; every other spec may run in any worker, on a database without the other specs' writes, so a spec that reads another spec's data names it in `dependsOn`. The summary, JUnit files and feature times are of the whole run; each worker's results and log are under `runtime/tmp/test-workers-<pid>`, kept when the run does not pass (or with `--keep`) and removed when it does. Not with `--serve` |
 | `--acceptance` | The acceptance specs (`test/acceptance/`) in place of the regression specs; `--spec` and `dependsOn` resolve across both ([The two suites](#the-two-suites)) |
 | `--db fresh` | The default: load every data type into a scratch runtime beside the source runtime’s other temporary files on Unix (`$MOQUI_RUNTIME/tmp/mt-*`). Windows uses a short path for embedded Postgres. The runner removes its scratch runtime at exit unless `--keep` is set. Needs `embedded-postgres`. Its Postgres does not wait for the disk (`fsync` off), as nothing of it outlives the run |
-| `--db snapshot` | As fresh, but save the load under `runtime/save` and restore it while the components the run loads (which the conf and the instance purpose decide: a dev component loads only on a dev instance), their entity and data files and the crate version are unchanged. On a dev instance the snapshot also holds the artifact index (the Dev AIDE's), built after the data, so a spec's server reads only the files changed since rather than every component's. When a run ends it removes the other snapshots no run has used for an hour (superseded by another day or changed files); the one it used stays for the next run. A relink keeps the snapshots; after a change to how the binary loads data, remove `runtime/save/test-*`. The key leaves out services and entity rules too: where a change to one makes a data file fail, the day's snapshot hides it, and `--db fresh` shows it |
+| `--db snapshot` | The moq regression suites share snapshots only within one invocation. Standalone, save the load under `runtime/save` and restore it while the components the run loads (which the conf and the instance purpose decide: a dev component loads only on a dev instance), their entity and data files and the crate version are unchanged. On a dev instance the snapshot also holds the artifact index (the Dev AIDE's), built after the data, so a spec's server reads only the files changed since rather than every component's. When a run ends it removes the other snapshots no run has used for an hour (superseded by another day or changed files); the one it used stays for the next run. A relink keeps the snapshots; after a change to how the binary loads data, remove `runtime/save/test-*`. The standalone key leaves out services and entity rules too. Use `--db fresh` to check data loading after a code change |
 | `--db existing` | The runtime's embedded database as it is. The specs change its data |
 | `--db none` | Boot the factory and skip Postgres, so `ec.resource` works and the entity facade stays unset. A build without `embedded-postgres` can run this. Every selected spec must set `database: false`; one that does not is named and the run stops before boot. When every selected spec sets it, and the run is not `--serve`, `--agents`, `--skills`, or `--coverage`, this is the default |
 | `--junit dir` | `TEST-<component>.<Spec>.xml` per spec |
@@ -1611,11 +1665,18 @@ moqui test dev-aide --agents --spec dev --mix-name haiku-judge --llm-profile ass
 | `--mix-name name` | The name of the profile of several models: `mix-<name>` in reports, the run directory and the baseline (`baseline-mix-<name>.json`). The baseline keeps the models, and a run of others under the same name is refused before it starts, unless it writes the baseline anew |
 | `--replay dir` | No model: the model replies recorded in `<dir>/<spec>/<task>-<n>.jsonl` (else `<task>-1.jsonl`) are played by the scripted fake provider, with the recorded model's settings, and the tools run live. The replay model makes no side call (`sideCalls` N: no intent hint, the deterministic compaction summary, no schema repair call), since a recording holds only the steps' replies. The directory is a profile's set: `replay/` is the profile `replay`, another `replay-<name>/` (or `<name>/`) the profile `replay-<name>`, with its own baseline; a task the set has no recording of is skipped |
 | `--runs N` | Runs of each task, for pass@1 and pass^N. 1 by default |
-| `--seed S` | Run n sends `seed` S + n - 1 to a Chat Completions model (in the model row's `apiConfigJson`; other protocols take none) |
+| `--seed S` | Run n of each task sends `seed` S + n - 1 to Chat Completions and the built-in Qwen4 and Glimmer models. Each built-in seed must fit in 32 unsigned bits. Other models keep their own settings |
 | `--min-pass F` | The pass@1 a live run needs, 0.75 by default (6 of 8). A replay needs every task to pass |
 | `--write-baseline` | Write `test/agent/baseline-<profile>.json` (`baseline-replay.json`, `baseline-replay-small.json` for the replay sets) from this run |
 | `--reasoning level` | A live run's agents at this reasoning level (`none`, `low`, `medium`, `high`, `max`) over their own `reasoningLevel`, put back after; the profile is `<model>-<level>` in reports, the run directory and the baseline's name |
 | `--compare dir` | Runs nothing: the summaries of earlier runs (each a `runtime/log/agent-eval/<run>` directory; the option once for each) side by side, a table for each component with each task's pass@1, mean tokens and mean cost by profile, its rows by role, and each role's and the suite's line at its foot; printed and written to `runtime/log/agent-eval/compare-<stamp>.md` |
+
+For example, `--llm-profile qwen4-iq3 --seed 7 --runs 3` uses 7, 8 and 9 for each task.
+The transcript header records the run seed. It overrides a seed in the model's `apiConfigJson`
+or a reasoning level's options. Qwen4 restarts sampling with that seed on every request,
+including one that reuses a prompt cache. A seed alone cannot reproduce changes in
+the prompt, tool results or floating-point calculations. For a numerical comparison,
+replay identical model inputs as well.
 
 What a run changes in the database (the features' bindings, an agent's reasoning level, a model's seed, a quota row
 `AGENT_EVAL_NO_LIMIT`) is put back as it ends, also when it panics and, with `--db existing`, on Ctrl-C or a
@@ -1670,7 +1731,8 @@ model wait before it answers, so that workers overlap. To record a live run, cop
 the replay directory.
 
 A committed `test/agent/baseline-<profile>.json` holds each task's pass@1 and tokens a run, and the suite's wrong-call
-share, invented references and cache-hit ratio. A run with lower success, or more than 20% more tokens, than the baseline
+share, invented references and cache-hit ratio. Success rates are compared at the three decimal places stored in the
+baseline, so two passes in three runs match 0.667. A run with lower success, or more than 20% more tokens, than the baseline
 prints a `REGRESSION` line and fails; so does a task of the baseline that did not run, unless `--feature` or `--spec`
 picked some. The tools component has `baseline-replay.json` (26 tasks) and `baseline-replay-small.json` (9, JSON tool
 mode); the baselines of a live model (`baseline-local-qwen.json`, an 8B model's in JSON mode) are written by a live run

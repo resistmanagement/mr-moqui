@@ -1387,6 +1387,7 @@ fn client_components_are_precompiled() {
             &read("js/WebrootChat.js"),
             &read("js/WebrootChatJoin.js"),
             &read("js/WebrootFloats.js"),
+            &read("js/WebrootLayouts.js"),
             &read("js/WebrootAssist.js"),
             &read("js/WebrootAssistModes.js"),
             &read("js/WebrootAssistAuto.js"),

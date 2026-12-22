@@ -361,6 +361,20 @@ interface EntityCondition {
     toString(): string;
 }
 
+/** MR Moqui: what `ec.entity.vectorStatus` answers for a `type="vector"` field. */
+interface MoquiVectorStatus {
+    entityName: string;
+    fieldName: string;
+    available: boolean;
+    /** Why the field is not available; empty when it is. */
+    reason: string;
+    profile: string;
+    dimensions: number;
+    frameworkFilled: boolean;
+    /** Whether text can be embedded for it: a find by text, the fill job. */
+    embedsText: boolean;
+}
+
 /** A find builder. Each chain method returns the builder; a run (`list()`, `one()`, `count()`) can be repeated. */
 interface EntityFind<N extends string = string> {
     condition(field: MoquiFieldName<N>, value: unknown): EntityFind<N>;
@@ -413,6 +427,13 @@ interface EntityFind<N extends string = string> {
     one(): EntityValue<N> | null;
     /** A plain master graph retaining nested identities; `default` when omitted. */
     oneMaster(master?: string): MoquiMap | null;
+    /**
+     * MR Moqui: the rows nearest to a text or vector by a `type="vector"` field, nearest first, among the rows the
+     * conditions leave. The find then has its own order and limit, and `list()` is its only run.
+     */
+    nearest(fieldName: string, options: string | number[] | { text?: string | null; vector?: number[] | null; limit?: number | null; minScore?: number | null }): EntityFind<N>;
+    /** MR Moqui: the cosine similarity of each row of the last `list()` of a nearest find, in the rows' order. */
+    nearestScores(): number[];
     list(): EntityList<N>;
     /**
      * Java's `EntityListIterator` over a database cursor, never held whole (`use-iterator` in XML actions): forward
@@ -636,6 +657,19 @@ interface MoquiEntityFacade {
     tempSetSequencedIdPrimary(seqName: string, nextSeqNum: number, bankSize: number): void;
     /** The next id of the sequence comes from the database again. */
     tempResetSequencedIdPrimary(seqName: string): void;
+    /** MR Moqui: whether a `type="vector"` field can be used now (Postgres with pgvector, a profile, its column), and why not. */
+    vectorStatus(entityName: string, fieldName: string): MoquiVectorStatus;
+    /** MR Moqui: the status of every `type="vector"` field of the entity model. */
+    vectorFields(): MoquiVectorStatus[];
+    /**
+     * MR Moqui: set the vector of one row of a vector field that has no `embed-from`: numbers of the profile's length,
+     * text to embed, or null to clear. `pk` is a map, or the one value of a one-key entity. True when the row was there.
+     */
+    setVector(entityName: string, pk: MoquiMap | string | number, fieldName: string, value: number[] | string | null): boolean;
+    /** MR Moqui: one round of the vector fill job; with no field named, every framework-filled field that is available. */
+    embedPendingVectors(options?: { entityName?: string | null; fieldName?: string | null; limit?: number | null } | null): MoquiMap[];
+    /** MR Moqui: how many rows of the framework-filled vector fields wait for the fill job. */
+    vectorBacklog(options?: { entityName?: string | null; fieldName?: string | null } | null): MoquiMap[];
     /** The time zone of the database timestamps: UTC. Accepted and ignored as the fourth argument of `ec.l10n.format`. */
     readonly databaseTimeZone: string;
     /** By the primary key values in the entity's key order; null with fewer values than key fields. */
@@ -1442,6 +1476,8 @@ interface MoquiRestClient {
      * call fails and nothing is sent.
      */
     addPropertyHeader(headerName: string, propertyName: string, baseUrlPropertyName: string): MoquiRestClient;
+    /** Add a server setting as a percent-encoded query value under the configured base URL, without redirects. */
+    addPropertyParameter(parameterName: string, propertyName: string, baseUrlPropertyName: string): MoquiRestClient;
     /** The Authorization header of HTTP basic authentication. */
     basicAuth(username: string, password: string): MoquiRestClient;
     contentType(contentType: string): MoquiRestClient;
@@ -1674,7 +1710,7 @@ interface MoquiServerEc {
         /** Java's `getTool(name, parameters...)`: the object of a component's Rust tool factory. A tool that declares its type is in `MoquiToolMap` (`tools.d.ts`). */
         getTool<K extends keyof MoquiToolMap>(name: K, ...parameters: unknown[]): MoquiToolMap[K];
         getTool(name: string, ...parameters: unknown[]): MoquiTool;
-        /** The running conf's attribute at a selector (`webapp-list/webapp[webroot]@dev-marker-color`), or null when there is none or it is a secret. */
+        /** The running conf's attribute at a selector (`webapp-list/webapp[webroot]@transfer-workers`), or null when there is none or it is a secret. */
         getConfValue(selector: string): string | null;
         /** Whether the running conf's attribute at a selector, a secret one too, has a value other than empty or `CHANGEME`; the value is not returned. */
         isConfValueSet(selector: string): boolean;
@@ -2483,6 +2519,37 @@ interface MoquiMlGrammar {
     reset(): void;
 }
 
+/** Muse Glimmer 1.5. Contexts share immutable weights and keep separate attention caches. */
+interface MoquiMlGlimmer {
+    readonly pipeline: boolean;
+    readonly plan: string;
+    readonly vision: boolean;
+    encode(bytes: Uint8Array): MoquiTensor;
+    readonly contexts: number;
+    tokenizer(): MoquiMlTokenizer;
+    meta(name: string): unknown;
+    held(): Omit<ReturnType<MoquiMlQwen4["held"]>, "aside">;
+    context(seed: number): MoquiMlGlimmerContext;
+    step(
+        contexts: MoquiMlGlimmerContext[],
+        anchors: number[],
+        options: (MoquiMlSampleOptions & { drafts?: number })[],
+        histories: number[][]
+    ): number[][];
+}
+
+interface MoquiMlGlimmerContext {
+    prefill(ids: ArrayLike<number>, poll: () => boolean | void): MoquiTensor | null;
+    readonly position: number;
+    forward(ids: ArrayLike<number>, embeds?: MoquiTensor, offset?: number, length?: number): MoquiTensor;
+    step(anchor: number, options: MoquiMlSampleOptions & { drafts?: number }, history: ArrayLike<number>): number[];
+    /** A parked, independent copy of the current prefix, including the draft caches. */
+    snapshot(): MoquiMlGlimmerContext;
+    park(): number;
+    resume(seed?: number): void;
+    dispose(): void;
+}
+
 /** Qwen4, whole in Rust (`ml/qwen4.js`): placed by its own plan over the GPUs and the RAM. */
 interface MoquiMlQwen4 {
     /** What its plan put where. */
@@ -2840,6 +2907,23 @@ interface MoquiMl {
         ): MoquiMlGrammar;
     };
     sample(logits: MoquiTensor, options?: MoquiMlSampleOptions): number | number[];
+    Glimmer: {
+        new (
+            body: string,
+            options?: {
+                draft?: string;
+                vision?: string;
+                max_tokens?: number;
+                contexts?: number;
+                drafts?: number;
+                prefill_chunk?: number;
+                kv_cache?: string;
+                second_device?: string;
+                layer_split?: "primary" | "balanced";
+                reserve_mb?: number;
+            },
+        ): MoquiMlGlimmer;
+    };
     Qwen4: {
         new (
             body: string,

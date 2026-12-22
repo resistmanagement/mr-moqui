@@ -51,7 +51,7 @@ along with this software (see the LICENSE.md file). If not, see
     share is sent from one device or page at a time, and Send from here (Send from this device in the app) takes it over
     on the server (sendFromHere), the one that sent it being refused as another device's (409 OTHER_DEVICE) and
     stopping. -->
-<template><div ref="frame" class="m-maps-browse column no-wrap" :class="fullscreen ? ($q.dark.isActive ? 'bg-dark' : 'bg-white') : ''">
+<template><div ref="frame" class="m-maps-browse column no-wrap m-page-fill" :class="fullscreen ? ($q.dark.isActive ? 'bg-dark' : 'bg-white') : ''">
     <div class="row items-center no-wrap q-gutter-x-xs q-px-sm q-py-xs q-ma-sm shadow-2" style="border-radius:28px">
         <div class="col" style="min-width:0;max-width:480px">
             <m-text-line v-model="query" name="mapsSearch" id="MapsSearch" :label="t('Place, address or coordinates')" @keyup.enter="runSearch"></m-text-line>
@@ -1326,7 +1326,16 @@ module.exports = {
         mergeRead(list, mineFailed, theirsFailed) {
             const before = this.effective ? this.effective.locationShares || [] : [];
             const own = (share) => share && share.role === 'owner';
-            return (mineFailed ? before.filter(own) : list.filter(own)).concat(theirsFailed ? before.filter((share) => !own(share)) : list.filter((share) => !own(share)));
+            // The first report may have answered while this read was in flight, before the map could
+            // subscribe. Only fill an empty owner row. A position in the read takes precedence.
+            const mine = mineFailed ? before.filter(own) : list.filter(own).map((share) => {
+                const state = this.sendState && this.sendState[share.shareId];
+                if (!state || !state.pendingLatest) return share;
+                const latest = state.pendingLatest;
+                delete state.pendingLatest;
+                return share.latest ? share : Object.assign({}, share, { latest });
+            });
+            return mine.concat((theirsFailed ? before : list).filter((share) => !own(share)));
         },
         // each latest position given this page's clock at the read (seenAt: when the server's ageSeconds says it was taken),
         // once: a configuration drawn or normalized again later keeps it, so a share that stopped reporting goes stale
@@ -1339,11 +1348,14 @@ module.exports = {
                 if (share && typeof share.xmppSeenAt !== 'number' && share.xmppAgeSeconds !== null && share.xmppAgeSeconds !== undefined
                         && Number.isFinite(xmppAge))
                     share = Object.assign({}, share, { xmppSeenAt: receivedAt - Math.max(0, xmppAge) * 1000 });
-                const latest = share && share.latest;
-                if (!latest || typeof latest.seenAt === 'number') return share;
-                const age = Number(latest.ageSeconds);
-                return Object.assign({}, share, { latest: Object.assign({}, latest, { seenAt: receivedAt - (Number.isFinite(age) ? Math.max(0, age) : 0) * 1000 }) });
+                if (!share || !share.latest) return share;
+                return Object.assign({}, share, { latest: this.stampLatest(share.latest, receivedAt) });
             });
+        },
+        stampLatest(latest, receivedAt) {
+            if (typeof latest.seenAt === 'number') return latest;
+            const age = Number(latest.ageSeconds);
+            return Object.assign({}, latest, { seenAt: receivedAt - (Number.isFinite(age) ? Math.max(0, age) : 0) * 1000 });
         },
         // after a read that did not fail: a share this page sends that the read does not list as the user's own (ended,
         // stopped elsewhere) is no longer sent; one started after the read was asked waits for the next read
@@ -1798,7 +1810,7 @@ module.exports = {
                     state.sentAt = fix.timestamp;
                     state.nextAt = now + interval;
                     if (this.sendNotes[shareId] && !state.serverTime) this.note(shareId, '');
-                    if (json.latest) this.showOwnLatest(shareId, json.latest);
+                    if (json.latest && this.sendState[shareId] === state) this.showOwnLatest(shareId, json.latest);
                 } else if (status === 429) state.nextAt = now + Math.max(1, Number(json.retryAfterSeconds) || 1) * 1000;
                 else if (status === 410 || status === 404) {
                     this.stopSending(shareId);
@@ -1827,8 +1839,15 @@ module.exports = {
         },
         // the user's own latest, as the audience reads it, put on this map without drawing it again
         showOwnLatest(shareId, latest) {
-            if (!this.effective) return;
-            const shares = (this.effective.locationShares || []).map((share) => (share.shareId === shareId ? this.stampShares([Object.assign({}, share, { latest })], Date.now())[0] : share));
+            const state = this.sendState && this.sendState[shareId];
+            if (!state || this.closed) return;
+            // Keep the server's answer (rounded for approximate sharing), never the browser's raw fix.
+            // A stop drops the send state and any position waiting for its row.
+            const position = this.stampLatest(latest, Date.now());
+            const shares = ((this.effective && this.effective.locationShares) || []).slice();
+            const index = shares.findIndex((share) => share.role === 'owner' && share.shareId === shareId);
+            if (index < 0) { state.pendingLatest = position; return; }
+            shares[index] = Object.assign({}, shares[index], { latest: position });
             this.effective = Object.assign({}, this.effective, { locationShares: shares });
         },
         toggleFullscreen() {
@@ -1838,12 +1857,10 @@ module.exports = {
         measure() {
             this.phone = window.innerWidth < 600;
             const holder = this.$refs.mapHolder;
-            const top = holder ? holder.getBoundingClientRect().top : 120;
-            // the shell's footer, when it is fixed over the page, is not the map's
-            const footer = !this.fullscreen && document.querySelector('.q-footer');
-            const below = footer ? footer.offsetHeight : 0;
+            const available = !holder ? window.innerHeight - 120 : this.fullscreen ?
+                window.innerHeight - holder.getBoundingClientRect().top : moqui.contentHeight(holder);
             const dock = this.$refs.dock;
-            this.mapPx = Math.max(180, Math.floor(window.innerHeight - top - below - (dock ? dock.offsetHeight : 56) - 8));
+            this.mapPx = Math.max(180, available - (dock ? dock.offsetHeight : 56));
             // Notices and the accessible list of points live outside the canvas. Keep a usable canvas
             // and scroll long lists within the map instead of pushing the panel controls off screen.
             const map = holder && holder.querySelector('.m-map');
@@ -1861,7 +1878,7 @@ module.exports = {
         this.measure();
         this.onResize = () => this.measure();
         if (window.ResizeObserver) {
-            this.mapSizeObserver = new ResizeObserver(() => this.measure());
+            this.mapSizeObserver = moqui.observeContent(this.$refs.frame, this.onResize);
             this.mapSizeObserver.observe(this.$refs.frame);
             this.mapSizeObserver.observe(this.$refs.dock);
             this.$watch(() => !!this.mapConfig, (ready) => this.$nextTick(() => {

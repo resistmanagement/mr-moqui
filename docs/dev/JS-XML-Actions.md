@@ -208,6 +208,7 @@ it uses the fields of the context; `auto-field-map` may also be an expression fo
 | `<limit-range start size/>` | `.offset(start).limit(size)` |
 | `<limit-view view-index view-size/>` | `.offset((index - 1) * size).limit(size)` |
 | `<use-iterator/>` | `.iterator()` in place of `.list()`, unless the find is cached |
+| `<nearest field text-from vector-from limit min-score score-list/>` | `.nearest("field", {text, vector, limit, minScore})`: the rows nearest to the text or vector by a `type="vector"` field, nearest first ([Vector-Search.md](../data/Vector-Search.md)); `score-list` names a list set to `find.nearestScores()` after the run. One of `text-from` and `vector-from`; not with `order-by`, `limit-range`, `limit-view`, `use-iterator`, `search-form-inputs` or `cache="true"` |
 | `<search-form-inputs input-fields-map default-order-by skip-fields paginate require-parameters>` | `.searchFormMap(inputMap, defaults, skipFields, defaultOrderBy, paginate, genericInput)`, the input map being the context when not given, `genericInput` true when the `entity-find`'s `entity-name` is expanded (`${aen}`). `<default-parameters>` gives the defaults |
 
 A find with `search-form-inputs` that paginates also sets `<list>Count`, `<list>PageIndex`, `<list>PageSize`,
@@ -307,13 +308,16 @@ is its first child element only.
   returns. Setting the bare name `statusId` changes only the rule's frame.
 - A rule is skipped while `ec.message` has an error unless it has `run-on-error="true"`.
 - A failure is reported as "service ECA `<id>` on `<when>` of `<service>`: ...".
-- `tx-commit` and `tx-rollback` rules run on a service worker when the transaction ends, in a context and
-  transaction of their own, as the user and with the authorization the call had. A call's `tx-commit` rules are also
-  written to the outbox (`moqui.service.job.ServiceOutbox`) in the transaction that commits, and their run deletes
-  that row in its own transaction: when the process stops before they run, the service queue is full, or their run
-  fails, the scheduler runs them from the row a minute or more later (up to five attempts). So a `tx-commit` rule runs
-  at least once, and a rule with an effect outside the database, such as sending an email, checks that it has not
-  already had it (plans/archive/High-Level-Review.md HL-025).
+- `tx-commit` and `tx-rollback` rules run on a service worker when the transaction ends, in a context of their own, as
+  the user and with the authorization the call had. Each rule runs in a transaction of its own and is independent of
+  the others: one that fails, by an error or by error messages it leaves, is logged with its id and rolls back alone,
+  and the rules after it still run. A call's `tx-commit` rules are also written to the outbox
+  (`moqui.service.job.ServiceOutbox`) in the transaction that commits, and their run deletes that row: when the process
+  stops before they run or the service queue is full, the scheduler runs them from the row a minute or more later. A
+  rule that failed is kept in a row of its own (its `pendingRules`), which the scheduler tries alone later, up to five
+  attempts, so the rules that ran are not run again. So a `tx-commit` rule runs at least once, and a rule with an
+  effect outside the database, such as sending an email, checks that it has not already had it
+  (plans/archive/High-Level-Review.md HL-025). Give a rule an `id`: it names the rule in the log and in the outbox.
 - **A refusal needs `force-new`.** A `pre-service` rule that calls a service which adds an error stops the guarded
   service. The refusing service joins the guarded service's transaction and marks it rollback-only, so the user sees
   a second error, "Transaction marked for rollback ...", beside the refusal. Give the refusing service

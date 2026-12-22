@@ -315,6 +315,7 @@ pub static CATALOG: &[Unit] = &[
             keyed("script-runner", &["extension"], Class::Live),
             // a drive's share link limits (FileServices download#PublicShare, upload#PublicShare; SEC-BOS-83)
             single("drive-share", Class::Live),
+            single("document-reader", Class::Live),
             // each user's rich-text image limits (ResourceServices upload#RichTextImage; SEC-CLI-92)
             single("rich-text-images", Class::Live),
         ]),
@@ -353,6 +354,7 @@ pub static CATALOG: &[Unit] = &[
         ("query-max-clauses", Class::Live),
     ])
     .children(&[
+        single("semantic", Class::Restart("the search embedder is attached at boot")),
         single("cluster", Class::Restart("the search backend is attached at boot"))
             .secrets(&[("password", Secret::Kept)]),
     ]),
@@ -412,6 +414,12 @@ pub static CATALOG: &[Unit] = &[
                 Class::Restart("the entity model reads them when it is opened"),
             ),
             sequence("load-data", Class::Live),
+            // how type="vector" entity fields are embedded (docs/data/Vector-Search.md)
+            keyed(
+                "embedding-profile",
+                &["name"],
+                Class::Restart("the vector columns and their embedders are set up at boot"),
+            ),
         ]),
     single(
         "database-list",
@@ -541,7 +549,7 @@ pub static CATALOG: &[Unit] = &[
     single("pass-authority", Class::Live)
         .attrs(&[("grpc-enabled", LISTENER), ("grpc-insecure", LISTENER)])
         .children(&[keyed("client", &["id"], Class::Live).secrets(&[("secret", Secret::Kept)])]),
-    single("database-backup", Class::Live),
+    single("database-backup", Class::Live).secrets(&[("alert-webhook", Secret::Kept)]),
     // the SIP engine's settings, each taken by its user agent at its start, so the listener registry starts the engine
     // again for a change of any (plans/archive/Runtime-Config.md RC8); a local node's caps on its edge node's blocks and alerts
     // are read by the voice services at each report; the STUN server is read at each Jingle call's start

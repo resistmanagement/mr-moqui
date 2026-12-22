@@ -936,7 +936,11 @@ n-gram table). All on the M1 Pro, llama.cpp e43fe3b, each file whole on Metal an
   read from constant memory, the segment kernel on wide rows, 8 rows a simdgroup.
 - *Open on the Mac.* The CPU's dot products of the grid types are portable loops on arm64 (no NEON form yet).
 
-**On Linux, the same day** (the reference box: 9900X, 60 GB, the 5070 Ti and the 5060 Ti; candle fork `b014f5c1`). The
+**Mac retest, 2026-12-19.** On an M1 Pro with 32 GB, macOS 27.2.1, candle `ba749e04` (including the Linux
+changes of `b014f5c1`), candle-core's `quantized_tests` with Metal passed 105 CPU and GPU tests, with the CPU
+benchmark ignored. With GSQ-RCO IQ3_S wholly on Metal, `agrees_on_gpu` matched llama.cpp on both prompts.
+
+**On Linux, 2026-12-14** (the reference box: 9900X, 60 GB, the 5070 Ti and the 5060 Ti; candle fork `b014f5c1`). The
 fork now has the types on CUDA (IQ4_NL and IQ4_XS too: the matrix-vector product, MMQ and the experts' MMQ, the indexed
 product of a decode step's experts, dequantization; IQ1_M has no MMQ in llama.cpp either, so its rows go through its
 dequantized weights and its experts' prompts through the indexed product), on Vulkan (ggml-vulkan's mat-vecs, tile loads
@@ -975,6 +979,11 @@ dot products on the CPU for all but IQ1_M (IQ4_XS and IQ4_NL as well). The GSQ-R
   i-quants have no expert-major prompt kernel (`moe_x86` has the K-quants), and decode is held by the grid types' dot
   products (llama.cpp's own x86 forms are these). Open: an expert-major kernel for the i-quants, and NEON forms.
 
+**Vulkan retest, 2026-12-21.** See [Qwen4 on Vulkan after the Glimmer changes](Vulkan-Qwen4.md)
+for the same GSQ-RCO IQ3_S file on these cards, including the earlier and current Candle builds,
+llama.cpp, FP8, drafting and Assist. The [implementation results](Vulkan-Qwen4.md#implemented-after-qualification)
+cover automatic Vulkan placement, the two-GPU prompt pipeline and the wider IQ3_S expert kernel.
+
 ### The catalog and the store
 
 - **The engram is downloaded once.** Today each variant is its own catalog entry with its own files, so the engram (the
@@ -991,6 +1000,10 @@ dot products on the CPU for all but IQ1_M (IQ4_XS and IQ4_NL as well). The GSQ-R
   - These give the default for each machine class.
 
 ### Phases
+
+QV2's storage and setup work is in the [built-in model store](../docs/ai/Built-In-Models.md#unique-files-and-read-only-directories)
+and the comparison group on the catalog variants. The recommendation compares download size and fit
+at the chosen context. Establish quality and performance defaults separately on the target hardware.
 
 | Phase | Work | Done when |
 |---|---|---|
@@ -1088,7 +1101,13 @@ The last two rows' times are a 3840 by 2160 image's, at 2,074 and 4,080 tokens.
 - What is left on CUDA is attention without a matrix of scores (flash attention), most of a large image's time; with its
   scores summed at f32 it would also take the rest of f16's error. Candle has it on Vulkan (`sdpa_prefill`) and not on CUDA.
 - *Vulkan* (the 5070 Ti) agrees as CUDA does, at f32 and f16: 2.2 s for 1920 by 1080 and 1.4 GiB beyond the
-  weights; it frees dropped tensors only when waited for, so the tower waits after each step. Metal is not tried.
+  weights; it frees dropped tensors only when waited for, so the tower waits after each step.
+- *Metal* (M1 Pro, 2026-12-19). With f16 attention, block 26 exceeded the `agrees_with_llama_cpp` relative
+  error limit of 8e-3 on both the F16 and F32 projectors (8.1e-3 and 8.3e-3). Keeping the weights at f16
+  and computing attention at f32 brought both to 4.5e-3. Both files passed at both storage precisions.
+  At f16 storage the step holds 16 million scores instead of 32 million to keep the same byte budget.
+  On the reference image and the browser worker's test page (549 tokens), f16 and f32 storage gave
+  embeddings within 4.4e-6 relative error of each other.
 
 ### Where to keep it (measured for F5)
 
@@ -1129,4 +1148,9 @@ else on the CPU. Measured on 2026-12-16 with UD-Q4_K_XL at 131,072 tokens, two d
   so the plan needs no more room for them on a GPU.
 - The helper in its sandbox (`serve`), both GPUs: that screenshot by `image_url` with a question on the small text of a
   panel, answered right in 3.5 s; the same in a tool's result, 2.0 s.
-- Not run: Metal, Vulkan, and the tower on the CPU beside the decoder.
+- On Metal (M1 Pro, 32 GiB, 2026-12-19) the desktop build's helper served GSQ-RCO-IQ3_S with the F16
+  projector. Two `image_url` questions about `vision_small.png` returned order 100245 and quantity 77 for
+  Item 004. The GPU text check also matched llama.cpp's top five on both prompts. A load during the builds
+  was refused for lack of memory. The same settings worked when more memory was available.
+- Still to run are Vulkan with images, a single GPU where the image moves experts to RAM, and the tower on the
+  CPU beside the decoder.

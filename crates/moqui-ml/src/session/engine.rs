@@ -1528,11 +1528,22 @@ impl Engine {
         self.inner.lock().queues.get(&mode).map_or(0, VecDeque::len)
     }
 
-    /// Unloads the idle sessions of `model` (System's Unload); a busy one stays until its caller lets it go and its
-    /// model has a fresh state. Waits for their memory to be given back (for at most `stop_grace`; a tenth of
-    /// a second or so for a model that fills two GPUs). Answers how many were unloaded.
+    /// Unloads idle sessions of `model` (System's Unload). Never interrupts a caller or waits for a call to end.
+    /// Allows up to `stop_grace` in total for already returned sessions to finish resetting and free their memory.
+    /// Answers how many were unloaded.
     pub fn unload(&self, model: &str) -> usize {
-        let mut st = self.inner.lock();
+        // Dropping the last session queues Release. An immediate Unload or Remove can beat the worker's
+        // acknowledgement even though the caller already has its response. released() wakes this wait.
+        let start = Instant::now();
+        let grace = self.inner.config.stop_grace;
+        let st = self.inner.lock();
+        let (mut st, _) = self
+            .inner
+            .changed
+            .wait_timeout_while(st, grace.saturating_sub(start.elapsed()), |st| {
+                !st.shutdown && st.slots.iter().any(|s| s.model == model && s.releasing)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
         let mut gone = Vec::new();
         st.slots.retain(|s| {
             let stays = s.busy || s.model != model;
@@ -1543,7 +1554,9 @@ impl Engine {
         });
         self.inner.dispatch(&mut st);
         drop(st);
-        self.inner.workers.wait_for(&gone, self.inner.config.stop_grace);
+        self.inner
+            .workers
+            .wait_for(&gone, grace.saturating_sub(start.elapsed()));
         gone.len()
     }
 
@@ -1813,10 +1826,26 @@ pub(super) fn self_plan(
     device: &Device,
     others: &[(String, i64)],
 ) -> Option<moqui_ml_proto::types::PlanReport> {
-    if !places_itself(spec) || spec.script.file_name().and_then(|name| name.to_str()) != Some("qwen4.js") {
+    if !places_itself(spec) {
         return None;
     }
     let on = device::device_name(device);
+    match spec.script.file_name().and_then(|name| name.to_str()) {
+        Some("glimmer.js") => {
+            use crate::ops::glimmer::placement;
+            let sizes = placement::Sizes::preview(&spec.dir, &spec.files, &spec.settings, device)?;
+            return Some(match placement::plan(&spec.settings, device, others, &sizes) {
+                Ok((_, report)) => report,
+                Err(e) => moqui_ml_proto::types::PlanReport {
+                    device: on,
+                    refused: Some(e.to_string()),
+                    ..Default::default()
+                },
+            });
+        }
+        Some("qwen4.js") => {}
+        _ => return None,
+    }
     crate::ops::qwen4::preview::report_of(&spec.dir, &spec.files, &spec.settings, &on, others)
 }
 
@@ -2031,9 +2060,9 @@ impl Inner {
         }
     }
 
-    /// What `spec` keeps on the host as its files' mapped pages when it loads on `device`, the CPU (none on another,
-    /// whose tensors are read and uploaded): a GGUF's quantized tensors ([`gguf_quantized_bytes`]); for a model that
-    /// places itself (Qwen4) on the CPU every quantized tensor of its body but `token_embd.weight` (read by row, as the
+    /// What `spec` keeps on the host as its files' mapped pages. Ordinary CPU models map a GGUF's quantized tensors
+    /// ([`gguf_quantized_bytes`]). Glimmer also maps its BF16 embedding on the CPU beside a GPU, and expands DFlash
+    /// selectors and convolution projections. Qwen4 maps every quantized CPU tensor but `token_embd.weight` (read by row, as the
     /// engram is, not mapped; its MTP block is counted whether its settings load it or not), beside a GPU the experts
     /// its plan leaves in RAM. Nothing where mapping is off (`ml@map-weights`, a system other than Unix). The x86 and
     /// arm64 repacks of a 2-D matrix leave its blocks read once and evictable, yet they are counted, as the copied
@@ -2063,6 +2092,9 @@ impl Inner {
         }
         let mapped = if !places_itself(spec) {
             gguf_quantized_bytes(spec)
+        } else if spec.script.ends_with("glimmer.js") {
+            crate::ops::glimmer::placement::Sizes::preview(&spec.dir, &spec.files, &spec.settings, device)
+                .map(|sizes| sizes.mapped_bytes(true))
         } else if device.is_cpu() {
             crate::ops::qwen4::preview::body_of(&spec.dir, &spec.files, &spec.settings)
                 .and_then(|body| moqui_ml_meta::store::gguf::quantized_bytes_except(&body, &["token_embd.weight"]))

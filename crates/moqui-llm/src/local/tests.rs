@@ -112,8 +112,8 @@ fn the_fake_is_chosen_by_its_name_and_any_other_model_is_not_built_in() {
 #[test]
 fn fake_embeddings_are_normalised_hashed_words_of_the_configured_size() {
     let texts = [
-        "Open orders for Ziziwork".to_string(),
-        "open ORDERS for ziziwork!".to_string(),
+        "Open orders for Biziwork".to_string(),
+        "open ORDERS for biziwork!".to_string(),
         "The weather in Lisbon".to_string(),
         String::new(),
     ];
@@ -374,8 +374,13 @@ fn transcribe_live_falls_back_to_transcribe_when_unbound() {
 fn embeddings_and_the_gateway_list_come_from_the_engine() {
     let target = local_target("fake", Some(json!({"dimensions": 4})));
     assert!(crate::embed::has_embeddings(&target.endpoint));
-    let (vectors, used) =
-        crate::embed::embed_local(&target, &["one two".to_string(), "three".to_string()], &NONE).unwrap();
+    let (vectors, used) = crate::embed::embed_local(
+        &target,
+        &["one two".to_string(), "three".to_string()],
+        crate::local::EmbedKind::Document,
+        &NONE,
+    )
+    .unwrap();
     assert_eq!((vectors.len(), vectors[0].len()), (2, 4));
     assert_eq!(used.input, 3);
     let listed =

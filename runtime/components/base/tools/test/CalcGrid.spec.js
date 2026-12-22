@@ -80,6 +80,8 @@ feature("an entity opens as the data sheet of a workbook, read a rectangle at a 
         const opened = call("calcOpen", {sourceJson: JSON.stringify(source), columnsJson: JSON.stringify(["enumId", "description", "enumTypeId"]),
             sortJson: JSON.stringify([{field: "enumId", dir: "asc"}])}, "post")
         const roomId = opened.json.roomId
+        const preview = ec.service.sync().name("org.moqui.resource.DocumentServices.read#Document")
+            .parameter("source", {kind: "sheet", roomId}).call()
         const sheet = (opened.json.sheets || [])[0] || {}
         const cells = call("calcCells", {roomId, sheet: 0, row: 1, column: 1, width: 3, height: 3})
         const texts = (cells.json.texts || []).map(text => text.row + ":" + text.column + "=" + text.text)
@@ -90,15 +92,17 @@ feature("an entity opens as the data sheet of a workbook, read a rectangle at a 
         const outsider = ec.service.sync().name("org.moqui.calc.CalcServices.get#CalcCells").parameters({roomId, sheet: 0, row: 1, column: 1, width: 3, height: 3}).disableAuthz().call() || {}
         const others = {blockJson: outsider.blockJson, errors: ec.message.getErrorsString()}
         ec.message.clearErrors()
-        login("john.doe")
+        assert.ok(ec.user.internalLoginUser("john.doe"))
         call("calcClose", {roomId}, "post")
         const closed = call("calcCells", {roomId, sheet: 0, row: 1, column: 1, width: 3, height: 3})
-        return {opened, sheet, cells, texts, tooMany, exported, others, closed}
+        return {opened, sheet, cells, texts, tooMany, exported, others, closed, preview}
     },
-    then({opened, sheet, cells, texts, tooMany, exported, others, closed}) {
+    then({opened, sheet, cells, texts, tooMany, exported, others, closed, preview}) {
         opened.status == 200
         !opened.json.errors
         !!opened.json.roomId
+        preview.result.parts.some(p => p.text.includes("Enumeration"))
+        !preview.result.parts.some(p => p.text.includes(opened.json.roomId))
         sheet.name == "Enumeration"
         sheet.data === true
         sheet.columns == 3
@@ -221,7 +225,7 @@ feature("CalcGrid in Dashboards: an administrator has the Tools app's own access
         try { scheduling = JSON.parse(String(ec.screen.makeTest().rootScreen("component://webroot/screen/webroot.xml").render("apps/dashboards/CalcGrid/calcAccess", {}, null).output || "")) } catch (e) { scheduling = {} }
         ec.user.internalLoginUser(OUTSIDER)
         const outsider = ec.resource.script("component://tools/template/CalcGrid.js").access()
-        login("john.doe")
+        assert.ok(ec.user.internalLoginUser("john.doe"))
         // the screen's terminal render, its list and a sheet, is crates/moqui-host's monitor_tui test's
         ec.message.clearErrors()
         return {access, entityNames, opened, cellTexts, underProfile, notHeld, slowAt, scheduling, outsider}
@@ -963,7 +967,15 @@ feature("a share taken away ends the other person's open editing and frames at o
             ec.message.clearErrors()
             return read
         }
-        const asPeer = body => { ec.user.internalLoginUser(PEER); try { return body() } finally { ec.message.clearErrors(); login("john.doe") } }
+        const asPeer = body => {
+            ec.user.internalLoginUser(PEER)
+            try {
+                return body()
+            } finally {
+                ec.message.clearErrors()
+                assert.ok(ec.user.internalLoginUser("john.doe"))
+            }
+        }
         const out = {saved, owner}
         // a dashboard of the other person's with the range on it: rendered, its range panel's refusal is that panel's
         const board = "spec-calcgrid-revoke-board"

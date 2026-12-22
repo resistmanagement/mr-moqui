@@ -42,6 +42,10 @@ feature("Java CSS metrics and untitled big-row layout are preserved", {
             <table class="form-list"><thead><tr class="nav-row"><th><nav><button id="find">Find Options</button><ul class="pagination"><li><span id="page">Page 1</span></li></ul><a id="csv" data-btn="default">CSV</a></nav></th></tr></thead></table>
             <section class="box" id="panel"><header id="panel-heading"><h5 id="panel-title">Payment Applications</h5><div class="toolbar" id="panel-toolbar"><button data-btn="primary" id="panel-action">New Payment</button></div></header><div class="body" id="panel-body">Applied Payments</div></section>
             <a data-btn="primary" id="small-action">Current PDF</a><a data-btn="plain" id="plain-action">Account</a><a data-btn="primary" data-size="lg" id="large-action">Large</a>
+            <div id="heading-row" style="width:280px;padding:0 15px"><div class="row items-center q-col-gutter-sm">
+                <div class="col">Sales</div>
+                <div class="col-auto row items-center q-gutter-xs"><button id="first-action">New opportunity</button><button>New lead</button></div>
+            </div></div>
             <div id="grid" style="width:1440px;padding:0 15px"><div class="row">
                 <div class="col" style="--lg:6" id="grid-left">
                     <div class="field"><label>Invoice Date</label><div class="widget"><input id="grid-normal"></div></div>
@@ -153,6 +157,7 @@ feature("Java CSS metrics and untitled big-row layout are preserved", {
                         inactiveBottomGap: document.querySelector("#mixed-tabs ul").getBoundingClientRect().bottom - document.getElementById("inactive-tab").getBoundingClientRect().bottom,
                         followingGap: document.getElementById("after-tabs").getBoundingClientRect().top - document.querySelector("#mixed-tabs ul").getBoundingClientRect().bottom
                     },
+                    actionInset: document.getElementById("first-action").getBoundingClientRect().left - document.getElementById("heading-row").getBoundingClientRect().left,
                     gridMetrics: {
                         columnWidth: document.getElementById("grid-left").getBoundingClientRect().width,
                         columnPadding: getComputedStyle(document.getElementById("grid-left")).padding,
@@ -206,6 +211,7 @@ feature("Java CSS metrics and untitled big-row layout are preserved", {
         assert.deepEqual(tabMetrics, { mixedHeight: 42, plainHeight: 42, wrappedHeight: 83, activeBottomGap: 0, inactiveBottomGap: 0, followingGap: 8 })
         for (const [field, offset] of Object.entries(alignmentMetrics)) assert.ok(Math.abs(offset) < 0.02, field + " alignment offset: " + offset)
         assert.deepEqual(tableMetrics, { betweenTables: 8, belowLastTable: 9, overflowWidth: 200, scrollWidth: 400, overflowX: "auto" })
+        assert.ok(result.actionInset >= 15, "wrapped actions stay within the page padding")
         assert.deepEqual(gridMetrics, { columnWidth: 720, columnPadding: "0px 15px", normalInput: 135, pairInput: 135, rightPanel: 735, tabHeight: 42, tabPadding: "10px 6px" })
         assert.deepEqual(widgetMetrics, {
             actionHeight: 30, actionFont: "12px", plainFont: "14px", largeFont: "15.4px",
@@ -272,7 +278,7 @@ feature("dashboard screen body keeps the page shell while dashboard widgets use 
 
 feature("float-box cards sit in a row, a narrow card is capped and the active card is outlined", {
     expect() {
-        const { list, card, active } = openStyled(`<div style="width:690px"><ul class="float-box" id="cards"><li class="box-narrow" id="card"><strong>Demo Bank Account</strong><address>Demo Bank (Checking)<br>Ziziwork Retail</address><button>Update</button></li><li class="active" id="active-card">Selected</li></ul></div>
+        const { list, card, active } = openStyled(`<div style="width:690px"><ul class="float-box" id="cards"><li class="box-narrow" id="card"><strong>Demo Bank Account</strong><address>Demo Bank (Checking)<br>Biziwork Retail</address><button>Update</button></li><li class="active" id="active-card">Selected</li></ul></div>
             <script>window.measure = () => { const style = (id) => { const s = getComputedStyle(document.getElementById(id)); return { display: s.display, list: s.listStyleType, padding: s.padding, margin: s.margin, shadow: s.boxShadow, max: s.maxWidth, top: document.getElementById(id).getBoundingClientRect().top }; };
                 return { list: style("cards"), card: style("card"), active: style("active-card") }; };</script>`).result
         assert.equal(list.display, "inline-block")
@@ -326,7 +332,7 @@ feature("a remote single select takes the field width, an empty one stays as tal
     expect() {
         const wrapper = (id, text, hidden) => `<div class="ts-wrapper single ${hidden ? "input-hidden " : ""}${text ? "has-items" : ""}" id="${id}"><div class="ts-control">${text ? `<div class="item">${text}</div>` : ""}<input type="text" size="1"${hidden ? ' style="position:absolute;left:-10000px;opacity:0"' : ""}></div></div>`
         const page = browser.newPage({ viewport: { width: 1440, height: 1000 } })
-        page.setContent(`<!doctype html><html data-theme="light"><div style="width:840px;padding:0 15px"><div class="field"><label>Owner</label><div class="widget">${wrapper("owner", "ZIRET: Ziziwork Retail & Wholesale", true)}</div></div><div class="field"><label>Parent</label><div class="widget">${wrapper("empty", "", true)}</div></div><div class="field" data-invalid><label>Invalid</label><div class="widget">${wrapper("invalid", "Value", true)}</div></div></div>
+        page.setContent(`<!doctype html><html data-theme="light"><div style="width:840px;padding:0 15px"><div class="field"><label>Owner</label><div class="widget">${wrapper("owner", "ZIRET: Biziwork Retail & Wholesale", true)}</div></div><div class="field"><label>Parent</label><div class="widget">${wrapper("empty", "", true)}</div></div><div class="field" data-invalid><label>Invalid</label><div class="widget">${wrapper("invalid", "Value", true)}</div></div></div>
             <script>window.measure = () => { const metric = (id) => { const e = document.querySelector("#" + id + " .ts-control"), s = getComputedStyle(e), r = e.getBoundingClientRect(); return { width: r.width, widget: (w => w.getBoundingClientRect().width - parseFloat(getComputedStyle(w).paddingLeft) - parseFloat(getComputedStyle(w).paddingRight))(e.closest(".widget")), height: r.height, border: s.borderTopColor, arrow: getComputedStyle(e, "::after").borderTopWidth, outline: s.outlineStyle }; };
                 const light = { owner: metric("owner"), empty: metric("empty"), invalid: metric("invalid") };
                 const owner = document.getElementById("owner"); owner.classList.add("focus", "dropdown-active"); const active = metric("owner");
@@ -427,6 +433,15 @@ function themePage() {
     page.addStyle({ content: ":root { --q-primary:rgb(1,2,3); --q-positive:rgb(4,5,6); --q-negative:rgb(7,8,9); }" })
     page.addStyle("/css/WebrootVue.qvt.css")
     page.addStyle({ content: ".q-menu, .q-toolbar { color:rgb(10,11,12); } body:not(.body--dark) { --m-link:rgb(1,2,3); --m-positive-text:rgb(4,5,6); --m-negative-text:rgb(7,8,9); }" })
+    // A fixed instance marker used to cover the lower right corner, even above floating tools.
+    for (const purpose of ["dev", "test"]) {
+        assert.equal(page.evaluate(name => {
+            document.body.classList.add(name)
+            const position = getComputedStyle(document.body, "::after").position
+            document.body.classList.remove(name)
+            return position === "fixed"
+        }, purpose), false)
+    }
     return page.evaluate(() => {
         const style = (id) => getComputedStyle(document.getElementById(id))
         return {

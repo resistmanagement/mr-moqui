@@ -30,6 +30,7 @@ mod download;
 mod node;
 mod os;
 mod pdf;
+mod printing;
 mod runtime_dir;
 mod scheme;
 mod splash;
@@ -143,7 +144,7 @@ pub fn run() {
             ..
         } if label == "main" => {
             api.prevent_close();
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_window("main") {
                 let _ = window.hide();
             }
             os::window_closed(app);
@@ -336,8 +337,10 @@ pub(crate) fn open_externally(url: &Url) {
     }
 }
 
+/// The main window can have child webviews even after the last web tab closes. Tauri's
+/// `get_webview_window` only finds a window with a single webview.
 pub(crate) fn show_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -389,6 +392,8 @@ fn tray(app: &AppHandle, mode: node::Mode) -> tauri::Result<()> {
         }
         menu
     };
+    let web_tabs = MenuItem::with_id(app, "web-tabs", "Web tabs…", true, None::<&str>)?;
+    menu.insert(&web_tabs, 2)?;
     os::add_tray_items(app, &menu)?;
     updates::add_tray_item(app, &menu)?;
     if mode != node::Mode::Client {
@@ -400,6 +405,7 @@ fn tray(app: &AppHandle, mode: node::Mode) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main(app),
             "quick-access" => tools::viewer::show(app),
+            "web-tabs" => browser::show_menu(app),
             "restart-node" => restart(app),
             "node-mode" => switch_node_mode(app),
             "node-ports" => os::open_node_page(app, "/qapps/system/Conf/ServicesPorts"),
@@ -659,7 +665,7 @@ fn node_listens(app: &AppHandle, origin: &OnceLock<Url>, qapps: &str) {
             splash::set_first_start(false);
             bridge::node_started(app, &url);
             let url = os::node_started(url);
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_webview("main") {
                 if let Err(err) = window.navigate(url) {
                     start_failed(app, &format!("could not open {qapps}: {err}"));
                 }
@@ -696,7 +702,7 @@ fn restart(app: &AppHandle) {
         .name("moqui-desktop-restart".to_string())
         .spawn(move || {
             tracing::info!("Restarting the node");
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_webview("main") {
                 let _ = window.navigate(splash::url(None));
             }
             let node = moqui_lib::sync::lock(&app.state::<NodeState>().node).take();
@@ -722,7 +728,7 @@ fn restart(app: &AppHandle) {
 /// Show `message` on the splash page, going back to it from the node's pages when the node fails after it started.
 fn start_failed(app: &AppHandle, message: &str) {
     tracing::error!("The node did not start: {message}");
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview("main") {
         if let Err(err) = window.navigate(splash::url(Some(message))) {
             tracing::error!("Could not show the error on the splash page: {err}");
         }

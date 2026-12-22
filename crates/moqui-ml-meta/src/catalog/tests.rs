@@ -414,7 +414,59 @@ fn the_framework_catalog_offers_qwen4_its_settings() {
         .find(|s| s.name == "kv_cache")
         .expect("kv_cache offered");
     assert_eq!(kv.choices, ["auto", "f32", "f16", "fp8"]);
+    for entry in [qwen4, catalog.get("qwen4-35b-a3b-gsq-rco-iq3_s").expect("Qwen4 IQ3_S")] {
+        let second = entry
+            .settings_offered
+            .iter()
+            .find(|s| s.name == "second_device")
+            .expect("second GPU");
+        assert_eq!(entry.settings["second_device"], "auto");
+        for choice in ["auto", "none", "cuda:1", "vulkan:1"] {
+            assert!(second.choices.iter().any(|name| name == choice), "{choice} offered");
+        }
+    }
     assert_eq!(qwen4.keeps_up_on, ["cuda"]);
     let agent = qwen4.agent.as_ref().expect("its agent defaults");
     assert_eq!(agent.reasoning.len(), 5);
+}
+
+#[test]
+fn glimmer_pins_a_target_drafter_and_optional_vision_with_a_usage_notice() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../runtime/components/base/framework/ml/catalog.json");
+    let catalog = Catalog::parse(&std::fs::read_to_string(path).unwrap(), "framework").unwrap();
+    for (id, target, draft, vision, bytes) in [
+        (
+            "muse-glimmer-1.5-30b-int4",
+            "INT4-Q4_K",
+            "INT4-Q4_K",
+            "INT4",
+            15_686_273_440 + 1_883_980_192,
+        ),
+        (
+            "muse-glimmer-1.5-30b-gsq-rco-iq3_xxs",
+            "GSQ-RCO-IQ3_XXS",
+            "Q4_K",
+            "BF16",
+            12_627_774_976 + 1_645_665_280,
+        ),
+    ] {
+        let m = catalog.get(id).expect("Glimmer");
+        assert_eq!(m.comparison_group.as_deref(), Some("muse-glimmer-1.5-30b"));
+        assert_eq!(m.download_bytes(), bytes);
+        assert_eq!(m.files.len(), 2);
+        assert_eq!(m.files[0].path, format!("Muse-Glimmer-1.5-30B-{target}.gguf"));
+        assert_eq!(m.files[1].path, format!("dflash-Muse-Glimmer-1.5-30B-{draft}.gguf"));
+        assert_eq!(
+            m.vision.as_ref().unwrap().path,
+            format!("mmproj-Muse-Glimmer-1.5-30B-{vision}.gguf")
+        );
+        assert!(m.notice.as_deref().unwrap().contains("USAGE_POLICY.md"));
+        let levels = &m.agent.as_ref().unwrap().reasoning;
+        assert_eq!(levels["none"]["reasoning_effort"], "low");
+        assert_eq!(levels["medium"]["reasoning_effort"], "medium");
+        assert_eq!(levels["max"]["reasoning_effort"], "xhigh");
+        assert_eq!(m.settings["drafts"], 15);
+        assert_eq!(m.settings["kv_cache"], "auto");
+    }
 }
