@@ -431,6 +431,41 @@ fn the_framework_catalog_offers_qwen4_its_settings() {
 }
 
 #[test]
+fn nemochonk_pins_the_original_and_both_concise_variants_with_optional_mtp() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../runtime/components/base/framework/ml/catalog.json");
+    let catalog = Catalog::parse(&std::fs::read_to_string(path).unwrap(), "framework").unwrap();
+    let model = catalog.get("nemochonk-nano-95b-a7b-preview-mxfp4_moe").unwrap();
+    let small = catalog.get("nemochonk-nano-95b-a7b-concise-v2-iq1_m").unwrap();
+    assert_eq!(small.download_bytes(), 26_996_816_768);
+    assert_eq!(small.files.len(), 1);
+    assert_eq!(small.settings["expert_quant"], "IQ1_M");
+    assert!(small.files[0].url.ends_with(&format!("/IQ1_M/{}", small.files[0].path)));
+    let q3 = catalog.get("nemochonk-nano-95b-a7b-concise-v2-q3_k").unwrap();
+    assert_eq!(q3.settings["expert_quant"], "Q3_K");
+    assert_eq!(q3.files.len(), 2);
+    assert_eq!(q3.download_bytes(), 44_967_374_912 + 727_649_216);
+    for (i, f) in q3.files.iter().enumerate() {
+        assert!(f.path.ends_with(&format!("Q3_K-{:05}-of-00002.gguf", i + 1)));
+        assert!(f.url.ends_with(&format!("/Q3_K/{}", f.path)));
+    }
+    for entry in [q3, small, model] {
+        assert_eq!(entry.settings["mtp_drafts"], 0);
+        assert_eq!(entry.script, model.script);
+    }
+    assert_eq!(model.download_bytes(), 39_453_921_216 + 15_728_618_464);
+    assert_eq!(model.files.len(), 2);
+    assert!(model.files[0].path.ends_with("MXFP4_MOE-00001-of-00002.gguf"));
+    assert!(model.files[1].path.ends_with("MXFP4_MOE-00002-of-00002.gguf"));
+    assert!(model.vision.is_none());
+    assert!(model.notice.as_deref().unwrap().contains("LICENSE.md"));
+    let levels = &model.agent.as_ref().unwrap().reasoning;
+    assert_eq!(levels["none"]["reasoning_effort"], "low");
+    assert_eq!(levels["medium"]["reasoning_effort"], "high");
+    assert_eq!(levels["max"]["reasoning_effort"], "max");
+}
+
+#[test]
 fn glimmer_pins_a_target_drafter_and_optional_vision_with_a_usage_notice() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../runtime/components/base/framework/ml/catalog.json");
