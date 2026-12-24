@@ -810,7 +810,7 @@ fn the_window_of_the_node_in_process_takes_its_code_for_a_session() {
                  &codeChallengeMethod=S256&state=s-1&redirectUri=org.moqui.desktop%3A%2Fsso&deviceName=Mac";
     let path_of = |url: &str| format!("/{}", url.split_once("://").unwrap().1.split_once('/').unwrap().1);
 
-    let (_, headers, _) = exchange(server, &http_request("GET", start, &[], ""));
+    let (_, headers, _) = exchange(server, &http_request("GET", start, &[TYPED], ""));
     let browser = merge_cookies("", &headers);
     let to_idp = location(&headers);
     let (_, headers, _) = exchange(idp, &http_request("GET", &path_of(&to_idp), &[], ""));

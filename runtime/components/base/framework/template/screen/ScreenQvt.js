@@ -1718,7 +1718,8 @@
                 Object.assign(flowCache, { key: userId, at: Date.now(), on: list.join(" ").split(/\s+/).indexOf("m-lists-flow") >= 0 });
                 return flowCache.on;
             } catch (err) {
-                ec.logger.warn("The flowing list could not read the shell theme's body classes: " + err);
+                // the framework's tests of this template render without a database, and so without a logger
+                if (ec.logger) ec.logger.warn("The flowing list could not read the shell theme's body classes: " + err);
                 return false;
             }
         };

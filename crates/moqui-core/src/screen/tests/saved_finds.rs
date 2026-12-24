@@ -249,8 +249,8 @@ fn a_fenced_render_takes_the_page_size_but_does_not_keep_it() {
         .is_empty());
 }
 
-/// Deleting a find deletes the user's schedules of it, with the record of their last run. A find a group still has stays,
-/// with the schedules of its members; deleted for good, it takes every schedule and default of it.
+/// Deleting a find deletes the user's schedules of it, with the record of their last run. A find another user
+/// still has stays, with their schedule; deleted for good, it takes every schedule and default of it.
 #[test]
 fn a_deleted_find_takes_its_schedules_along() {
     let site = Site::new("delete-scheduled");
@@ -288,7 +288,12 @@ fn a_deleted_find_takes_its_schedules_along() {
     );
     assert_eq!(schedule_users().len(), 2);
 
-    // Ada's go; the group still has the find, so its member's stay.
+    // Ada's go, and what she shared with the group goes with her find; a member who has it as theirs too keeps it and its schedule.
+    let cy = schedule_users().into_iter().find(|user| *user != ada).unwrap();
+    create(
+        "moqui.screen.form.FormListFindUser",
+        &[("formListFindId", &id), ("userId", &cy)],
+    );
     site.post("/formSaveFind", &delete);
     let left = schedule_users();
     assert!(left.len() == 1 && left[0] != ada, "{left:?}");
@@ -300,9 +305,13 @@ fn a_deleted_find_takes_its_schedules_along() {
         1
     );
 
-    // No longer the group's and deleted by its last user, nothing of it is left.
-    for shared in site.rows("moqui.screen.form.FormListFindUserGroup", "formListFindId", &id) {
-        shared.delete(&site.world.facade).unwrap();
+    assert!(site
+        .rows("moqui.screen.form.FormListFindUserGroup", "formListFindId", &id)
+        .is_empty());
+
+    // Deleted by its last user, nothing of it is left.
+    for theirs in site.rows("moqui.screen.form.FormListFindUser", "formListFindId", &id) {
+        theirs.delete(&site.world.facade).unwrap();
     }
     create(
         "moqui.screen.form.FormListFindUser",
