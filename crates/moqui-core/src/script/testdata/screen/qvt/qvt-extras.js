@@ -167,6 +167,7 @@ if (sri.doBoundaryComments()) sri.write("<!-- END   form-single[@name=UpdateSele
         }
         $v.fieldBoxClose();
         },
+                                    ...{"kind":"text","ops":false},
                                     "textFind": {"op": "contains", "ic": true}}
     ],
     "allFields": [

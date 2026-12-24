@@ -52,7 +52,10 @@ fn operators_build_the_conditions_java_builds() {
             ("testMedium_op", "contains"),
             ("testMedium_not", "Y")
         ])),
-        [Condition::not_contains("testMedium", Value::string("50%_"))]
+        [Condition::or(vec![
+            Condition::not_contains("testMedium", Value::string("50%_")),
+            Condition::is_null("testMedium")
+        ])]
     );
     assert_eq!(
         conditions(&search(&[("testMedium", "a%"), ("testMedium_op", "like")])),
@@ -64,7 +67,10 @@ fn operators_build_the_conditions_java_builds() {
             ("testMedium_op", "begins"),
             ("testMedium_not", "Y")
         ])),
-        [Condition::negate(Condition::begins("testMedium", Value::string("alp")))]
+        [Condition::or(vec![
+            Condition::negate(Condition::begins("testMedium", Value::string("alp"))),
+            Condition::is_null("testMedium")
+        ])]
     );
     assert_eq!(
         conditions(&search(&[("testId", "A,B"), ("testId_op", "in")])),
@@ -81,6 +87,17 @@ fn operators_build_the_conditions_java_builds() {
             Condition::is_null("testMedium"),
             Condition::equals("testMedium", Value::string(""))
         ])]
+    );
+    // an operator the form does not have is equals, and never no condition
+    assert_eq!(
+        conditions(&search(&[("testId", "A"), ("testId_op", "all")])),
+        [Condition::equals("testId", Value::string("A"))]
+    );
+    // a typed field has no empty text: only null, and "not" is not null
+    assert_eq!(conditions(&search(&[("testDateTime_op", "empty")])), [Condition::is_null("testDateTime")]);
+    assert_eq!(
+        conditions(&search(&[("testNumberInteger_op", "empty"), ("testNumberInteger_not", "Y")])),
+        [Condition::is_not_null("testNumberInteger")]
     );
     // An empty value makes no condition, and so does a field the form did not send.
     let empty = search(&[("testMedium", ""), ("other", "x")]);

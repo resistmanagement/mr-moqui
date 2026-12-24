@@ -410,7 +410,11 @@ impl EntityFind {
                 };
                 let (from, thru) = crate::period::period_range(&text("period"), &text("poffset"), &text("pdate"))
                     .map_err(|err| Error::new(err.message().to_string()))?;
-                self.add(field, Condition::greater_equal(on, from));
+                let days = field.java_type.ends_with("Timestamp");
+                self.add(field, day_from(on, from, days));
+                if let Some(next) = days.then(|| crate::period::utc_day_start(&thru)).flatten() {
+                    self.add(field, Condition::not_equals(on, next));
+                }
                 self.add(field, Condition::less(on, thru));
                 added = true;
             } else {
@@ -428,17 +432,40 @@ impl EntityFind {
     ) -> Result<bool, Error> {
         let mut added = false;
         let on = field.on.as_str();
+        // a day typed into a date-time field is a whole day, and holds the day's UTC midnight (period::utc_day_start)
+        let whole_day = |part: &str| {
+            field.java_type.ends_with("Timestamp")
+                && input.get(&format!("{name}_{part}")).is_some_and(|raw| matches!(raw, Value::String(text) if text.trim().len() < 12))
+        };
         if let Some(from) = reported(field, bound(input.get(&format!("{name}_from")), field, " 00:00:00.000")).flatten()
         {
-            self.add(field, Condition::greater_equal(on, from));
+            self.add(field, day_from(on, from, whole_day("from")));
             added = true;
         }
         if let Some(thru) = reported(field, bound(input.get(&format!("{name}_thru")), field, " 23:59:59.999")).flatten()
         {
+            if whole_day("thru") {
+                let next = match &thru {
+                    Value::Timestamp(last) => crate::period::utc_day_start(&basic_convert(&Value::I64(last.as_millisecond() + 1), "Timestamp").value),
+                    _ => None,
+                };
+                if let Some(next) = next {
+                    self.add(field, Condition::not_equals(on, next));
+                }
+            }
             self.add(field, Condition::less_equal(on, thru));
             added = true;
         }
         Ok(added)
+    }
+}
+
+/// On or after `from`, the start of a day where the user is; for whole days of a date-time field (`days`), also the
+/// day's UTC midnight when that comes before (a day without a time, `period::utc_day_start`).
+fn day_from(on: &str, from: Value, days: bool) -> Condition {
+    match days.then(|| crate::period::utc_day_start(&from)).flatten() {
+        Some(utc) => Condition::or(vec![Condition::greater_equal(on, from), Condition::equals(on, utc)]),
+        None => Condition::greater_equal(on, from),
     }
 }
 
@@ -451,6 +478,9 @@ fn text_condition(name: &str, field: &SearchField, input: &BTreeMap<String, Valu
         .get(&format!("{name}_op"))
         .map(to_plain_string)
         .filter(|text| !text.is_empty())
+        // an operator the form does not have (an old or hand-written address) is the first one, equals: it never finds
+        // everything by making no condition
+        .filter(|text| matches!(text.as_str(), "equals" | "like" | "contains" | "begins" | "empty" | "in"))
         .unwrap_or_else(|| "equals".to_string());
     let flag = |suffix: &str| {
         input
@@ -504,13 +534,22 @@ fn text_condition(name: &str, field: &SearchField, input: &BTreeMap<String, Valu
             }
         }
         "like" if !value_empty => case(like(on, Value::string(&text), not)),
-        // The text as typed: its `%` and `_` are escaped, where Java's are wildcards (Big-Reviews1 4.2).
-        "contains" if !value_empty && not => case(Condition::not_contains(on, Value::string(&text))),
+        // The text as typed: its `%` and `_` are escaped, where Java's are wildcards (Big-Reviews1 4.2). "Not" also finds
+        // the rows with no text, as it does for equals and in: a list's "Does not contain" leaves out only what has the text.
+        "contains" if !value_empty && not => or_null(on, case(Condition::not_contains(on, Value::string(&text)))),
         "contains" if !value_empty => case(Condition::contains(on, Value::string(&text))),
-        "begins" if !value_empty && not => Condition::negate(case(Condition::begins(on, Value::string(&text)))),
+        "begins" if !value_empty && not => or_null(on, Condition::negate(case(Condition::begins(on, Value::string(&text))))),
         "begins" if !value_empty => case(Condition::begins(on, Value::string(&text))),
         // a json key has no empty text
         "empty" if JsonKey::split(name).is_some() => {
+            return Some(if not {
+                Condition::is_not_null(on)
+            } else {
+                Condition::is_null(on)
+            });
+        }
+        // a date, a number or another typed field has no empty text: only null, which a comparison with "" would refuse
+        "empty" if !field.java_type.ends_with("String") => {
             return Some(if not {
                 Condition::is_not_null(on)
             } else {
