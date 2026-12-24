@@ -1369,9 +1369,11 @@ fn eval_pred(pred: &Pred, row: &Row, params: &[Value], idx: &mut usize) -> Resul
                 };
                 (name, value.clone())
             });
-            let mut both: Row = named.collect();
+            let own: Row = named.collect();
             let mut any = false;
             for candidate in &related.rows {
+                // of its own for each: a row leaves out a column that is null, which would keep the value of the one before
+                let mut both = own.clone();
                 for (column, value) in candidate {
                     both.insert(format!("{}.{column}", related.alias), value.clone());
                 }

@@ -542,6 +542,57 @@ fn a_set_has_the_filters_of_the_one_it_includes() {
     });
 }
 
+/// Beside a set that holds the rows to the user's organizations, one with several ways to be admitted finds what each finds
+/// alone and both do, whether the first decides it (`implied.rs`) or not: a row with no owner too, and what names a row.
+#[test]
+fn two_sets_find_the_rows_that_each_of_them_finds() {
+    World::new().run(|world| {
+        world.unfiltered(|| {
+            for (id, owner) in [("1", "ORG1"), ("2", "ORG2"), ("3", ""), ("7", ""), ("9", "ORG9")] {
+                let order = [("orderId", id), ("ownerPartyId", owner)];
+                world.store("test.hold.Order", &order[..if owner.is_empty() { 1 } else { 2 }]);
+                world.store("test.hold.OrderPart", &[("orderId", id), ("partSeqId", "01")]);
+            }
+        });
+        let found = || {
+            let rows = world.found("Order", "orderId");
+            assert_eq!(world.found("OrderPart", "orderId"), rows);
+            rows
+        };
+        for (at, (mine, wide)) in [
+            (vec!["ORG1"], "['ORG1', 'ORG2']"),
+            (vec!["ORG1", "ORG2"], "['ORG2', 'ORG1']"),
+            (vec!["ORG1", "ORG2"], "['ORG1', null]"),
+            (vec!["ORG1", "ORG9"], "['ORG2']"),
+            (vec!["ORG1"], "[]"),
+            (vec![], "['ORG1']"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            world.organizations(&mine);
+            let set = format!("HOLD_WIDE{at}");
+            let map = format!("({{ _join: 'or', _list: [{{ orderId: ['7', '9'] }}, {{ ownerPartyId: {wide} }}] }})");
+            let alone = found();
+            world.unfiltered(|| {
+                world.store(
+                    FILTER_SET,
+                    &[("entityFilterSetId", set.as_str()), ("organizationScope", "Member")],
+                );
+                world.filter(&set, "Order", &[("filterMap", map.as_str())]);
+                world.unbind("HOLD_ORG");
+                world.bind(&set);
+            });
+            let wider = found();
+            world.unfiltered(|| world.bind("HOLD_ORG"));
+            let both: Vec<String> = alone.iter().filter(|id| wider.contains(id)).cloned().collect();
+            assert_eq!(found(), both, "{mine:?} beside {wide}");
+            assert!(wider.contains(&"7".to_string()) && !both.contains(&"7".to_string()));
+            world.unfiltered(|| world.unbind(&set));
+        }
+    });
+}
+
 /// A map that lists records from the database has those there are when it is asked, in a transaction that adds one and for
 /// a user whose organizations change in it.
 #[test]

@@ -31,6 +31,7 @@ use crate::context::{conf_env, Error, ExecutionContext};
 use crate::entity::{EntityFacade, EntityValue, FieldMap};
 use moqui_entity::hooks::{OutsideWrite, WriteCheck, WriteFilters};
 
+mod implied;
 mod maps;
 mod through;
 
@@ -1590,7 +1591,8 @@ fn combine(incoming: Option<Condition>, extra: Vec<Condition>) -> Option<Conditi
     }
 }
 
-fn single(mut parts: Vec<Condition>) -> Condition {
+fn single(parts: Vec<Condition>) -> Condition {
+    let mut parts = implied::without_implied(parts);
     if parts.len() == 1 {
         return parts.remove(0);
     }
