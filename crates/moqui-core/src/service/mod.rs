@@ -115,7 +115,7 @@ pub(crate) mod web_push;
 
 pub use call::is_service_defined;
 pub use call::{
-    async_call, call, call_future, register_callback, register_on_end, start_future, sync, ServiceCallback,
+    async_call, call, call_future, register_callback, register_on_end, start_future, sync, OnEnd, ServiceCallback,
     ServiceFuture,
 };
 pub use define::load_definitions;
@@ -152,7 +152,7 @@ pub use rest::{operation_decision as rest_operation_decision, operation_permitte
 pub use rest::{rest_operations, RestOp, RestRuns};
 pub use seca::run_seca_rules;
 pub(crate) use security_checks::{
-    assert_document_condition, assert_document_expression, assert_document_template,
+    assert_document_condition, assert_document_expression, assert_document_template, assert_form_attribute,
     assert_privileged_group_membership, assert_sealed_group_membership, assert_sealed_permission_grant,
     assert_stored_expression, assert_stored_template, assert_translation, membership_ends_sooner, privileged_groups,
     protected_grants, sealed_permissions,

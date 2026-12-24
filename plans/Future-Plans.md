@@ -340,9 +340,9 @@ design of each is in the plan's section named.
   life), a dynamic view's rows opened at field read, the keyring's data keys `mlock`ed beside the root key.
 - **The audit HMAC key as a keyring purpose** (S13, §3.10): it is derived from the field key's active version today, so
   a field-key rotation changes the HMAC of a value.
-- **Drop the Moqui Java field formats?** (S1, §3.2): decide after the first release whether to stop reading the
-  `:`, `<iv>:`, hex and DES forms, which are decrypt-only today and moved to `v2` by `rewrap#EncryptedFields`; until a
-  rewrap marks an entity v2 only they are read with no MAC (the `known_gap_des_…` test and V11.3 in the proofs).
+- **Drop the Moqui Java field formats?** (S1, §3.2): the `:`, `<iv>:`, hex and DES forms are refused by default and read
+  only for a migration (`entity-facade@crypt-read-java`), which moves them to `v2` by `rewrap#EncryptedFields`. Whether to
+  take the code out, with the setting, once no Java database is left to move.
 
 ## Vaults and managed instances
 
@@ -864,6 +864,20 @@ member working ([Build-Test, Changing the model after 0.1.0](../docs/Build-Test.
   here yet, to add after 0.1.0; look at these forms together with it.
 - **The import's open shape.** An order item's reference to a financial account transaction is not deferred; no real
   source has had one. Defer it when one does ([import](archive/data-model-review/import/README.md)).
+
+## Custom fields
+
+From [Order-Task-Screens](Order-Task-Screens.md) (part B). The user held this for later on 2026-12-23.
+
+- **Carrying values to a record of another kind.** A copy of the same kind of record keeps its custom fields; a record made from one of
+  another kind starts with none. There are many cases: an order to its invoice, shipment, return or payment, and the lines of each; a
+  request or an opportunity to a quote or an order; a requirement to an order; a request to a task or project; a receipt to an asset. Two
+  ways to say what is carried, to choose between or combine:
+  - by name: the value is carried when both entities have a custom field of the same key (and a type that fits);
+  - by configuration: each field says whether, and to which entities, it is carried.
+
+  To settle with it: a field that only some groups may see, a required field or an option list that differs on the target, several
+  source records for one target (an invoice of two orders), and whether a later change of the source follows.
 
 ## Messaging — runtime-reflective FlatBuffers ([Messaging.md](proposals/Messaging.md), 1286 lines)
 Binary request/response and WebSocket document subscriptions using FlatBuffers `.bfbs` schemas generated at runtime from service, screen-transition and Data Document definitions, with a Rust reflective reader, a browser reader/writer on Emscripten WASM, shared message buffers and large-scale fan-out. JSON and other contracts stay. Status: roadmap shows 0 of 6 phases done. Today `moqui-browser` speaks JSON ([`crates/moqui-browser/src/api.rs`](../crates/moqui-browser/src/api.rs)) and cites this plan for the binary forms. Prerequisites in place: Wasm browser build, cached QuickJS service functions, committed-update path. Go/no-go gates are in §19; capacity model in §12–13.

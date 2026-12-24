@@ -906,7 +906,7 @@ fn register_attachment_media(id: &str, bridge_id: &str) {
         ("chatAttachmentId".to_string(), Value::string(id)),
         ("chatBridgeId".to_string(), Value::string(bridge_id)),
     ]);
-    if let Err(error) = crate::service::call::register_on_end(MAKE, &parameters, true) {
+    if let Err(error) = crate::service::call::register_on_end(MAKE, &parameters, crate::service::OnEnd::Commit) {
         tracing::warn!("chat bridge {bridge_id}: file {id}'s media were not asked for: {error}");
     }
 }
@@ -991,7 +991,7 @@ fn send_bridge_direct(
     };
     let key = param(parameters, "idempotencyKey").unwrap_or_else(|| {
         let mut bytes = [0u8; 12];
-        let _ = getrandom::fill(&mut bytes);
+        getrandom::fill(&mut bytes).expect("the system random source works");
         format!(
             "moqui-direct:{}",
             bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>()

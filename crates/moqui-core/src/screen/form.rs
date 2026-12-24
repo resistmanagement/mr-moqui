@@ -25,6 +25,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use moqui_db::json_field::{CUSTOM_FIELDS, JSON_TYPE};
 use moqui_db::model::{EntityDefinition, EntityModel};
 use moqui_lib::node::MNode;
 use moqui_lib::object::Value;
@@ -469,8 +470,9 @@ fn assemble_node(
     let mut column_info: Vec<(String, Vec<String>)> = Vec::new();
 
     if let Some(mut extends) = base.attribute("extends").filter(|text| !text.is_empty()) {
-        if dynamic {
+        if dynamic && extends.contains("${") {
             extends = script::expand(&extends)?;
+            refuse_foreign_location(factory, def, &extends)?;
         }
         let as_of_form = as_of_form.or_else(|| AsOf::declared_on(&base).then_some(&base));
         let found = extends_node(facade, factory, def, &extends, depth, dynamic, as_of_form)?;
@@ -631,6 +633,30 @@ fn conditional_header_title(field: &MNode) {
     }
 }
 
+/// Refuse an `extends` made from the context whose location is not a component's file, the screen itself or a `DbForm`:
+/// a form's attributes run as server script, and a request or a record that names a location (a file kept as content)
+/// gives no script.
+fn refuse_foreign_location(factory: &ExecutionContextFactory, def: &ScreenDef, extends: &str) -> Result<(), Error> {
+    let Some((location, _)) = extends.split_once('#') else {
+        return Ok(());
+    };
+    if location == def.location
+        || is_db_form(location)
+        || super::sri::component_file(factory, &def.location, location)
+    {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "A form in {} extends {extends}, which is not a form of a component's screen or a DbForm",
+        def.location
+    )))
+}
+
+/// Whether the location part of an `extends` names a form made of `DbForm` records.
+fn is_db_form(location: &str) -> bool {
+    location == "moqui.screen.form.DbForm" || location == "DbForm"
+}
+
 fn extends_node(
     facade: &ScreenFacade,
     factory: &ExecutionContextFactory,
@@ -647,7 +673,7 @@ fn extends_node(
     if location == def.location {
         return assemble_node(facade, factory, def, form_name, depth + 1, dynamic, as_of_form);
     }
-    if location == "moqui.screen.form.DbForm" || location == "DbForm" {
+    if is_db_form(location) {
         return db_form_node(form_name, AsOf::of_form(as_of_form)?);
     }
     let other = facade.screen_def(factory, location)?;
@@ -1007,7 +1033,8 @@ pub(super) struct EntityShape {
     /// The view's `pq-expression` aliases with `default-display="true"`, which the auto fields show after the others.
     pub pq_display: Vec<String>,
     /// The fields the auto fields leave out: the encrypted ones and the password fields (by name, on any entity), which a
-    /// screen's own find would show decrypted or as the stored hash, as generic access never answers them (SEC-DAT-92).
+    /// screen's own find would show decrypted or as the stored hash, as generic access never answers them (SEC-DAT-92),
+    /// and the json ones.
     pub hidden: Vec<String>,
     /// The data tools leave these out of auto fields. Existing application forms keep them.
     deprecated: Vec<String>,
@@ -1133,6 +1160,13 @@ fn entity_shape_of(entity: &EntityDefinition) -> EntityShape {
                 || entity.fields.iter().any(|field| field.encrypt && &field.name == *name)
                 || entity.aliases.iter().any(|alias| alias.encrypt && &alias.name == *name)
         })
+        // a json field has no widget
+        .chain(
+            fields
+                .iter()
+                .filter(|(_, field_type, _)| field_type == JSON_TYPE)
+                .map(|(name, _, _)| name),
+        )
         .cloned()
         .collect();
     EntityShape {
@@ -1503,6 +1537,21 @@ fn set_sub_field_validate_attrs(def: &ScreenDef, form: &MNode, attribute: &str, 
     }
 }
 
+/// Whether the parameter is a json field: of the entity its `entity-name` names, else of the service's noun.
+fn is_json_field(noun: Option<&EntityShape>, parameter: &crate::service::define::ParamDef) -> bool {
+    let own = parameter
+        .entity_name
+        .as_deref()
+        .and_then(|name| entity_shape(name).ok());
+    let name = parameter.field_name.as_ref().unwrap_or(&parameter.name);
+    own.as_deref().or(noun).is_some_and(|shape| {
+        shape
+            .fields
+            .iter()
+            .any(|(field, field_type, _)| field == name && field_type == JSON_TYPE)
+    })
+}
+
 /// `addServiceFields`: a field for each parameter of the service, with `validate-service` on its default field.
 fn add_service_fields(
     service: &crate::service::call::FormService,
@@ -1522,6 +1571,10 @@ fn add_service_fields(
     }
     for parameter in parameters {
         if excludes.contains(&parameter.name) || parameter.name == "lastUpdatedStamp" || parameter.name.is_empty() {
+            continue;
+        }
+        // a json field has no widget
+        if parameter.name == CUSTOM_FIELDS || is_json_field(noun.as_deref(), parameter) {
             continue;
         }
         let field = MNode::new("field");

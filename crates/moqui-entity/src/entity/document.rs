@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use jiff::Timestamp;
+use moqui_db::json_field::{self, JsonKey};
 use moqui_db::model::FieldAlias;
 use moqui_db::sql::{Condition, FieldRef, LimitOffset, OrderBy};
 use moqui_lib::error::Error;
@@ -255,10 +256,52 @@ pub fn documents_json(
     thru: Option<Timestamp>,
     pretty: bool,
 ) -> Result<(String, usize), Error> {
+    json_of(facade, data_document_ids, condition, from, thru, pretty, false)
+}
+
+/// [`documents_json`] for the user in place: of the rows of each document's view, those a find of theirs reads, under the
+/// entity filters of the artifact running it.
+///
+/// # Errors
+///
+/// As [`documents_json`]; also when the user may not view a document's view.
+pub fn user_documents_json(
+    facade: &EntityFacade,
+    data_document_ids: &[String],
+    condition: Option<Condition>,
+    from: Option<Timestamp>,
+    thru: Option<Timestamp>,
+    pretty: bool,
+) -> Result<(String, usize), Error> {
+    json_of(facade, data_document_ids, condition, from, thru, pretty, true)
+}
+
+/// `condition` with the entity filters of a find of the document's view, whose members have the entity aliases of the
+/// document's query.
+fn user_condition(facade: &EntityFacade, id: &str, condition: Option<Condition>) -> Result<Option<Condition>, Error> {
+    let view = format!("DataDocument.{id}");
+    let _artifact = super::value::EntityArtifact::push(facade, &view, "view", "list")?;
+    Ok((crate::hooks::get().entity_filters)(&view, condition))
+}
+
+fn json_of(
+    facade: &EntityFacade,
+    data_document_ids: &[String],
+    condition: Option<Condition>,
+    from: Option<Timestamp>,
+    thru: Option<Timestamp>,
+    pretty: bool,
+    for_user: bool,
+) -> Result<(String, usize), Error> {
     let mut out = String::new();
     let mut written = 0_usize;
     for id in data_document_ids {
-        for document in data_documents(facade, id, condition.clone(), from, thru)? {
+        let condition = if for_user {
+            user_condition(facade, id, condition.clone())?
+        } else {
+            condition.clone()
+        };
+        for document in data_documents(facade, id, condition, from, thru)? {
             if written > 0 {
                 out.push_str(",\n");
             }
@@ -685,7 +728,7 @@ fn load_info(facade: &EntityFacade, data_document_id: &str) -> Result<DocumentIn
             )?;
         }
         let is_expression = last.starts_with('(');
-        let alias = text(row.get("fieldNameAlias")).unwrap_or_else(|| last.clone());
+        let alias = text(row.get("fieldNameAlias")).unwrap_or_else(|| last_name(last).to_string());
         if is_expression && text(row.get("fieldNameAlias")).is_none() {
             return Err(Error::new(format!(
                 "DataDocument {data_document_id} expression field {path} needs a fieldNameAlias"
@@ -696,6 +739,9 @@ fn load_info(facade: &EntityFacade, data_document_id: &str) -> Result<DocumentIn
         } else {
             let entity_name = node.entity.clone();
             let (field_type, encrypted) = facade.with_entity(&entity_name, |entity, _, _| {
+                if let Some(key) = entity.json_key(last)? {
+                    return Ok((key.type_name().to_string(), false));
+                }
                 entity
                     .field(last)
                     .map(|field| (field.field_type.clone(), field.encrypt))
@@ -813,11 +859,41 @@ fn child_node<'a>(
     Ok(&mut node.relationships[last].node)
 }
 
+/// The name a document's field with no `fieldNameAlias` has, from its field path: the field, or of a key of a json field
+/// the key, `weight` of `parts:customFields.weight:number-decimal`.
+pub fn default_field_name(path: &str) -> String {
+    field_path_to_list(path)
+        .last()
+        .map(|last| last_name(last).to_string())
+        .unwrap_or_default()
+}
+
+/// [`default_field_name`] of the last part of a path.
+fn last_name(last: &str) -> &str {
+    match JsonKey::split(last) {
+        Some((_, key)) if !last.starts_with('(') => key.split(':').next().unwrap_or(key),
+        _ => last,
+    }
+}
+
 /// `Rel:Rel:field`. An expression keeps its colons: `issuances:(a ? b : c)` is `issuances` and the
 /// expression.
+///
+/// The last part may be a key of a json field with its type, `customFields.weight:number-decimal`.
 pub fn field_path_to_list(path: &str) -> Vec<String> {
     match path.find('(') {
-        None => path.split(':').map(str::to_string).collect(),
+        None => {
+            let mut out: Vec<String> = path.split(':').map(str::to_string).collect();
+            // a relationship's name has no lower-case part after its last point
+            let typed = |name: &String| JsonKey::split(name).is_some_and(|(_, key)| json_field::is_key(key));
+            if out.len() > 1 && typed(&out[out.len() - 2]) {
+                if let (Some(type_name), Some(key)) = (out.pop(), out.last_mut()) {
+                    key.push(':');
+                    key.push_str(&type_name);
+                }
+            }
+            out
+        }
         Some(0) => vec![path.to_string()],
         Some(open) => {
             let (relationships, expression) = path.split_at(open);

@@ -162,14 +162,14 @@ the user services call.
 | `endVisit(visitId)` | Ends another session of the signed-in user; how many web sessions ended. An error for the current visit or another user's |
 | `getClientIp()` | The request's client address; empty outside a request |
 | `loginUser(username, password)` | Whether the user is logged in. A failure adds its message to `ec.message` and returns false; false with no message when a second factor is still needed |
-| `internalLoginUser(username, secondFactorVerified)` | Logs the user in without a password; a failure is a message and false. A job's login borrows the account: it leaves `UserAccount.hasLoggedOut` as it is (a person's sign-in, a second factor's code, clears it). `secondFactorVerified` true, from a screen that has just verified the second factor's code of a sign-in whose password this session checked, makes it a strong sign-in (the vault's wrapped key needs one) |
+| `internalLoginUser(username, secondFactorVerified)` | Logs the user in without a password; a failure is a message and false. A job's login borrows the account: it leaves `UserAccount.hasLoggedOut` as it is (a person's sign-in, a second factor's code, clears it). A user who was narrowed in this context (an access token's scope, what they turned off for agents) is as narrow again; any other is whole. `secondFactorVerified` true, from a screen that has just verified the second factor's code of a sign-in whose password this session checked, makes it a strong sign-in (the vault's wrapped key needs one) |
 | `loginUserKey(loginKey, scope)` | Whether the login key logged its user in; a key that does not adds an error message. With `scope` (`git`), a key made for that scope logs in too, as that scope's own login takes it, and a key of another scope does not: Smithy's Forgejo API signs in its access tokens so |
 | `loginAnonymousIfNoUser()` | With nobody logged in the session becomes anonymous; whether this call did that |
 | `logoutUser()` | Logs out; true unless it failed. It marks the account `hasLoggedOut`, which ends its sessions in every browser |
 | `logoutLocal()` | Ends this context's login only (Java's `logoutLocal`), writing nothing to the account: the end of a job's `internalLoginUser`, so the person's own sessions go on; true unless it failed |
 | `getLoginKey(expireHours)` | A new login key (an API key) of the signed-in user; an error with nobody signed in |
 | `passwordRules` | The password policy of the conf: `{minLength, minDigits, minOthers}` |
-| `loginRules` | The login policy of the conf: `{maxFailures, disableMinutes, historyLimit, emailExpireHours, emailRequireChange}` |
+| `loginRules` | The login policy of the conf: `{maxFailures, disableMinutes, historyLimit, emailExpireHours, emailRequireChange, sentCodeMinutes, sentCodesPerHour, phoneCodes}` |
 | `hashPassword(password)` | A new argon2 password hash |
 | `passwordsMatch(plain, stored, hashType, salt, base64)` | Whether the plain text matches a stored hash, argon2 or a legacy digest; an empty stored hash never matches |
 | `checkOldPassword(userId, oldPassword)` | The old password of a password change (`update#Password`), behind the gate of a password login (lock window, terminate date, `ipAllowed`, one check at a time): `password` when it is the current password, `resetPassword` when it is a reset password in date, else null. A null or unknown user, a locked or terminated account, an address not allowed and a wrong password are all null and take as long; a wrong one counts as a failed login |
@@ -183,7 +183,13 @@ the user services call.
 | `canonicalUsername(username)` | The username's canonical form: Unicode NFKC, trimmed, case folded. Every sign-in finds the account by it (`UserAccount.canonicalUsername`), and no two accounts have one form ([Sealed-Secrets §3.6](../../plans/archive/Sealed-Secrets.md)). Changes nothing |
 | `initialAdminLocal` | Whether this request comes from this machine (a loopback peer straight to the listener, no proxy's forwarding header), so the first administrator's form needs no setup secret |
 | `initialAdminAllowed(setupSecret)` | Whether this request may create the first administrator: `initialAdminLocal`, or `setupSecret` is the one-time secret the server wrote to its startup log while no account exists (dashes, spaces and case aside) |
-| `singleUseCodeHash(code)` | The stored form of a single-use code |
+| `passwordRefused(password, userId)` | Why the password may not become the account's, as the message to show, or null: common or breached, a name of the account, the host or the organization in it (`user-facade/password@screen`), or a word of `@refuse-words`. The length and character minimums are `passwordRules`. For a new password only, never a sign-in |
+| `secondFactorRequired(userId)` | Whether the user signs in with a second factor (`get#UserAuthcFactorRequired`): they have one, or are in a group with `requireAuthcFactor` (`signInFactors(userId).required`) |
+| `signInFactors(userId)` | What a sign-in asks for after the password: `{required, factorIds, accountEmail}`. `factorIds` are the factors whose code is taken; with none, `accountEmail` is whether the account has an address a code can be sent to ([the rule](../security/Sign-In-Pathways.md#which-factor-a-sign-in-asks-for)) |
+| `singleUseCodeHash(code)` | The stored form of a single-use code that was sent |
+| `printedCodeHashes(codes)` | The stored forms of a batch of printed codes, in their order: argon2id with one random salt for the batch |
+| `matchSingleUseCode(code, storedHashes)` | The index of the stored single-use code (`UserAuthcFactor.factorOption`) the code is, or -1; one argon2 hash for each batch of printed codes among them |
+| `codeAttempt()` | The digest of what a sent code belongs to, which it keeps (`UserAuthcFactor.attemptHash`) and is taken in alone: the attempt of a session that proved a password and waits for the code (`preAuthenticated`), the session of a signed-in user, or the login key of a request signed in by one |
 | `randomCode(width)` | A random number of `width` digits (6) as text, zero padded |
 | `randomString(length)` | Random URL-safe text of the length |
 | `serverGrant(purpose, subject, ttlSeconds)` | A token for the subject, valid `ttlSeconds` (3600; at most 7 days), keyed by a key the server derives for the purpose from its own secret (`webapp-list/webapp[webroot]/session-config@cookie-key`), which no script reads: to sign a value handed to a client (a page's nonce) where `ec.resource.makeGrant` would need a key of the script's own. An error with no purpose or no server secret |
@@ -367,8 +373,8 @@ Change sets, version notes and change logs are described in
 | `releaseProtectedContent(contentUseId, use)` | Release only this use after its retention date. Shared blobs remain until no longer referenced. |
 | `digestText(text, algorithm)` | The digest of text's UTF-8 bytes, lower-case hex (`sha256` by default, or `sha1`) |
 | `hmac(key, message, encoding)` | HMAC-SHA256 of the message with a secret key (both as UTF-8), lower-case hex, or unpadded URL-safe base64 with `base64url`: the same for the same key and message (a keyed derivation; `makeGrant` for a token that expires); refused without a key |
-| `gunzip(source, target, maxBytes)` | Unpacks a gzip file to a location, refusing output over `maxBytes` (4 GB) |
-| `extractArchive(source, target, limits)` | Unpacks an archive under a location, within the limits |
+| `gunzip(source, target, maxBytes)` | Unpacks a gzip file to a location; past `maxBytes` (4 GB) it writes nothing |
+| `extractArchive(source, target, limits)` | Unpacks a tar, gzipped or not, under a location. One past `limits` (`maxEntries`, `maxBytes`) is an error and nothing is written |
 | `writeZip(target, entries)` | A zip of the files at the entries' locations (`[{path, location, stored}]`), each deflated, or with `stored` true as it is (a file already compressed, such as a map archive): `{count, size, failures: [{path, error}]}` |
 | `writeTarGz(target, entries)` | A `.tar.gz` of entries |
 | `extractText(location, cacheKey, maxChars, cacheOnly)` | The text of a PDF, workbook, text file, DOCX, ODT, PPTX, ODP, RTF or EPUB (100000 characters), kept under `runtime://tmp/file-text` by the key; `""` when it has none; null with `cacheOnly` when not extracted yet. PDF and Office document cache entries include the document reader byte limit and character count. A workbook contributes visible sheets only. If no spreadsheet slot is free, the call throws and keeps nothing |
@@ -517,8 +523,8 @@ context.
 | `disableTarpit()` | No hit of this execution context is counted against a tarpit until `enableTarpit()`. Returns whether it was already disabled |
 | `enableTarpit()` | Counts hits again |
 | `setAnonymousAuthorizedAll()`, `setAnonymousAuthorizedView()` | What runs under the top frame is authorized for an anonymous user, for every action or for view |
-| `runAsSystem(body)` | `body()` with no user and authorization off, in a fresh execution context that shares the transaction; the caller's user and authorization come back after. Only a service's own code may call it ([Attack-Surface](../security/Attack-Surface-Web.md#the-system-scope)) |
-| `runAsLogin(username, body)` | `body()` logged in as the user, in a fresh execution context that shares the transaction, with authorization on whatever the caller disabled and nothing inherited from the artifacts above (an `anonymous-all` service's grant): for a job that works on a user's behalf. Throws an `AuthenticationRequired` error (its `moquiErrorKind`) when the user cannot log in, and `body` does not run. The shared map is the scope's own, so return what the caller needs of it. Only a service's own code may call it, as `runAsSystem` |
+| `runAsSystem(body)` | `body()` with no user and authorization off, in a fresh execution context that shares the transaction; the caller's user and authorization come back after. A login of the caller in `body` is as narrow as the caller is (an access token's scope, what they turned off for agents); of another user, whole. Only a service's own code may call it ([Attack-Surface](../security/Attack-Surface-Web.md#the-system-scope)) |
+| `runAsLogin(username, body)` | `body()` logged in as the user, in a fresh execution context that shares the transaction, with authorization on whatever the caller disabled and nothing inherited from the artifacts above (an `anonymous-all` service's grant); what narrows the caller's session (what its user turned off for agents, a narrow credential's scope) narrows it too. For work on a user's behalf, in a job or a person's request: the caller's own session is not touched. Throws an `AuthenticationRequired` error (its `moquiErrorKind`) when the user cannot log in, and `body` does not run. The shared map is the scope's own, so return what the caller needs of it. Only a service's own code may call it, as `runAsSystem`; `body` itself is under no service, so what only a service's own code may do (`runAsSystem`) goes in a service it calls |
 | `runAsUser(location, body)` | `body()` as the current user with authorization on, whatever disabled it, with the screen at `location` checked for all actions and pushed under it |
 | `getFindFiltersForUser(entityName)` | The `EntityFilter` records that apply to a find on the entity; null when none do |
 
@@ -552,9 +558,11 @@ Records by entity name: finds, values, lists, conditions, and the data loader an
 | `setVector(entityName, pk, fieldName, value)` | Sets the vector of one row of a field with no `embed-from`: an array of numbers, text to embed, or null to clear. `pk` is a map, or the one value of a one-key entity. True when the row was there. Needs update authorization |
 | `embedPendingVectors({entityName, fieldName, limit})` | One round of the vector fill job, as `[{entityName, fieldName, read, embedded, unchanged, empty, failed, skipped, error}]`; with no field named, every framework-filled field that is available |
 | `vectorBacklog({entityName, fieldName})` | How many rows wait for the fill job, as `[{entityName, fieldName, pending}]` |
+| `addJsonKeyIndex(entityName, fieldName)` | Makes the index for the ranges and the order of one key of a `type="json"` field (`customFields.weight:number-decimal`) while the table is written to. True when it is there; false when the database did not make it, which is logged. An error with a transaction open: call it from a service with `transaction="ignore"` registered on commit ([Custom-Fields.md](../data/Custom-Fields.md#indexes)) |
+| `dropJsonKeyIndex(entityName, fieldName)` | Drops that index; true when it is gone. As above, not with a transaction open |
 | `conditionFactory`, `getConditionFactory()` | The condition factory ([Conditions](#conditions)) |
 | `getDataDocuments(dataDocumentId, condition, fromUpdateStamp, thruUpdateStamp)` | The documents of a `DataDocument`, as plain objects; the condition is one of the factory or a map of alias to value |
-| `getEntityDataDocument()` | Java's `EntityDataDocument`: `getDataDocuments(id, condition, from, thru)`, `writeDocumentsToFile(path, ids, condition, from, thru, pretty)`, `writeDocumentsToDirectory(...)`, `writeDocumentsToWriter(writer, ...)`; each write gives the count |
+| `getEntityDataDocument()` | Java's `EntityDataDocument`: `getDataDocuments(id, condition, from, thru)`, `unheldEntityName(id)` (the entity in the document whose records no entity filter holds to the user's organizations, so they read no row of its view; null when there is none), `writeDocumentsToFile(path, ids, condition, from, thru, pretty)`, `writeDocumentsToDirectory(...)`, `writeDocumentsToWriter(writer, ...)`, and `writeUserDocumentsToWriter(writer, ...)`, the rows the user's own find reads (the entity filters of the running artifact), where the others read every row; each write gives the count |
 | `getValueListFromPlainMap(graph, entityName)` | A graph of plain maps flattened to a list of unpersisted values, inheriting keys and skipping read-only relationships |
 | `makeDataLoader()`, `makeDataWriter()` | The builders [below](#data-loader-and-writer) |
 | `startTxCacheDb(hold)` | Enters the transaction cache on this thread; `hold` must be true (writes never reach the database). A second start while one is active is an error |
@@ -576,15 +584,30 @@ the row. The entries of a map (`condition({...})`, the context of an `entity-fin
 than the key are left out, as Java's simple map: code passes a key map with more in it. Write a scope check beside a
 full key as `condition(field, value)`, never in the key's map.
 
+A key of a `type="json"` field is a name wherever a field is one here: `customFields.severity`, or with the type it
+compares as `customFields.weight:number-decimal` ([Custom-Fields.md](../data/Custom-Fields.md#reading-one-key)). A value
+that selected it holds it as `customFields.weight`. In a map of conditions a name of the field that is not a key is left
+out as any unknown name is; alone it is an error. The field itself is a map no condition compares, so a value for it is an
+error either way; the context (`condition(ec.context)`) and a search form's input leave it out.
+
+A name in a map (`condition({...})`) that is not a field of the entity is left out by a read: `one()`, `list()`, `count()`
+and the rest. **A bulk change refuses it**: `deleteAll`, `updateAll` and `purge`, and `entity-delete-by-condition`, throw an
+error that names the entity and the names before a row is read, as a mistyped name would take every row. The context and a
+search form's input hold names of their own, so theirs say nothing; a bulk change by one of those is refused when none of
+the entity's fields is in it and the find has no other condition, or when it has a value for a json field itself
+(`customFields`), which a read leaves out. `find(entity).deleteAll()`, with no condition asked for, takes every row. An
+entity-auto `delete#` with `*` in its key goes by the fields and the keys of a json field (`customFields.severity`) given,
+and is refused when names the entity does not have are all that is given beside the key.
+
 | Member | |
 |---|---|
 | `condition(field, value)` | The field equals the value; a null value is `IS NULL`. Replaces an earlier `condition(field, value)` or map entry for the field |
 | `condition(field, operator, value)` | A comparison; the operators are [below](#conditions). An unknown one is an error |
-| `condition(map)` | Each entry as an equals condition (a later `condition(field, value)` replaces it); beside the whole primary key, `one()` leaves out the entries on other fields |
+| `condition(map)` | Each entry as an equals condition (a later `condition(field, value)` replaces it), a name that is no field left out by a read and refused by a bulk change; beside the whole primary key, `one()` leaves out the entries on other fields |
 | `condition(condition)` | A condition of the factory; null is skipped |
 | `conditionToField(field, operator, toField)` | One field against another |
 | `conditionDate(fromField, thruField, moment)` | Rows in effect at the moment (now when empty): from is null or not after it, thru is null or after it |
-| `havingCondition(condition)` | A condition on an aggregate alias of a view entity; null is skipped |
+| `havingCondition(condition)` | A condition on aggregate aliases of a view entity, one of the factory or a map; null is skipped |
 | `searchFormMap(inputs, defaultParameters, skipFields, defaultOrderBy, alwaysPaginate, genericInput)` | The conditions, order and page a search form's inputs give (`name`, `name_op`, `name_not`, `name_ic`, `name_from`, `name_thru`, `orderByField`, `pageIndex`, `pageSize`); what it applied is put in the context. The inputs take no condition or order on a password field, nor an order on an encrypted field or a `skipFields` one; an encrypted field takes only an `equals`, and none at all with `genericInput` (a find whose entity the request named) |
 | `searchFormInputs(inputFieldsMapName, defaultOrderBy, alwaysPaginate)` | `searchFormMap` over the context, or over the map of that name in it |
 | `searchFormInputs(inputFieldsMapName, defaultParameters, defaultOrderBy, alwaysPaginate)` | The same with default parameters |
@@ -650,7 +673,7 @@ records may be a second object over the same record, its fields shared, so compa
 | Member | |
 |---|---|
 | `get(field)` | The field, a localized field in the user's locale; a relationship name gives the related value or list; null for any other name |
-| `set(field, value)` | Sets the field, converting text to the field's type; returns the value |
+| `set(field, value)` | Sets the field, converting text to the field's type; returns the value. A `type="json"` field takes the keys of the map given and keeps its others, a null one goes; a key compared as a number or a date is named with its type, `{"weight:number-decimal": "2.50"}`, which checks the value and stores it in one form ([Custom-Fields.md](../data/Custom-Fields.md#writing)); a change inside the map it holds is no change |
 | `setString(field, value)`, `setBytes(field, value)` | `set` |
 | `setFields(fields, setIfEmpty, namePrefix, pks)` | Sets the entity's fields from a map or another value: empty values too with `setIfEmpty`; from names with the prefix; `pks` true for the key fields only, false for the others, null for all |
 | `setAll(fields)` | `setFields(fields, true, null, null)` |
@@ -804,8 +827,8 @@ ec.entity.find("moqui.agent.AgentConversation")
 | Member | |
 |---|---|
 | `makeCondition(field, operator, value, orNull, ignoreCase)` | A comparison; with `orNull` the field may also be null; with `ignoreCase` text compares without regard to case |
-| `makeCondition(left, joinOperator, right)` | Two conditions joined: `makeCondition(a, "or", b)` |
-| `makeCondition(conditions, joinOperator, mapOperator, mapJoinOperator)` | A list joined (`and`). A map in the list is its entries compared with `mapOperator` (`equals`) and joined by `mapJoinOperator` (`and`) |
+| `makeCondition(left, joinOperator, right)` | Two conditions joined: `makeCondition(a, "or", b)`. A map as the right side is its entries as equals conditions; null is skipped |
+| `makeCondition(conditions, joinOperator, mapOperator, mapJoinOperator)` | A list joined (`and`). A map or a record in the list is its entries compared with `mapOperator` (`equals`) and joined by `mapJoinOperator` (`and`); null is skipped, and anything else is an error |
 | `makeCondition(fields, operator, joinOperator)` | The entries of a map compared with `operator` (`equals`) and joined by `joinOperator` (`and`) |
 | `makeConditionToField(field, operator, toField)` | One field against another |
 | `makeConditionDate(fromField, thruField, moment, ignoreIfEmpty, ignore)` | From and thru date fields that cover the moment, or now; null when ignored |
@@ -880,6 +903,7 @@ const orders = ec.entity.find("mantle.order.OrderHeader").condition(cf.makeCondi
 | `directory(path)` | Writes a file for each entity into a directory; the number of records |
 | `zipFile(filenameWithinZip, zipFilename)`, `zipDirectory(pathWithinZip, zipFilename)` | The same into a zip file |
 | `text()` | The data as text |
+| `getLeftOut()` | What the file or text written last is without, as a sentence to show, or null: values of encrypted fields that are not in this server's format, which a full backup (its user holds `ADMIN_BACKUP_DOWNLOAD`) cannot carry. The file is written all the same, so say it |
 
 ```js
 const messages = [], failures = []
@@ -966,7 +990,7 @@ Service calls, jobs and the HTTP client.
 | `throwOnError(flag)` | A failed call throws an error with its kind, in place of error messages |
 | `optional(flag)` | An optional call: `call()` answers `{out, failure}`, `failure` null when it worked, else `{kind, code, reason}` (kind `refusal`, `unauthorized`, `authenticationRequired`, `fault` or `skipped`). It runs in a transaction of its own and takes its errors back; with errors standing it does not run and they stay ([JS-Service-Scripts, An optional call](JS-Service-Scripts.md#an-optional-call)) |
 | `noRememberParameters()` | The artifact hit of the call does not keep its parameters |
-| `generic(flag)` | The call is a generic tool's, of a service a request names (Tools › Service Run; a `ServiceJob`'s run is one too): an entity-auto write, nested records included, of an entity no generic write takes (`WebUtilities.isGenericWriteRefused`; a secret-config one but for a member of `ADMIN`), or of a `UserAccount` that sets a password field or changes an existing account's identity field, fails and writes nothing, as Service REST refuses it. A defined service runs as any call does |
+| `generic(flag)` | The call is a generic tool's, of a service a request names (Tools › Service Run; a `ServiceJob`'s run is one too): an entity-auto write of an entity no generic write takes (`WebUtilities.isGenericWriteRefused`; a secret-config one but for a member of `ADMIN`), or of a `UserAccount` that sets a password field or changes an existing account's identity field, fails and writes nothing, as Service REST refuses it. A defined service runs as any call does |
 | `distribute(flag)` | Accepted; the call runs on this server |
 | `getServiceName()` | The name set |
 | `getCurrentParameters()` | The parameters set so far |
@@ -1008,6 +1032,7 @@ A future:
 | `parameters(map)`, `parameter(name, value)` | Its parameters |
 | `registerOnCommit()` | The service runs asynchronously when the transaction commits |
 | `registerOnRollback()` | The service runs asynchronously when the transaction rolls back |
+| `runOnCommit()` | The service runs on this thread as soon as the transaction has committed, before the caller goes on, in a context and a transaction of its own as an async call does. The messages it adds go to `ec.message`; its failure is logged and is no error of the caller's, whose change is committed. For work that follows a change and must not undo it, of which the user is told with the change |
 
 `ec.service.job(jobName)` runs a `ServiceJob` outside its schedule:
 
@@ -1460,8 +1485,9 @@ that does not carry over.
 - **Entity values.** `==` on two values is identity; use `equals`. `update()` writes only the fields that changed since
   the value was read or last written.
 - **Finds.** A find can run more than once. `fetchSize` and `maxRows` are accepted and not used; `resultSetConcurrency`
-  is accepted and an iterator is read only. Operators are names, not enum constants. The data loader's `useTryInsert`
-  is accepted and not used.
+  is accepted and an iterator is read only. `deleteAll`, `updateAll` and `purge` refuse a name in a `condition(map)` that
+  the entity does not have, which Java leaves out there as in a read. Operators are names, not enum constants. The data
+  loader's `useTryInsert` is accepted and not used.
 - **`ec.web`** exists outside a web request, with null and empty reads, where Java's `ec.web` is null. Test
   `ec.web.request`, not `ec.web`, to tell whether there is a request.
 - **`ec.context`.** A name reads and writes as a property, and a context name wins over a method of the same name, so
@@ -1495,11 +1521,11 @@ Members Moqui Java does not have.
 |---|---|
 | `ec` | `search`, `llm` |
 | `ec.context` | Property reads and writes, `in`, `delete`, `Object.keys` |
-| `ec.user` | `defaultLocale`, `defaultTimeZone`, `passwordRules`, `loginRules`, `endVisit`, `hashPassword`, `passwordsMatch`, `checkOldPassword`, `preAuthenticated`, `keepPasswordProof`, `checkCountedCode`, `takeFactorCode`, `countFailedLogin`, `accountMaySignIn`, `accountOpen`, `canonicalUsername`, `initialAdminLocal`, `initialAdminAllowed`, `singleUseCodeHash`, `randomCode`, `randomString`, `serverGrant`, `checkServerGrant`, `totpSecret`, `totpCodeValid`, `totpCodeStep`, `totpUri`, `timestampMillis` |
+| `ec.user` | `defaultLocale`, `defaultTimeZone`, `passwordRules`, `loginRules`, `endVisit`, `hashPassword`, `passwordsMatch`, `checkOldPassword`, `preAuthenticated`, `keepPasswordProof`, `checkCountedCode`, `takeFactorCode`, `countFailedLogin`, `accountMaySignIn`, `accountOpen`, `canonicalUsername`, `initialAdminLocal`, `initialAdminAllowed`, `singleUseCodeHash`, `passwordRefused`, `secondFactorRequired`, `signInFactors`, `printedCodeHashes`, `matchSingleUseCode`, `codeAttempt`, `randomCode`, `randomString`, `serverGrant`, `checkServerGrant`, `totpSecret`, `totpCodeValid`, `totpCodeStep`, `totpUri`, `timestampMillis` |
 | `ec.l10n` | `getAvailableTimeZones`, `getAvailableLocales`, the time zone argument of `format`, `addPeriod` |
 | `ec.resource` | `makeChangeSet`, `putContent`, `getLastChange`, `getChildChanges`, `getChangeLog`, `getTreeSize`, `getContentAddress`, `restoreVersion`, `getVersionBytes`, `textDiff`, `readLines`, `digest`, `digestBytes`, `protectContent`, `readProtectedContent`, `readObservedContent`, `releaseProtectedContent`, `digestText`, `hmac`, `gunzip`, `extractArchive`, `writeZip`, `writeTarGz`, `extractText`, `readSheetPreview`, `readSheet`, `readSqlite`, `makeThumbnail`, `makeStickerThumbnail`, `makePdfPreview`, `imageAvailable`, `makeGrant`, `checkGrant`, `writePrivateFile`, `markdownHtml`, `code128Svg`, `barcodeSvg`, `parseGs1`, `isValidGs1CheckDigit`, `theme`; version notes on a reference's `putText`, `putBytes` and `putStream`, and `getVersionDiff` |
 | `ec.artifactExecution` | `runAsSystem`, `runAsLogin`, `runAsUser`, `isPermitted`, `isPermittedOwn` |
-| `ec.entity` | `checkTables`, `runSqlStatement`, `testConfConnection`, `runSqlCountConf`, `runSqlUpdateConf`; EntityFind `forNoKeyUpdate`, `purge`; the `forNoKeyUpdate` argument of `findRelated` and `findRelatedOne`; EntityValue `getEntityNamePretty`, and fields and relationships as properties; EntityList as an array with the Array methods |
+| `ec.entity` | `checkTables`, `runSqlStatement`, `testConfConnection`, `runSqlCountConf`, `runSqlUpdateConf`, `addJsonKeyIndex`, `dropJsonKeyIndex`; EntityFind `forNoKeyUpdate`, `purge`; the `forNoKeyUpdate` argument of `findRelated` and `findRelatedOne`; EntityValue `getEntityNamePretty`, and fields and relationships as properties; EntityList as an array with the Array methods |
 | `ec.service` | `throwOnError`, `nextCronExecution`, `restApi.resolveService`, `passAuthority`, `ssoAvailable`; RestClient `addPropertyHeader`, `addPropertyParameter`, `bodyBytes`, `multipart`, `streamFrom`, `followRedirects`, `denyInternal`, `allowInternal`, `send`; response `bytes` |
 | `ec.screen` | `render(options)`, `renderBytes`, `isRenderModeBinary`, `staticReport`, `getTransitionInfo`; a screen test's `header`, `clientModes`, `withStaticData`, `agent`, and a result's `status`, `headers`, `header` |
 | `ec.web` | `rotateSession`, `renewSession`, `declineSession`, `noteAuthFailure`, `getPageMessages`, `request.bodyText`, `request.bodyBytes`, `request.headerPairs`, `response.write`, `response.forward` |

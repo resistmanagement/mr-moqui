@@ -261,8 +261,10 @@ References: [JS-Service-Scripts](JS-Service-Scripts.md) (what a service body see
   record is a typed field, not a `PartySetting` or `WorkEffortSetting` value.
 - **The audit log holds deletes too.** A delete of a record writes a row for each audited field it held (the value as
   `oldValueText`, `changeOperation` `delete`), so a history read from the audit log sees a record end; the rows of one
-  write share a `changeId` and a `changedDate`. Read who changed a record's children (a budget's items) from its rows
-  rather than keeping a field for it.
+  write share a `changeId` and a `changedDate`, and the rows of one transaction, whatever records they are of, a
+  `changedInTransactionId`: group by it for what one save changed (it is empty on a row a data load brought without one).
+  It counts the server's transactions, so a service that shows history to a user gives a number for each group, not the id.
+  Read who changed a record's children (a budget's items) from its rows rather than keeping a field for it.
 - **Audit identity.** On an association with a sequenced period id, mark each public business identifier
   `audit-identity="true"` to keep its value on the audit rows of a change. Use `enable-audit-log` separately
   for the fields whose changes trigger those rows. Each audit row carries the original entity name and named
@@ -506,6 +508,22 @@ References: [JS-Screen-Scripts](JS-Screen-Scripts.md) (actions, transitions and 
 - **A transition with no actions is a link.** The form that targets it renders as a GET link form (`m-form-link`),
   which does not post a row-selection's checked rows. A row-selection action that opens another screen with the
   selection needs at least one action in its transition (Products' `bulkPrice` normalizes the id list).
+- **A transition names the HTTP method it takes**; any other is a 405 before its actions run (OWASP ASVS 3.5.3 and 4.1.4;
+  mr-boss's `InProcessProofs` and mr-pass's `SourceRules` refuse one that names none). Choose it by who calls it, not by its
+  name:
+
+  | The transition | Declare | Because |
+  |---|---|---|
+  | Changes something | `method="post"` | Forms, `hidden-form` links, `editable`, boards, calendars and trees send a POST, and a link to it is a form |
+  | Only reads, for a drop-down (`dynamic-options`), a link, an image, a `dynamic-dialog`, a tui `source` or a `moqui.request` with no method | `method="get" read-only="true"` | Those send a GET. An `m-drop-down` of a `.qvue` posts unless it has `options-method="get"` |
+  | Only reads, for a `form-list`, a `default-transition`, a `dynamic-transition` or an `editable-load` | `method="post"` | They post in every client, whatever the transition declares |
+  | Only reads, for a `form-single` or a `hidden-form` link | `method="post"` | The browser client sends a GET to a `get` one, with the fields in its address and without the session's token, but the `html` render and the terminal always post: there it would be a 405 |
+  | Only reads, and both a link and a form call it | `method="any" read-only="true"`, with a comment that says so | The one use of `any` |
+  | Has no actions | `method="get"` | It is a link |
+
+  A page's own actions write nothing either, whatever its parameters: what a page shows once (a new link, a code) is made by
+  the POST and kept in the session until the page reads it (mr-boss's `template/ShownOnce.js`). In a spec, `render(path, parameters, null)` is a GET: give
+  `"post"` for a transition that acts, above all where the test expects a refusal, which a 405 would seem to be.
 - **Open a dialog after a reload** with the `_openDialog=<dialog id>` parameter, for "edit this row" links that reload
   the page with the row selected, and for a "Review" transition whose answer (`url="."` with `_openDialog` in its
   `parameter-map`) hands back what to review: both clients open it, a server-static screen too.
@@ -594,6 +612,10 @@ Follow the style guide's archetype for each screen, as the Projects app does. In
   `m-record-header` holding `m-record-title` (a key chip, an h5 name and a caption of facts),
   `m-record-status` (a `status-bar` or a state chip), `m-record-foot` (tags, links) and `m-record-actions`. Readers
   see the same header with fewer actions, not a separate label stack.
+- **A record on one page**, without tabs: `m-record-body` holding `m-record-columns` with `m-record-main`,
+  `m-record-side` (the side boxes) and `m-record-last`, in the order a phone shows them. The side boxes are a column at
+  the right when the page itself, not the window, has 1100px. Its facts are `m-field-text` rows in the groups of an
+  `m-fact-grid`, as many groups beside each other as fit; `m-fact-wide` is a line under them.
 - **One primary action**, chosen by status (Approve, Publish, Activate; New when there is no record yet):
   `btn-type="primary"` on a link, `type="primary"` on a `container-dialog`. The other actions go in a `button-menu`
   "More" with `icon="more_horiz"`.
