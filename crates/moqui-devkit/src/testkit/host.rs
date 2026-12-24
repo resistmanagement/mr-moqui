@@ -236,6 +236,7 @@ fn set_withheld(call: &mut Call<'_>) -> Result<Ret, HostError> {
                 permissions: ids(&json, "permissions")?,
                 artifact_groups: ids(&json, "artifactGroups")?,
                 tools: ids(&json, "tools")?,
+                ceiling: std::collections::BTreeSet::new(),
             }))
         }
     };
