@@ -408,6 +408,16 @@ impl EntityFind {
                         .map(to_plain_string)
                         .unwrap_or_default()
                 };
+                if field.java_type.rsplit('.').next() == Some("Date") {
+                    // a date column compares with days, not with the moments the days begin where the user is
+                    let (from, thru) = crate::period::period_dates(&text("period"), &text("poffset"), &text("pdate"))
+                        .map_err(|err| Error::new(err.message().to_string()))?;
+                    let day = |date: jiff::civil::Date| basic_convert(&Value::string(date.to_string()), &field.java_type).value;
+                    self.add(field, Condition::greater_equal(on, day(from)));
+                    self.add(field, Condition::less(on, day(thru)));
+                    added = true;
+                    continue;
+                }
                 let (from, thru) = crate::period::period_range(&text("period"), &text("poffset"), &text("pdate"))
                     .map_err(|err| Error::new(err.message().to_string()))?;
                 let days = field.java_type.ends_with("Timestamp");

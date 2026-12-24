@@ -54,6 +54,22 @@ pub fn period_range(period: &str, offset: &str, basis: &str) -> Result<(Value, V
     Ok((stamp(from, &zone)?, stamp(thru, &zone)?))
 }
 
+/// The range of [`period_range`] as days, `[from, thru)`: for a field that holds a date and no time, which a moment where the user
+/// is would put on another day once the database reads it in its own zone.
+///
+/// # Errors
+///
+/// As [`period_range`].
+pub fn period_dates(period: &str, offset: &str, basis: &str) -> Result<(Date, Date), Error> {
+    let (from, thru) = period_range(period, offset, basis)?;
+    let zone = zone();
+    let day = |value: &Value| match value {
+        Value::Timestamp(at) => Ok(at.to_zoned_datetime(zone.clone()).date()),
+        _ => Err(Error::new("period bound is not a timestamp")),
+    };
+    Ok((day(&from)?, day(&thru)?))
+}
+
 /// The date of epoch millis, as a Date or Timestamp parameter reaches a script. A Date is the millis of its midnight in
 /// UTC (`moqui_lib::object`), which in a zone west of UTC is the day before, so millis on a UTC midnight are taken as
 /// that date; any other instant is dated in `zone`.

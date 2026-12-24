@@ -9488,7 +9488,7 @@
                     ], 8, ["id"]))
             }
         } },
-        "m-drop-down": { hash: "e96f2c7d", make: function (Vue) {
+        "m-drop-down": { hash: "664acedf", make: function (Vue) {
             const { resolveComponent: _resolveComponent, createVNode: _createVNode, vModelText: _vModelText, withModifiers: _withModifiers, withKeys: _withKeys, createElementVNode: _createElementVNode, withDirectives: _withDirectives, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, renderList: _renderList, Fragment: _Fragment, createBlock: _createBlock, normalizeClass: _normalizeClass, createTextVNode: _createTextVNode, withCtx: _withCtx, mergeProps: _mergeProps, renderSlot: _renderSlot, createSlots: _createSlots } = Vue
 
             return function render(_ctx, _cache) {
@@ -9595,11 +9595,10 @@
                             (opt.color)
                               ? (_openBlock(), _createElementBlock("span", {
                                   key: 0,
-                                  class: _normalizeClass(["m-select-list-tag text-white", 'bg-' + opt.color])
-                                }, _toDisplayString(opt.label), 3))
-                              : (_openBlock(), _createElementBlock(_Fragment, { key: 1 }, [
-                                  _createTextVNode(_toDisplayString(opt.label), 1)
-                                ], 64))
+                                  class: _normalizeClass(["m-select-list-dot", 'bg-' + opt.color])
+                                }, null, 2))
+                              : _createCommentVNode("", true),
+                            _createTextVNode(_toDisplayString(opt.label), 1)
                           ])
                         ], 42, ["aria-selected", "onClick", "onKeydown"]))
                       }), 128)),

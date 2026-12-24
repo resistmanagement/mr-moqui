@@ -5678,7 +5678,7 @@
                             ' @keydown.down.prevent="focusItem(index + 1)" @keydown.up.prevent="focusItem(index - 1)">' +
                         '<q-checkbox v-if="multiple" dense size="xs" :model-value="isChosen(opt.value)" tabindex="-1" class="m-select-list-check"></q-checkbox>' +
                         '<q-radio v-else dense size="xs" :model-value="isChosen(opt.value) ? \'on\' : \'\'" val="on" tabindex="-1" class="m-select-list-check"></q-radio>' +
-                        '<span class="m-select-list-label"><span v-if="opt.color" class="m-select-list-tag text-white" :class="\'bg-\' + opt.color">{{opt.label}}</span><template v-else>{{opt.label}}</template></span>' +
+                        '<span class="m-select-list-label"><span v-if="opt.color" class="m-select-list-dot" :class="\'bg-\' + opt.color"></span>{{opt.label}}</span>' +
                     '</div>' +
                     '<div v-if="tooMany" class="m-select-list-empty" role="alert">{{t(\'Choose up to 200\')}}</div>' +
                     '<div v-else-if="serverSearch && !loading && listOptions.length >= 30" class="m-select-list-empty">{{t(\'Type to narrow\')}}</div>' +

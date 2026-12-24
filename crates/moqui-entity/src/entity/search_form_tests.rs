@@ -93,6 +93,9 @@ fn operators_build_the_conditions_java_builds() {
         conditions(&search(&[("testId", "A"), ("testId_op", "all")])),
         [Condition::equals("testId", Value::string("A"))]
     );
+    // a period of a date column is days, not moments
+    let days = conditions(&search(&[("testDate_period", "day"), ("testDate_pdate", "2026-11-02")]));
+    assert!(matches!(days.as_slice(), [Condition::GreaterEqual(_, Value::Date(_)), Condition::Less(_, Value::Date(_))]), "{days:?}");
     // a typed field has no empty text: only null, and "not" is not null
     assert_eq!(conditions(&search(&[("testDateTime_op", "empty")])), [Condition::is_null("testDateTime")]);
     assert_eq!(
