@@ -1673,14 +1673,15 @@ impl SearchBackend for PostgresBackend {
     fn search(&self, mappings: &[Arc<DocumentMapping>], request: &SearchRequest) -> Result<SearchPage, Error> {
         let plan = search_sql(&self.schema, &self.text, mappings, request)?;
         let route = self.read_route(request.fresh_by);
-        let total = self
-            .query_on(route, &plan.count)?
-            .first()
-            .and_then(|row| row.get("total"))
-            .map(|value| to_plain_string(value).parse::<u64>().unwrap_or(0))
-            .unwrap_or(0);
+        let counted = if request.count_total {
+            let rows = self.query_on(route, &plan.count)?;
+            let total = rows.first().and_then(|row| row.get("total"));
+            Some(total.map_or(0, |value| to_plain_string(value).parse::<u64>().unwrap_or(0)))
+        } else {
+            None
+        };
         let mut hits = Vec::new();
-        if request.limit > 0 && total > 0 {
+        if request.limit > 0 && counted != Some(0) {
             for row in self.query_on(route, &plan.select)? {
                 let mut body = parse_body(row.get("body"))?;
                 if request.sort.last().is_some_and(|s| s.field == "__cursor") {
@@ -1711,9 +1712,13 @@ impl SearchBackend for PostgresBackend {
             }
         }
         Ok(SearchPage {
+            total: counted.unwrap_or(hits.len() as u64),
             hits,
-            total,
-            total_relation: super::TotalRelation::Eq,
+            total_relation: if counted.is_some() {
+                super::TotalRelation::Eq
+            } else {
+                super::TotalRelation::Page
+            },
         })
     }
 

@@ -172,3 +172,171 @@ fn verify(url: Option<&str>) {
         );
     }
 }
+
+const HOUR: i64 = 3_600_000;
+
+fn minute(series: &str, at: i64) -> Document {
+    Document::from_iter([
+        ("_id".into(), Value::String(format!("{series}:minute:{at}"))),
+        ("name".into(), Value::string("rollup.gap")),
+        ("series_fingerprint".into(), Value::string(series)),
+        ("bucket_start".into(), Value::I64(at)),
+        ("bucket_end".into(), Value::I64(at + 60_000)),
+        ("granularity".into(), Value::string("minute")),
+        ("aggregation".into(), Value::string("sum")),
+        ("count".into(), Value::I64(1)),
+        ("sum".into(), Value::F64(1.0)),
+    ])
+}
+
+/// The hours that have a summary, and the sum of their counts.
+fn hours(facade: &search::SearchFacade) -> (usize, i64) {
+    let mut request = search::SearchRequest::new(search::Query::all(vec![
+        search::Query::eq("granularity", Value::string("hour")),
+        search::Query::eq("name", Value::string("rollup.gap")),
+    ]));
+    request.limit = 1000;
+    let page = facade
+        .search(&search::Target::Index("otel_metrics".into()), &request)
+        .unwrap();
+    let count = |hit: &search::SearchHit| {
+        moqui_lib::object::to_plain_string(&hit.body["count"])
+            .parse::<i64>()
+            .unwrap()
+    };
+    (page.hits.len(), page.hits.iter().map(count).sum())
+}
+
+/// Summaries that stopped for days are caught up a day of hours a run, each hour once, and nothing fails on an empty
+/// table.
+#[test]
+fn a_gap_of_days_is_caught_up_and_an_empty_table_is_no_failure() {
+    if !crate::common::own_process() {
+        return;
+    }
+    // without the scheduler, whose own hourly rollup could run in between
+    let gate = common::start_with_conf_properties(
+        "telemetry-rollup-gap",
+        None,
+        "",
+        &[("moqui_conf__service_facade__scheduled_job_check_time", "0")],
+    );
+    let factory = gate.server.factory();
+    let facade = search::installed(factory).unwrap();
+    let status = maintenance::rollup_metrics(factory).unwrap();
+    assert_eq!(status["failed"], Value::I64(0), "an empty table: {status:?}");
+
+    // three minutes of each of the last 84 whole hours
+    let end = jiff::Timestamp::now().as_millisecond().div_euclid(HOUR) * HOUR;
+    let mut documents = (1..=84)
+        .flat_map(|back| (0..3).map(move |at| minute("gap", end - back * HOUR + at * 60_000)))
+        .collect::<Vec<_>>();
+    // one from long before the retention: neither the search for the newest summary nor the work goes back to it
+    documents.push(minute("gap", end - 30 * 24 * HOUR));
+    assert_eq!(facade.index_entries("otel_metrics", documents).unwrap(), 84 * 3 + 1);
+    // 24 hours the first run; then each run does the newest two again, so 22 more
+    for expected in [24, 46, 68, 84, 84] {
+        let status = maintenance::rollup_metrics(factory).unwrap();
+        assert_eq!(status["failed"], Value::I64(0), "{status:?}");
+        assert_eq!(hours(&facade), (expected, expected as i64 * 3));
+    }
+
+    // a page without the count says so, and has the same hits
+    let mut request = search::SearchRequest::new(search::Query::all(vec![
+        search::Query::eq("granularity", Value::string("minute")),
+        search::Query::eq("name", Value::string("rollup.gap")),
+    ]));
+    request.limit = 2;
+    request.count_total = false;
+    let target = search::Target::Index("otel_metrics".into());
+    let page = facade.search(&target, &request).unwrap();
+    assert_eq!(
+        (page.hits.len(), page.total, page.total_relation),
+        (2, 2, search::TotalRelation::Page)
+    );
+    request.count_total = true;
+    let page = facade.search(&target, &request).unwrap();
+    assert_eq!((page.total, page.total_relation), (253, search::TotalRelation::Eq));
+}
+
+/// A server that was off for longer than one run looks ahead goes on after the gap.
+#[test]
+fn hours_without_any_measure_do_not_stop_the_summaries() {
+    if !crate::common::own_process() {
+        return;
+    }
+    let gate = common::start_with_conf_properties(
+        "telemetry-rollup-off",
+        None,
+        "",
+        &[("moqui_conf__service_facade__scheduled_job_check_time", "0")],
+    );
+    let factory = gate.server.factory();
+    let facade = search::installed(factory).unwrap();
+    let end = jiff::Timestamp::now().as_millisecond().div_euclid(HOUR) * HOUR;
+    let documents = [100, 99, 98, 3, 2, 1].map(|back| minute("gap", end - back * HOUR));
+    facade.index_entries("otel_metrics", documents[..3].to_vec()).unwrap();
+    maintenance::rollup_metrics(factory).unwrap();
+    assert_eq!(hours(&facade), (3, 3));
+    facade.index_entries("otel_metrics", documents[3..].to_vec()).unwrap();
+    let status = maintenance::rollup_metrics(factory).unwrap();
+    assert_eq!(status["failed"], Value::I64(0), "{status:?}");
+    assert_eq!(hours(&facade), (6, 6));
+}
+
+/// By hand: `ROLLUP_ROWS=1650000 cargo test ... a_table_of_a_servers_size -- --ignored --nocapture`. The rows and the
+/// gap are a busy server's: seven days of minutes, and summaries that stopped three and a half days ago.
+#[test]
+#[ignore = "fills a table with ROLLUP_ROWS rows"]
+fn a_table_of_a_servers_size_is_caught_up_within_the_time_limit() {
+    if !crate::common::own_process() {
+        return;
+    }
+    let rows: i64 = std::env::var("ROLLUP_ROWS").map_or(1_650_000, |rows| rows.parse().unwrap());
+    let gate = common::start_with_data("telemetry-rollup-size", "<entity-facade-xml type=\"seed\"/>");
+    let factory = gate.server.factory();
+    let facade = search::installed(factory).unwrap();
+    let end = jiff::Timestamp::now().as_millisecond().div_euclid(HOUR) * HOUR;
+    let start = end - 7 * 24 * HOUR;
+    facade.index_entries("otel_metrics", vec![minute("s0", start)]).unwrap();
+    let tx = factory
+        .entity()
+        .unwrap()
+        .transactions_for("moqui.entity.document.DataDocument")
+        .unwrap();
+    // `granularity` g of `series` rows a bucket, each bucket `width` long, from `start` until `until`
+    let fill = |granularity: &str, series: i64, width: i64, until: i64| {
+        let sql = format!(
+            "INSERT INTO search.otel_metrics (doc_id, indexed_at, body, f_name, f_series_fingerprint, f_granularity, \
+             f_bucket_start, f_aggregation) SELECT 's' || s || ':{granularity}:' || b, now(), jsonb_build_object('_id', \
+             's' || s || ':{granularity}:' || b, 'name', 'rollup.gap', 'series_fingerprint', 's' || s, 'granularity', \
+             '{granularity}', 'aggregation', 'sum', 'bucket_start', b, 'bucket_end', b + {width}, 'count', 1, 'sum', 1.0, \
+             'pad', repeat(md5(s::text), 45)), 'rollup.gap', 's' || s, '{granularity}', to_timestamp(b / 1000.0), 'sum' \
+             FROM generate_series({start}::bigint, {until}::bigint - 1, {width}::bigint) b, generate_series(1, {series}) s \
+             ON CONFLICT DO NOTHING"
+        );
+        tx.with_reserve(|conn| conn.execute(&sql, &[])).unwrap()
+    };
+    let minutes = fill("minute", rows / (7 * 24 * 60), 60_000, end);
+    let gap = end - 84 * HOUR;
+    let done = fill("hour", 520, HOUR, gap);
+    let days = fill("day", 1700, 24 * HOUR, gap);
+    tx.with_reserve(|conn| conn.execute("ANALYZE search.otel_metrics", &[]))
+        .unwrap();
+    println!("minutes {minutes}, hours {done}, days {days}");
+    for run in 1..=5 {
+        let began = std::time::Instant::now();
+        let status = maintenance::rollup_metrics(factory).unwrap();
+        println!("run {run}: {:.1} s, {status:?}", began.elapsed().as_secs_f64());
+        assert_eq!(status["failed"], Value::I64(0), "{status:?}");
+    }
+    let mut request = search::SearchRequest::new(search::Query::all(vec![
+        search::Query::eq("granularity", Value::string("hour")),
+        search::Query::eq("series_fingerprint", Value::string("s1")),
+    ]));
+    request.limit = 200;
+    let page = facade
+        .search(&search::Target::Index("otel_metrics".into()), &request)
+        .unwrap();
+    assert_eq!(page.total, 7 * 24, "each hour has one summary of a series");
+}

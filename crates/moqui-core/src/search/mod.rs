@@ -129,6 +129,9 @@ pub struct SearchRequest {
     pub retrieval: Retrieval,
     /// Lexical keyset paging. Values correspond exactly to explicit sort fields.
     pub search_after: Option<Vec<Value>>,
+    /// Count every match for [`SearchPage::total`]. On a large table the count can cost far more than the page, so
+    /// a caller that only wants the hits turns it off (lexical searches; the others always count).
+    pub count_total: bool,
 }
 
 /// How a search finds its candidates.
@@ -168,6 +171,7 @@ impl SearchRequest {
             filter: None,
             retrieval: Retrieval::Lexical,
             search_after: None,
+            count_total: true,
         }
     }
 }
@@ -201,6 +205,8 @@ pub enum TotalRelation {
     Eq,
     /// The bounded candidates a semantic search ranked.
     Candidates,
+    /// Only the hits on this page ([`SearchRequest::count_total`] off).
+    Page,
 }
 
 impl TotalRelation {
@@ -208,6 +214,7 @@ impl TotalRelation {
         match self {
             Self::Eq => "eq",
             Self::Candidates => "candidates",
+            Self::Page => "page",
         }
     }
 }
