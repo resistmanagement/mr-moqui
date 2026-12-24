@@ -48,6 +48,7 @@ pub const USER_ACCOUNT_IDENTITY_FIELDS: &[&str] = &[
     "publicKey",
     "requirePasswordChange",
     "hasLoggedOut",
+    "accessEndedDate",
     "disabledDateTime",
     "successiveFailedLogins",
     "terminateDate",
@@ -231,6 +232,12 @@ const SERVICE_WRITTEN_ENTITY_KEYS: &[&str] = &[
     "acmename",
     "acmechallenge",
     "acmecertificate",
+    // a custom field's key, type and group limit: CustomFieldServices keep what its stored values are and who sees them
+    "customfield",
+    "customfieldoption",
+    "customfieldscreen",
+    "customfieldrecordtype",
+    "customfieldusergroup",
     // a job's serviceName and parameters run with authorization off; its users decide whom it runs as
     "servicejob",
     "servicejobparameter",
@@ -259,6 +266,13 @@ const SERVICE_WRITTEN_ENTITY_KEYS: &[&str] = &[
     "meshadminsession",
     "meshadminline",
     "meshadminconfirm",
+    // the terminal's records: a share lets its user watch or type in another's session, an OS account is whom a user's
+    // host sessions run as, a recording names the file its owner plays and an administrator deletes, and a session's
+    // row is the record of who ran what. TerminalServices writes them, with the kind's permission checked
+    "terminalsession",
+    "terminalsessionshare",
+    "terminalosaccount",
+    "terminalrecording",
     // a person's invite to a chat room: an accepted one is what lets them into an invite-only room
     // (ChatInviteOnly.eecas.xml), so only ChatInviteServices writes it
     "chatroominvite",
@@ -578,16 +592,28 @@ pub struct GenericAccess {
     pub secret: Vec<String>,
     /// The encrypted fields ([`encrypted_fields`]): answered only as whether one is set, never a condition.
     pub encrypted: Vec<String>,
+    /// The custom fields the current user may not see ([`super::custom_fields`]): never answered, never a condition.
+    pub custom: super::custom_fields::CustomFieldLimits,
 }
 
 impl GenericAccess {
     /// A field generic access never answers in clear or takes a condition or order on: a password field (by name on
-    /// any entity, or by origin through a view) or an encrypted one.
+    /// any entity, or by origin through a view), an encrypted one, or a custom field the user may not see, named as a
+    /// key (`customFields.weight`) or as an alias of a view. `customFields` itself is not one: its value is limited
+    /// ([`Self::limit`]).
     #[must_use]
     pub fn hidden(&self, field: &str) -> bool {
         USER_ACCOUNT_SECRET_FIELDS.contains(&field)
             || self.secret.iter().any(|name| name == field)
             || self.encrypted.iter().any(|name| name == field)
+            || self.custom.hides(field)
+    }
+
+    /// `value` of `field` as generic access answers it: of a record's `customFields`, only the ones the user sees. For a
+    /// field that is not [`Self::hidden`].
+    #[must_use]
+    pub fn limit(&self, field: &str, value: Value) -> Value {
+        self.custom.limit(field, value)
     }
 
     /// A password field, by name on any entity or by origin through a view.
@@ -596,10 +622,22 @@ impl GenericAccess {
         USER_ACCOUNT_SECRET_FIELDS.contains(&field) || self.secret.iter().any(|name| name == field)
     }
 
-    /// The fields of one record as generic access answers them: the password fields left out, and each encrypted
-    /// field replaced by `<field>IsSet`, true when it has a value.
+    /// `value` of `field` as an answer or a file has it, or `None` for a field left out: a hidden one, and
+    /// `customFields` with no value the user sees.
+    fn shown(&self, field: &str, value: Value) -> Option<Value> {
+        if self.hidden(field) {
+            return None;
+        }
+        let had = !value.is_null();
+        let value = self.limit(field, value);
+        (!had || !value.is_null()).then_some(value)
+    }
+
+    /// The fields of one record as generic access answers them: the password fields and the custom fields the user may
+    /// not see left out, and each encrypted field replaced by `<field>IsSet`, true when it has a value.
     #[must_use]
-    pub fn conceal(&self, fields: Vec<(String, Value)>) -> Vec<(String, Value)> {
+    pub fn conceal(&self, mut fields: Vec<(String, Value)>) -> Vec<(String, Value)> {
+        self.custom.drop_audit_values(&mut fields);
         let mut out = Vec::with_capacity(fields.len());
         for (name, value) in fields {
             if self.encrypted.contains(&name) {
@@ -607,18 +645,25 @@ impl GenericAccess {
                     format!("{name}IsSet"),
                     Value::Bool(!moqui_lib::object::is_empty(&value)),
                 ));
-            } else if !self.hidden(&name) {
+            } else if let Some(value) = self.shown(&name, value) {
                 out.push((name, value));
             }
         }
         out
     }
 
-    /// The fields of one record as a file of records (an export) holds them: the password and encrypted fields left
-    /// out.
+    /// The fields of one record as a file of records (an export) holds them: the password and encrypted fields, and the
+    /// custom fields the user may not see, left out.
     #[must_use]
-    pub fn drop_hidden(&self, fields: Vec<(String, Value)>) -> Vec<(String, Value)> {
-        fields.into_iter().filter(|(name, _)| !self.hidden(name)).collect()
+    pub fn drop_hidden(&self, mut fields: Vec<(String, Value)>) -> Vec<(String, Value)> {
+        self.custom.drop_audit_values(&mut fields);
+        fields
+            .into_iter()
+            .filter_map(|(name, value)| {
+                let value = self.shown(&name, value)?;
+                Some((name, value))
+            })
+            .collect()
     }
 }
 
@@ -633,8 +678,35 @@ pub fn generic_access(facade: &crate::entity::EntityFacade, entity_name: &str) -
         write: read && !is_generic_write_refused(entity_name) && !is_generic_write_refused(&full_name),
         secret: secret_fields(facade, entity_name),
         encrypted: encrypted_fields(facade, entity_name),
+        custom: super::custom_fields::CustomFieldLimits::of(facade, entity_name),
     }
 }
+
+/// Whether [`GenericAccess::conceal`] leaves out or replaces a field of a record of `entity_name`, for one user or
+/// another; `customFields` and its keys are not counted: an answer has the map from no record
+/// ([`super::custom_fields::strip_custom_fields`]), and a record with keys selected by name says so
+/// ([`crate::entity::EntityValue::custom_field_keys`]).
+/// Kept for each entity until the definitions change, so an answer of an entity that hides nothing costs this lookup.
+#[must_use]
+pub fn hides_fields(facade: &crate::entity::EntityFacade, entity_name: &str) -> bool {
+    // read before the definition, so what a changed one gave is not kept under the older count
+    let generation = super::derived::generation(facade);
+    if let Some(known) = facade.with_slot_read(HidesFields::default, |kept| kept.0.get(entity_name, generation)) {
+        return known;
+    }
+    let access = generic_access(facade, entity_name);
+    let hides = !access.secret.is_empty()
+        || !access.encrypted.is_empty()
+        || super::custom_fields::limits_other_fields(facade, entity_name);
+    facade.with_slot(HidesFields::default, |kept| {
+        kept.0.insert(entity_name, generation, hides)
+    });
+    hides
+}
+
+/// [`hides_fields`] by entity, for a facade slot.
+#[derive(Default)]
+struct HidesFields(super::derived::ByDefinition<bool>);
 
 fn restricted_definition(
     facade: &crate::entity::EntityFacade,
@@ -823,6 +895,8 @@ mod tests {
             "moqui.server.AcmeCertificate",
             "moqui.chat.ChatRoomInvite",
             "moqui.entity.EntityAuditLog",
+            "moqui.entity.CustomField",
+            "moqui.entity.CustomFieldUserGroup",
             "moqui.monitor.RecoveryAction",
             "moqui.monitor.RecoveryAdapter",
             "moqui.monitor.RecoveryPolicy",
@@ -840,6 +914,11 @@ mod tests {
             "moqui.server.DeployedComponent",
             "moqui.server.DeployedComponentAttestation",
             "moqui.server.DeployedComponentHistory",
+            // who may watch, type in or play a terminal session, and as which OS account one runs
+            "moqui.terminal.TerminalSession",
+            "moqui.terminal.TerminalSessionShare",
+            "moqui.terminal.TerminalOsAccount",
+            "moqui.terminal.TerminalRecording",
         ] {
             assert!(!is_restricted_generic_entity(name), "{name}");
             assert!(

@@ -194,6 +194,8 @@ pub(crate) struct Inner {
     pub(crate) entity_files: Vec<std::path::PathBuf>,
     /// See [`super::cache::screen_config_generation`].
     pub(crate) screen_config_generation: AtomicU64,
+    /// See [`super::cache::custom_field_generation`].
+    pub(crate) custom_field_generation: AtomicU64,
     /// See [`super::cache::feed_definition_generation`].
     pub(crate) feed_definition_generation: AtomicU64,
     /// See [`super::cache::localized_generation`].
@@ -242,6 +244,12 @@ pub type SimStarter = Box<dyn Fn() -> Result<TransactionManager, Error> + Send +
 #[derive(Clone)]
 pub struct EntityFacade {
     pub(crate) inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for EntityFacade {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("EntityFacade").finish_non_exhaustive()
+    }
 }
 
 /// [`EntityFacade::downgrade`].
@@ -425,6 +433,7 @@ impl EntityFacade {
                 datasource_uuid: datasource_uuid(conf),
                 entity_files,
                 screen_config_generation: AtomicU64::new(0),
+                custom_field_generation: AtomicU64::new(0),
                 feed_definition_generation: AtomicU64::new(0),
                 localized_generation: AtomicU64::new(0),
                 eca_rules: RwLock::new(None),
@@ -545,6 +554,9 @@ impl EntityFacade {
 
     /// Overlay pool for sim mode. `None` with no starter means sim cannot be entered.
     pub fn set_sim_transactions(&self, transactions: Option<TransactionManager>) {
+        if let Some(overlay) = &transactions {
+            overlay.set_overlay();
+        }
         let mut slot = write(&self.inner.sim_tx);
         *slot = transactions;
     }

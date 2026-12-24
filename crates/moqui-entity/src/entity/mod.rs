@@ -17,6 +17,7 @@
 pub mod audit_identity;
 pub mod cache;
 pub mod crypto;
+pub mod custom_fields;
 pub mod datasource;
 pub mod decrypt_log;
 pub mod document;
@@ -32,6 +33,7 @@ pub mod vector_field;
 mod data_writer;
 mod dbresource;
 pub mod derived;
+pub mod direct;
 mod etl;
 pub mod exec;
 mod facade;

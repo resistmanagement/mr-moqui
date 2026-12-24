@@ -857,7 +857,7 @@ fn sftp_and_the_admin_shell_run_on_the_built_in_server() {
     .unwrap();
     assert!(first.is_ok(), "{first:?}");
     // the check at each request reads the account and changes nothing: the failed-login count a web password guess
-    // is held to stays as it is
+    // is held to stays as it is, and a sign-out in a browser (hasLoggedOut) leaves the connection
     let failed_logins = |set: Option<i64>| {
         let mut account = entity
             .find("moqui.security.UserAccount")
@@ -869,6 +869,7 @@ fn sftp_and_the_admin_shell_run_on_the_built_in_server() {
             .unwrap();
         if let Some(count) = set {
             account.set("successiveFailedLogins", Value::I64(count));
+            account.set("hasLoggedOut", Value::string("Y"));
             account.update(&entity).unwrap();
         }
         account
@@ -1126,11 +1127,11 @@ fn apps_runs_the_terminal_client_over_ssh() {
         send(&channel, b"apps\r").await;
         read_until(&mut channel, &mut seen, "\x1b[?1049h", true).await.unwrap();
         read_until(&mut channel, &mut seen, "shell.only", false).await.unwrap();
+        // the prompt after the client, not the one it was started at: what is typed before it goes to the client
+        let mut quit = Vec::new();
         send(&channel, b"\x11").await;
-        read_until(&mut channel, &mut seen, "\x1b[?1049l", true).await.unwrap();
-        let mark = seen.len();
-        let mut prompt = seen.split_off(mark);
-        read_until(&mut channel, &mut prompt, "moqui> ", true).await.unwrap();
+        read_until(&mut channel, &mut quit, "\x1b[?1049l", true).await.unwrap();
+        read_until(&mut channel, &mut quit, "moqui> ", true).await.unwrap();
         send(&channel, b"exit\r").await;
         assert_eq!(exit_status(&mut channel, &mut seen).await, Some(0));
 
@@ -1155,9 +1156,10 @@ fn apps_runs_the_terminal_client_over_ssh() {
         read_until(&mut channel, &mut seen, "Log · Alt+L closes", false)
             .await
             .unwrap();
+        let mut quit = Vec::new();
         send(&channel, b"\x11").await;
-        read_until(&mut channel, &mut seen, "\x1b[?1049l", true).await.unwrap();
-        read_until(&mut channel, &mut seen, "moqui> ", true).await.unwrap();
+        read_until(&mut channel, &mut quit, "\x1b[?1049l", true).await.unwrap();
+        read_until(&mut channel, &mut quit, "moqui> ", true).await.unwrap();
         send(&channel, b"exit\r").await;
         assert_eq!(exit_status(&mut channel, &mut seen).await, Some(0));
 

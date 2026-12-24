@@ -311,6 +311,7 @@ Keep `const L = text => ec.l10n.localize(text)` in each file: a table of `L("...
 | `reasonCode(error)`, `check(test)` | A refusal's code (`error.reason`, else the `CODE:` of its text); whether a check passes, `{allowed, reasonCode}` |
 | `call(name, parameters)`, `checkedCall(name, parameters)` | Call with service authorization, throwing any errors recorded in the message facade |
 | `probe(name, parameters)`, `checkedProbe(name, parameters)` | The same call in its own transaction and error frame, restoring the caller's errors even on a refusal |
+| `uncheckedCall(name, parameters)`, `uncheckedProbe(name, parameters)` | The two calls with authorization off for that one call, the user kept: for a write the service has checked itself, which the entity filters of the user's grant need not admit |
 | `errorsError()` | The errors left on the message facade as an error to throw |
 
 Use the checked reads for new work. The older `find`, `one`, `rows`, `oneWith` and `rowsIn` turn authorization off and
@@ -396,7 +397,7 @@ helper functions above are also on the class Java has them on. Sources: `script/
 | Member | |
 |---|---|
 | `encodeHtml(text)` | HTML-escaped text: `& < > " '` and `{`, which is `&#123;` so that `{{ }}` in the text is not an expression of a qvt page (a Vue template); it reads as `{` in HTML text and attributes. Null is `""` |
-| `encodeHtmlJsSafe(text)` | HTML escapes (`{` among them) plus those a single-quoted JavaScript string needs |
+| `encodeHtmlJsSafe(text)` | HTML escapes (`{` among them) plus those a single-quoted JavaScript string needs: for text in the script of an attribute, such as `@click="$root.setUrl('...')"`, where the HTML escapes are read back before the script is |
 | `fieldValuesEncodeHtmlJsSafe(map)` | The map as a JavaScript object literal with its values escaped that way; `"null"` for what is not a map |
 | `ipMatches(patterns, address)` | The address matches one of the patterns. No patterns matches every address |
 | `isSafeSinglePathSegment(text)` | The text is one path segment of URL-safe characters |
@@ -406,6 +407,7 @@ helper functions above are also on the class Java has them on. Sources: `script/
 | `urlParts(text)` | `{scheme, host, port, path, query, userInfo}` of an absolute URL, read by the parser an outbound call uses, so a check of the host and the call agree; null for other text. The scheme and host are in lower case, an IPv6 host has no brackets, a number standing for an address is the address, and `port` is the scheme's default when none is written; `host`, `port`, `query` and `userInfo` are null when the URL has none. Use it, not a regular expression, to decide where a URL goes |
 | `isRestrictedGenericEntity(entityName)` | The entity, or a view over it, is one the generic tools (auto screens, data edit, data import) do not take from a request |
 | `isGenericWriteRefused(entityName, fieldName?)` | `isRestrictedGenericEntity`, or an entity only its own services write (the entity audit log, Monitor's recovery rows, drains, ingest keys, scrape targets and synthetic checks, the mail OAuth providers): a generic tool's write refuses it. With `fieldName`, also true when no generic write takes that field: a password field of the entity (`UserAccount`'s `currentPassword`, `passwordSalt` and the rest, by name or through a view), and an identity field of `UserAccount` (`username`, `emailAddress`, `externalUserId`, `publicKey`, `disabled`, `ipAllowed`, `requirePasswordChange` and the rest) |
+| `genericRecord(plainValueMap)` | What an entity value's `getPlainValueMap` gives, as a generic tool shows it, each record in it by its `_entity`: without the password fields, `<field>IsSet` for an encrypted one, of `customFields` the ones the user sees, and without the records of an entity `isRestrictedGenericEntity` refuses. Null for null |
 | `simpleHttpStringRequest(location, body, contentType)` | The response text of a `POST` of the body, or of a `GET` with no body |
 | `simpleHttpMapRequest(location, parameters)` | The response text of a `POST` of the parameters as a form |
 

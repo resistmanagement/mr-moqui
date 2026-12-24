@@ -179,6 +179,8 @@ struct SimSession {
     /// Step savepoints open on this sim ([`super::sim_step`]). While one is, a rolled-back transaction fails the step
     /// instead of ending the sim: the step's savepoint undoes what it wrote.
     steps: usize,
+    /// What [`with_sim_local`] keeps, one value of a type.
+    locals: HashMap<std::any::TypeId, Box<dyn std::any::Any>>,
 }
 
 /// What a step savepoint restores of a sim session ([`super::sim_step`]): which tables, rows, replicas and tombstones
@@ -207,6 +209,7 @@ impl SimSession {
             poisoned: None,
             tracked: HashSet::new(),
             steps: 0,
+            locals: HashMap::new(),
         }
     }
 }
@@ -235,6 +238,8 @@ pub(super) fn restore_sim_state(state: SimState) {
             session.replicas = state.replicas;
             session.copied = state.copied;
             session.poisoned = state.poisoned;
+            // made from rows the step may have written
+            session.locals.clear();
         }
     });
 }
@@ -938,6 +943,7 @@ fn end_frame_write(facade: &EntityFacade, token: u64, full_name: &str) {
     // the generations again: a definition or index read while the frame was open saw the rows as they were before it
     note_screen_config(facade, full_name);
     note_feed_definition(facade, full_name);
+    note_custom_field(facade, full_name);
     note_localized(facade, full_name);
     // The writes again, now that other threads may have read and cached the rows as they were before the end: one
     // sweep for all of them.
@@ -1481,6 +1487,25 @@ pub fn feed_definition_generation(facade: &EntityFacade) -> u64 {
     facade.inner.feed_definition_generation.load(AtomicOrdering::Acquire)
 }
 
+/// Counts writes to the custom field definitions, here or from a cluster peer, so they are read again
+/// ([`super::custom_fields`]). Counted again at the end of the write's transaction, as [`feed_definition_generation`]
+/// is. Reading it takes no lock.
+pub fn custom_field_generation(facade: &EntityFacade) -> u64 {
+    facade.inner.custom_field_generation.load(AtomicOrdering::Acquire)
+}
+
+fn note_custom_field(facade: &EntityFacade, full_name: &str) {
+    if super::custom_fields::is_definition(full_name) {
+        for generation in [
+            &facade.inner.custom_field_generation,
+            // a document leaves out the key of a field limited to groups
+            &facade.inner.feed_definition_generation,
+        ] {
+            generation.fetch_add(1, AtomicOrdering::AcqRel);
+        }
+    }
+}
+
 /// A data feed or data document definition entity: `DataFeed`, `DataFeedDocument`, or any `moqui.entity.document`
 /// entity. `DataFeedPending` rows are work, not definitions.
 pub(crate) fn is_feed_definition(full_name: &str) -> bool {
@@ -1600,13 +1625,14 @@ fn write_hooks(
 /// The entity-changed notice (plans/archive/High-Level-Review.md HL-024): moves every cache kept from entity rows outside the
 /// list and count caches, from this one place, for a write here (when it is over), a cluster peer's invalidation
 /// ([`clear_one_cache`]) and a whole-cache clear (`None`, every entity: [`clear_all_list_caches`]). The screen
-/// configuration, feed definition and localized generations, the definitions built at runtime, and through the
-/// `note_write` hook the authorization generation (group membership, tarpit rules and entity filter sets).
+/// configuration, feed definition, custom field and localized generations, the definitions built at runtime, and
+/// through the `note_write` hook the authorization generation (group membership, tarpit rules and entity filter sets).
 pub(crate) fn note_changed(facade: &EntityFacade, entity_name: Option<&str>) {
     let Some(entity_name) = entity_name else {
         for generation in [
             &facade.inner.screen_config_generation,
             &facade.inner.feed_definition_generation,
+            &facade.inner.custom_field_generation,
             &facade.inner.localized_generation,
         ] {
             generation.fetch_add(1, AtomicOrdering::AcqRel);
@@ -1620,6 +1646,7 @@ pub(crate) fn note_changed(facade: &EntityFacade, entity_name: Option<&str>) {
     let full_name = meta.as_ref().map_or(entity_name, |meta| meta.full_name.as_str());
     note_screen_config(facade, full_name);
     note_feed_definition(facade, full_name);
+    note_custom_field(facade, full_name);
     note_localized(facade, full_name);
     super::derived::note_write(facade, full_name);
     (crate::hooks::get().note_write)(Some(full_name));
@@ -1639,6 +1666,7 @@ pub fn peers_may_cache(facade: &EntityFacade, entity_name: &str) -> bool {
     let name = meta.full_name.as_str();
     let noticed = name.starts_with("moqui.screen.Subscreens")
         || is_feed_definition(name)
+        || super::custom_fields::is_definition(name)
         || name == "moqui.basic.LocalizedEntityField"
         || name == "moqui.basic.LocalizedMessage"
         || name.starts_with("moqui.entity.view.DbViewEntity")
@@ -1801,6 +1829,21 @@ pub fn exit_sim(facade: &EntityFacade) -> Result<(), Error> {
 #[must_use]
 pub fn sim_entered() -> bool {
     sim_session_open()
+}
+
+/// `body` on the `T` the innermost sim session of this thread keeps, made on first use: for what code holds in the
+/// server's memory and must not change there from a sim (`ec.cache`). It goes with the session, and with a step that is
+/// rolled back. `None` with no session, and `body` is not called. `body` may not come back to the sim.
+pub fn with_sim_local<T: Default + 'static, R>(body: impl FnOnce(&mut T) -> R) -> Option<R> {
+    SIM.with(|slot| {
+        let mut sessions = slot.borrow_mut();
+        let session = sessions.last_mut()?;
+        let local = session
+            .locals
+            .entry(std::any::TypeId::of::<T>())
+            .or_insert_with(|| Box::new(T::default()));
+        local.downcast_mut::<T>().map(body)
+    })
 }
 
 /// The innermost sim schema of this thread, when a sim session is open.
@@ -2972,14 +3015,10 @@ fn cmp_order(left: &Value, right: &Value, descending: bool, nulls_first: bool) -
     }
 }
 
-/// `condition` with each text value converted to its field's date, time or number type, as a condition binds it in
-/// SQL (`moqui_db::sql::typed_value`): a script passes a time as epoch millis text, and a held row compared with it in
+/// `condition` with each value converted to its field's type, as a condition binds it in SQL
+/// (`moqui_db::sql::typed_value`): a script passes a time as epoch millis text, and a held row compared with it in
 /// memory has the time. `None` when the condition needs no change.
-pub(crate) fn typed_condition(
-    facade: &EntityFacade,
-    entity_name: &str,
-    condition: Option<&Condition>,
-) -> Option<Condition> {
+pub fn typed_condition(facade: &EntityFacade, entity_name: &str, condition: Option<&Condition>) -> Option<Condition> {
     let condition = condition?;
     facade
         .with_entity(entity_name, |entity, _, _| Ok(retype(entity, condition)))
@@ -2990,11 +3029,13 @@ pub(crate) fn typed_condition(
 /// [`typed_condition`] on one condition; `None` when nothing in it changes.
 fn retype(entity: &moqui_db::model::EntityDefinition, condition: &Condition) -> Option<Condition> {
     let typed = |field: &FieldRef, value: &Value| -> Option<Value> {
-        if field.entity_alias.is_some() || !matches!(value, Value::String(_)) {
+        if field.entity_alias.is_some() {
             return None;
         }
         let converted = moqui_db::sql::typed_value(entity.java_type_of(&field.name), value.clone());
-        (converted != *value).then_some(converted)
+        // by kind too: a number equals its text here
+        let changed = std::mem::discriminant(&converted) != std::mem::discriminant(value) || converted != *value;
+        changed.then_some(converted)
     };
     let one = |field: &FieldRef, value: &Value, make: fn(FieldRef, Value) -> Condition| {
         typed(field, value).map(|value| make(field.clone(), value))
@@ -3054,6 +3095,43 @@ fn retype(entity: &moqui_db::model::EntityDefinition, condition: &Condition) -> 
 /// `EntityCondition.mapMatches`. A SQL fragment (`makeConditionWhere`) cannot be checked against a row in memory.
 pub fn condition_matches(condition: &Condition, fields: &FieldMap) -> bool {
     eval_condition(condition, fields)
+}
+
+/// The fields `condition` reads, by name.
+pub fn condition_fields(condition: &Condition, fields: &mut std::collections::BTreeSet<String>) {
+    match condition {
+        Condition::Equals(field, _)
+        | Condition::NotEquals(field, _)
+        | Condition::Less(field, _)
+        | Condition::Greater(field, _)
+        | Condition::LessEqual(field, _)
+        | Condition::GreaterEqual(field, _)
+        | Condition::Like(field, _)
+        | Condition::NotLike(field, _)
+        | Condition::Contains(field, _)
+        | Condition::NotContains(field, _)
+        | Condition::Begins(field, _)
+        | Condition::In(field, _)
+        | Condition::NotIn(field, _)
+        | Condition::Between(field, _, _)
+        | Condition::NotBetween(field, _, _)
+        | Condition::IsNull(field)
+        | Condition::IsNotNull(field) => {
+            fields.insert(field.name.clone());
+        }
+        Condition::CompareFields(left, _, right) => {
+            fields.insert(left.name.clone());
+            fields.insert(right.name.clone());
+        }
+        Condition::And(parts) | Condition::Or(parts) => {
+            for part in parts {
+                condition_fields(part, fields);
+            }
+        }
+        Condition::Not(inner) | Condition::IgnoreCase(inner) => condition_fields(inner, fields),
+        // what a filter map or a find by fields never makes
+        Condition::Bound(..) | Condition::FullText(..) | Condition::Where(_) => {}
+    }
 }
 
 fn row_matches(condition: Option<&Condition>, fields: &FieldMap) -> bool {

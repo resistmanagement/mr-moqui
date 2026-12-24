@@ -557,7 +557,7 @@
                 let ic = ctx(name + "_ic");
                 if (blank(ic) && (!at(widget, "ignore-case") || at(widget, "ignore-case") === "true")) ic = "Y";
                 out[name + "_ic"] = ic || "N";
-            } else if (kind !== "submit" && kind !== "reset" && kind !== "label" && kind !== "image") {
+            } else if (kind !== "submit" && kind !== "reset" && kind !== "label" && kind !== "image" && kind !== "visible-when" && kind !== "require-when") {
                 out[name] = plain;
             }
         };
@@ -1935,7 +1935,8 @@
             const headerId = cfg.headerFormId;
             if (!cfg.headerDialog) return;
             const headerFields = cfg.headerFields || [];
-            const orderable = headerFields.filter((f) => f.orderBy);
+            // a field its hide condition hides is not offered to order by either
+            const orderable = headerFields.filter((f) => f.orderBy && !(f.hide && f.hide()));
             const orderOptions = [];
             orderable.forEach((f) => {
                 const ci = f.orderBy === "case-insensitive" ? "^" : "";
@@ -3264,7 +3265,8 @@
                     ${fields.filter((field) => child(field, "header-field")).map((field) => {
                         const header = child(field, "header-field");
                         const orderBy = attr(header, "show-order-by");
-                        return `{"name": ${lit(attr(field, "name"))}, "title": () => ${titleCode(header)},
+                        const hide = attr(field, "hide");
+                        return `{"name": ${lit(attr(field, "name"))}, "title": () => ${titleCode(header)},${hide ? ` "hide": () => (${raw(hide)}),` : ""}
                             "orderBy": ${lit(orderBy === "false" ? "" : orderBy)}, "dialogAction": ${!!child(header, "submit")}, "findField": ${S.headerFindField(field)}, "dialogField": ${dialogFieldCode(field) || "null"},
                             "textFind": ${child(header, "text-find") ? `{"op": ${lit(attr(child(header, "text-find"), "default-operator") || "contains")}, "ic": ${attr(child(header, "text-find"), "ignore-case") !== "false"}}` : "null"}}`;
                     }).join(",\n")}
