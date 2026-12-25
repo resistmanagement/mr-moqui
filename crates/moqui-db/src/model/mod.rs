@@ -29,7 +29,7 @@ use moqui_lib::node::MNode;
 pub use condition::{ConditionGroup, ConditionItem, DateFilter, ECondition, EntityConditionDef};
 pub use view::{
     prefixed_name, AliasAll, AliasExpr, CaseAlias, ComplexAlias, ComplexField, ComplexPart, FieldAlias, MemberEntity,
-    PqAlias, SubSelect, AGGREGATE_FUNCTIONS,
+    MemberKey, PqAlias, SubSelect, AGGREGATE_FUNCTIONS,
 };
 
 use crate::json_field::{JsonKey, CUSTOM_FIELDS, JSON_TYPE};
@@ -84,6 +84,37 @@ impl GenericUse {
                     optional_attr(node, "entity-name").unwrap_or_default()
                 );
                 Self::Closed
+            }
+        })
+    }
+}
+
+/// What the open screens that show an entity's records are told of them (`watch` on the entity, plans/Entity-Watch.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchUse {
+    /// Nothing: its records are not watched.
+    Off,
+    /// That they changed, and never who else has one open.
+    Changes,
+    /// That they changed, and who else has one open.
+    Full,
+}
+
+impl WatchUse {
+    /// What `node` says, `None` when it does not. A value that is none of the three is logged and taken as `changes`, which
+    /// shows nobody.
+    fn said(node: &MNode) -> Option<Self> {
+        let text = optional_attr(node, "watch")?;
+        Some(match text.as_str() {
+            "true" => Self::Full,
+            "changes" => Self::Changes,
+            "false" => Self::Off,
+            _ => {
+                tracing::error!(
+                    "Entity {} has watch {text}, which is not true, changes or false: taken as changes",
+                    optional_attr(node, "entity-name").unwrap_or_default()
+                );
+                Self::Changes
             }
         })
     }
@@ -231,6 +262,64 @@ pub struct Relationship {
     /// `getRelationshipExpandedKeyMapInternal` does. Filled at load.
     pub key_pairs: Vec<(String, String)>,
     pub key_values: Vec<KeyValue>,
+    /// `filter-through`, as written: the entity filters hold a row of this entity as they hold the related record. What a
+    /// find goes by is [`EntityDefinition::filter_parents`].
+    pub filter_through: Option<FilterThrough>,
+    pub filter_empty: FilterEmpty,
+}
+
+/// How much the record of a marked relationship says of who may see a row (`relationship@filter-through`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterThrough {
+    /// The row is seen by those who may see the related record, and the record of each other relationship marked so.
+    All,
+    /// The record of one of the relationships marked so is enough.
+    Any,
+    /// Another text than the attribute takes.
+    Invalid,
+}
+
+impl FilterThrough {
+    fn parse(text: Option<&str>) -> Option<Self> {
+        Some(match text.filter(|text| !text.is_empty())? {
+            "all" => Self::All,
+            "any" => Self::Any,
+            _ => Self::Invalid,
+        })
+    }
+}
+
+/// Who finds a row that names no record by a marked relationship (`relationship@filter-empty`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FilterEmpty {
+    /// Nobody a filter set holds.
+    #[default]
+    Nobody,
+    /// All; one a filter set holds does not write it.
+    Shared,
+}
+
+/// The records whose entity filters hold the rows of an entity, by its marked relationships ([`FilterThrough`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum FilterParents {
+    /// No relationship is marked.
+    #[default]
+    None,
+    Held(Vec<FilterParent>),
+    /// A mark does not lead to one record of another entity ([`EntityModel::problems`]): who may see a row is not known, so
+    /// under a filter set nobody does.
+    Invalid,
+}
+
+/// One entity whose filters hold the rows of another ([`FilterParents`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterParent {
+    /// The full name.
+    pub entity_name: String,
+    /// Field of the held entity to primary key field of this one, for the whole key.
+    pub key_pairs: Vec<(String, String)>,
+    pub through: FilterThrough,
+    pub empty: FilterEmpty,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -306,6 +395,8 @@ pub struct EntityDefinition {
     pub authorize_skip: String,
     /// `generic-access`, `None` when the definition does not say.
     pub generic_access: Option<GenericUse>,
+    /// `watch`, `None` when the definition does not say: [`EntityDefinition::watch_use`].
+    pub watch: Option<WatchUse>,
     pub create_only: bool,
     pub enable_audit_log: Option<String>,
     pub sequence_bank_size: u64,
@@ -330,6 +421,8 @@ pub struct EntityDefinition {
     /// The `type="vector"` fields, which are not among `fields` ([`VectorField`]).
     pub vectors: Vec<VectorField>,
     pub relationships: Vec<Relationship>,
+    /// The entities whose filters hold this one's rows. Filled at load.
+    pub filter_parents: FilterParents,
     pub indexes: Vec<IndexDefinition>,
     pub masters: Vec<MasterDefinition>,
     /// `member-entity` and `member-relationship` in document order. Complete after
@@ -358,6 +451,20 @@ impl std::fmt::Debug for EntityDefinition {
 }
 
 impl EntityDefinition {
+    /// Whether the entity's records are watched: as `watch` says, else all but those of an entity that is cached or whose
+    /// `use` is configuration or logging.
+    #[must_use]
+    pub fn watch_use(&self) -> WatchUse {
+        self.watch.unwrap_or_else(|| {
+            let quiet = self.cache == "true" || matches!(self.entity_use.as_str(), "configuration" | "logging");
+            if quiet {
+                WatchUse::Off
+            } else {
+                WatchUse::Full
+            }
+        })
+    }
+
     /// An empty view-entity to fill in code, then pass to [`EntityModel::complete_view`].
     pub fn new_view(entity_name: impl Into<String>, package_name: impl Into<String>) -> Self {
         let entity_name = entity_name.into();
@@ -530,6 +637,21 @@ impl EntityDefinition {
             .find(|member| member.entity_alias == entity_alias)
     }
 
+    /// Whether a row of the view may be there without one of `member`: the member, or one it is joined through, is
+    /// optional.
+    pub fn may_be_missing(&self, member: &MemberEntity) -> bool {
+        let mut at = Some(member);
+        // no more steps than there are members, for a view whose joins go round
+        for _ in 0..self.member_entities.len() {
+            match at {
+                Some(member) if member.join_optional => return true,
+                Some(member) => at = member.join_from_alias.as_deref().and_then(|alias| self.member(alias)),
+                None => return false,
+            }
+        }
+        false
+    }
+
     pub fn alias(&self, name: &str) -> Option<&FieldAlias> {
         self.aliases.iter().find(|alias| alias.name == name)
     }
@@ -555,6 +677,7 @@ pub struct EntityModel {
     by_name: HashMap<String, Vec<usize>>,
     by_short_alias: HashMap<String, usize>,
     problems: Vec<String>,
+    encrypted_names: std::sync::OnceLock<std::collections::HashSet<String>>,
 }
 
 impl EntityModel {
@@ -685,10 +808,12 @@ impl EntityModel {
             by_name,
             by_short_alias,
             problems,
+            encrypted_names: std::sync::OnceLock::new(),
         };
         model.complete_views();
         // A relationship to a view expands against the view's primary key aliases, which exist now.
         expand_key_pairs(&mut model.entities, &model.by_full);
+        link_filter_parents(&mut model.entities, &model.by_full, &mut model.problems);
         Ok(model)
     }
 
@@ -737,6 +862,19 @@ impl EntityModel {
 
     pub fn entities(&self) -> &[EntityDefinition] {
         &self.entities
+    }
+
+    /// Whether an entity of the model has an encrypted field called `name`: what a form's field of that name most likely is,
+    /// when it is none of the form's own record.
+    pub fn is_encrypted_name(&self, name: &str) -> bool {
+        let names = self.encrypted_names.get_or_init(|| {
+            let fields = self.entities.iter().flat_map(|entity| entity.fields.iter());
+            fields
+                .filter(|field| field.encrypt)
+                .map(|field| field.name.clone())
+                .collect()
+        });
+        names.contains(name)
     }
 
     pub fn full_names(&self) -> Vec<&str> {
@@ -795,11 +933,18 @@ impl EntityModel {
         }
         self.entities.retain(|entity| !failed.contains(&entity.full_name));
         for entity in &mut self.entities {
-            entity
-                .relationships
-                .retain(|relationship| !failed.contains(&relationship.related));
+            let mut unheld = false;
+            entity.relationships.retain(|relationship| {
+                let keep = !failed.contains(&relationship.related);
+                unheld |= !keep && relationship.filter_through.is_some();
+                keep
+            });
+            if unheld {
+                entity.filter_parents = FilterParents::Invalid;
+            }
         }
         (self.by_full, self.by_name, self.by_short_alias) = indexes_of(&self.entities);
+        self.encrypted_names = std::sync::OnceLock::new();
     }
 
     /// Complete the view at `index` (its member views first); whether it completed.
@@ -1275,6 +1420,7 @@ fn parse_entity(
         cache: optional_attr(node, "cache").unwrap_or_else(|| "false".to_string()),
         authorize_skip: optional_attr(node, "authorize-skip").unwrap_or_else(|| "false".to_string()),
         generic_access: GenericUse::said(node),
+        watch: WatchUse::said(node),
         create_only,
         enable_audit_log,
         sequence_bank_size: parse_u64(node, "sequence-bank-size", 50)?,
@@ -1293,6 +1439,7 @@ fn parse_entity(
         fields,
         vectors,
         relationships,
+        filter_parents: FilterParents::None,
         indexes,
         masters,
         member_entities,
@@ -1650,6 +1797,12 @@ fn parse_relationship(node: &MNode) -> Result<Relationship, Error> {
         key_map: parse_key_maps(node)?,
         key_pairs: Vec::new(),
         key_values: parse_key_values(node)?,
+        filter_through: node.with_attribute("filter-through", FilterThrough::parse),
+        filter_empty: if node.attribute_is("filter-empty", "shared") {
+            FilterEmpty::Shared
+        } else {
+            FilterEmpty::Nobody
+        },
     })
 }
 
@@ -1817,6 +1970,7 @@ fn resolve_relationships(
         .collect();
     for entity in entities.iter_mut() {
         let source = entity.full_name.clone();
+        let mut unheld = false;
         entity.relationships.retain_mut(|relationship| {
             let raw = relationship.related.clone();
             let found = names
@@ -1827,6 +1981,7 @@ fn resolve_relationships(
                     problems,
                     format!("Left out entity {source} relationship to {raw}: no entity is named {raw}"),
                 );
+                unheld |= relationship.filter_through.is_some();
                 return false;
             };
             relationship.name = relationship_name(relationship.title.as_deref(), &full_name);
@@ -1834,6 +1989,9 @@ fn resolve_relationships(
             relationship.related_entity_name = related_entity_name;
             true
         });
+        if unheld {
+            entity.filter_parents = FilterParents::Invalid;
+        }
     }
 }
 
@@ -1954,6 +2112,121 @@ fn expand_key_pairs(entities: &mut [EntityDefinition], by_full: &HashMap<String,
             relationship.key_pairs = pairs;
         }
     }
+}
+
+/// Fill `filter_parents` from the marked relationships. A mark that does not lead to one record of another entity by its
+/// whole key, or leads back to the entity, is logged and closes the entity ([`FilterParents::Invalid`]).
+fn link_filter_parents(
+    entities: &mut [EntityDefinition],
+    by_full: &HashMap<String, usize>,
+    problems: &mut Vec<String>,
+) {
+    let marked: Vec<usize> = (0..entities.len())
+        .filter(|&index| {
+            entities[index].filter_parents == FilterParents::None
+                && entities[index]
+                    .relationships
+                    .iter()
+                    .any(|relationship| relationship.filter_through.is_some())
+        })
+        .collect();
+    let mut refuse = |entity: &mut EntityDefinition, why: &str| {
+        entity.filter_parents = FilterParents::Invalid;
+        left_out(
+            problems,
+            format!(
+                "Entity {} is not held as its marked relationship says, so nobody a filter set holds finds a record of \
+                 it: {why}",
+                entity.full_name
+            ),
+        );
+    };
+    for &index in &marked {
+        let parents: Result<Vec<FilterParent>, String> = entities[index]
+            .relationships
+            .iter()
+            .filter_map(|relationship| Some((relationship, relationship.filter_through?)))
+            .map(|(relationship, through)| {
+                let parent = by_full.get(&relationship.related).map(|&parent| &entities[parent]);
+                filter_parent(&entities[index], relationship, through, parent)
+                    .map_err(|why| format!("relationship {} {why}", relationship.name))
+            })
+            .collect();
+        match parents {
+            Ok(parents) => entities[index].filter_parents = FilterParents::Held(parents),
+            Err(why) => refuse(&mut entities[index], &why),
+        }
+    }
+    let circles: Vec<usize> = marked
+        .into_iter()
+        .filter(|&index| is_held_by_itself(entities, by_full, index))
+        .collect();
+    for index in circles {
+        refuse(&mut entities[index], "the marks lead back to the entity");
+    }
+}
+
+/// The parent a relationship marked `through` names, or why it cannot be one.
+fn filter_parent(
+    entity: &EntityDefinition,
+    relationship: &Relationship,
+    through: FilterThrough,
+    parent: Option<&EntityDefinition>,
+) -> Result<FilterParent, &'static str> {
+    if through == FilterThrough::Invalid {
+        return Err("has a filter-through other than all or any");
+    }
+    if entity.is_view {
+        return Err("is of a view, which is held by its members");
+    }
+    if !relationship.relationship_type.starts_with("one") {
+        return Err("does not lead to one record");
+    }
+    let Some(parent) = parent.filter(|parent| !parent.is_view) else {
+        return Err("leads to a view");
+    };
+    if parent.group != entity.group {
+        return Err("leads to an entity of another group");
+    }
+    let key = parent.pk_field_names();
+    let whole = !key.is_empty()
+        && key.len() == relationship.key_pairs.len()
+        && key
+            .iter()
+            .all(|name| relationship.key_pairs.iter().any(|(_, related)| related == name))
+        && relationship
+            .key_pairs
+            .iter()
+            .all(|(field, _)| entity.field(field).is_some());
+    if !whole {
+        return Err("does not name the whole primary key");
+    }
+    Ok(FilterParent {
+        entity_name: parent.full_name.clone(),
+        key_pairs: relationship.key_pairs.clone(),
+        through,
+        empty: relationship.filter_empty,
+    })
+}
+
+/// Whether the parents of the entity at `start`, and theirs, come back to it.
+fn is_held_by_itself(entities: &[EntityDefinition], by_full: &HashMap<String, usize>, start: usize) -> bool {
+    let parents = |index: usize| match &entities[index].filter_parents {
+        FilterParents::Held(parents) => parents.as_slice(),
+        FilterParents::None | FilterParents::Invalid => &[],
+    };
+    let mut seen = HashSet::new();
+    let mut next = vec![start];
+    while let Some(index) = next.pop() {
+        for parent in parents(index) {
+            match by_full.get(&parent.entity_name) {
+                Some(&found) if found == start => return true,
+                Some(&found) if seen.insert(found) => next.push(found),
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 fn pk_strings(entity: &EntityDefinition) -> Vec<String> {

@@ -31,7 +31,7 @@ use moqui_db::dialect::Dialect;
 use moqui_db::model::EntityDefinition;
 use moqui_db::sql::{
     create_table, delete, insert, insert_or_update, select_with_head, update, CompareOp, Condition, FieldRef,
-    LimitOffset, Lock, Nulls, OrderBy,
+    LimitOffset, Lock, Nulls, OrderBy, TableShadow,
 };
 use moqui_lib::cache::{CacheConfig, MCache};
 use moqui_lib::error::Error;
@@ -43,22 +43,28 @@ use super::field_rw;
 use super::params::{entity_columns, map_row};
 use super::value::{json_fields, FieldMap, JsonFields};
 use super::value::{EntityList, EntityValue};
+use super::watch::plan::Plan;
+use super::watch::rows::MemberPlan;
 use crate::driver::{DbConnection, DbRow};
 use crate::transaction::{CacheMode, TransactionManager};
 
 mod batch;
 mod hold;
 mod json_match;
+mod kept;
+mod parents;
 mod stats;
 mod tx;
 
 use hold::Held;
+pub use kept::{keep_answer, kept_answer};
+pub(crate) use parents::meets;
 pub(crate) use stats::{census_frame, census_measures, end_frame as end_frame_stats};
 pub use stats::{tx_cache_stats, FlushCause, TxCacheStats};
 use tx::overlay_rows;
 pub(crate) use tx::read_shadows;
 pub use tx::{flush_and_disable, flush_before_sql, register_cache_flush};
-pub(crate) use tx::{flush_held_of, member_shadows};
+pub(crate) use tx::{flush_held_of, flush_held_parents, member_shadows};
 
 const LIST_MAX: usize = 10_000;
 const PK_SEP: char = '\u{1f}';
@@ -128,6 +134,10 @@ struct ReadMeta {
     /// Each type-one relationship: the related entity and the key pairs (this field, related field), for a list find
     /// whose condition pins one to a row the frame created (plans/archive/TX-Cache.md D3).
     one_keys: Vec<(String, Vec<(String, String)>)>,
+    /// What is watched of the entity's records, worked out when it is first asked for ([`watch_plan`]).
+    watch: std::sync::OnceLock<Option<Arc<Plan>>>,
+    /// The members of a view whose records are watched ([`view_plans`]).
+    watch_members: std::sync::OnceLock<Arc<[MemberPlan]>>,
 }
 
 impl ReadMeta {
@@ -667,6 +677,8 @@ pub fn before_selective_find(
         return Ok(None);
     };
     let mut rows = page_rows(rows, lookup.limit, lookup.offset);
+    // from the whole rows, before their keys may be left out
+    super::watch::rows::note_rows(facade, &meta.full_name, rows.iter().map(EntityValue::fields));
     if !selective.fields.is_empty() {
         let name: Arc<str> = Arc::from(meta.full_name.as_str());
         rows = rows
@@ -730,7 +742,7 @@ fn as_stored(
 
 /// `stamp` as a column keeping `digits` fractional digits of seconds stores it. Postgres rounds to the nearest
 /// microsecond, a half to even (`rint`); MySQL is sent six digits (cut) and rounds those half up to its own.
-fn stored_timestamp(stamp: jiff::Timestamp, digits: u8, postgres: bool) -> jiff::Timestamp {
+pub(super) fn stored_timestamp(stamp: jiff::Timestamp, digits: u8, postgres: bool) -> jiff::Timestamp {
     use jiff::{RoundMode, TimestampRound, Unit};
     let round = |stamp: jiff::Timestamp, unit: Unit, increment: i64, mode: RoundMode| {
         stamp
@@ -753,13 +765,18 @@ fn stored_timestamp(stamp: jiff::Timestamp, digits: u8, postgres: bool) -> jiff:
 }
 
 /// The key a select-field find is kept by in a cache frame (`tx::projected_rows`): the find's own key and its fields.
-/// `None` for one that is not kept: a lock, an aggregate, a page, or no fields named.
+/// `None` for one that is not kept: a lock, an aggregate, a page, no fields named, or a condition on another entity's
+/// records, whose writes do not drop it.
 fn projected_key(lookup: &FindLookup, selective: &Selective) -> Option<String> {
     if selective.lock.is_some()
         || selective.aggregate
         || selective.fields.is_empty()
         || lookup.limit.is_some()
         || lookup.offset.is_some()
+        || lookup
+            .condition
+            .iter()
+            .any(|condition| !condition.exists_entities().is_empty())
     {
         return None;
     }
@@ -905,14 +922,20 @@ fn note_frame_write(
         return Ok(());
     }
     let (commit_facade, commit_name) = (facade.clone(), full_name.to_string());
+    let in_sim = super::watch::note::in_sim(full_name);
     tx.on_commit(move || {
         // A frame of its own committed under a frame suspended on this thread (a `force-new` call, a probe in a
         // transaction of its own): what that frame read of the entity is no longer what the database has.
         tx::forget_reads_of_others(token, &commit_name);
-        end_frame_write(&commit_facade, token, &commit_name)
+        end_frame_write(&commit_facade, token, &commit_name);
+        // after the caches are cleared, so a screen read again for it reads what was committed
+        super::watch::note::committed(&commit_facade, token, &commit_name, in_sim);
     })?;
     let (rollback_facade, rollback_name) = (facade.clone(), full_name.to_string());
-    tx.on_rollback(move || end_frame_write(&rollback_facade, token, &rollback_name))?;
+    tx.on_rollback(move || {
+        end_frame_write(&rollback_facade, token, &rollback_name);
+        super::watch::note::rolled_back(token, &rollback_name);
+    })?;
     TX_WRITTEN.with(|slot| {
         slot.borrow_mut()
             .entry(token)
@@ -1540,20 +1563,24 @@ fn note_localized(facade: &EntityFacade, full_name: &str) {
 /// The transaction flush is separate and runs at commit. The local clear stays the whole entity. Inside a
 /// transaction the clear runs again at commit or rollback, and the publish waits for commit.
 pub fn on_write(facade: &EntityFacade, entity_name: &str, operation: &str, values: &FieldMap) -> Result<(), Error> {
-    let result = write_hooks(facade, entity_name, operation, values, || Arc::new(values.clone()));
+    let result = write_hooks(facade, entity_name, operation, values, None, || {
+        Arc::new(values.clone())
+    });
     note_changed(facade, Some(entity_name));
     result
 }
 
 /// [`on_write`] for values the write's other hooks share, so a transaction frame keeps them without a copy. The
 /// entity value write that calls it sends the entity-changed notice ([`note_changed`]) itself, when it is over.
+/// `columns` are the fields an update wrote.
 pub(crate) fn on_write_shared(
     facade: &EntityFacade,
     entity_name: &str,
     operation: &str,
     values: &Arc<FieldMap>,
+    columns: Option<&[String]>,
 ) -> Result<(), Error> {
-    write_hooks(facade, entity_name, operation, values, || Arc::clone(values))
+    write_hooks(facade, entity_name, operation, values, columns, || Arc::clone(values))
 }
 
 /// [`on_write_shared`] for the rows one statement of a bulk delete removed, by their primary keys
@@ -1564,6 +1591,7 @@ pub(crate) fn on_delete_keys(facade: &EntityFacade, entity_name: &str, keys: &[A
         return Ok(());
     }
     let meta = read_meta(facade, entity_name)?;
+    let frame = watched_frame(facade, entity_name, &meta.full_name)?;
     let cached = evict_keys(facade, &meta, "delete", keys)?;
     for key in keys {
         note_frame_write(facade, entity_name, &meta.full_name, || {
@@ -1573,6 +1601,7 @@ pub(crate) fn on_delete_keys(facade: &EntityFacade, entity_name: &str, keys: &[A
             })
         })?;
     }
+    frame.write(facade, &meta.full_name, "delete", keys.iter().map(|key| &**key), None);
     (crate::hooks::get().cluster_note_writes)(facade, entity_name, &meta.pk_fields, keys).map_err(Error::from)
 }
 
@@ -1585,6 +1614,7 @@ pub(crate) fn on_create_rows(facade: &EntityFacade, entity_name: &str, rows: &[A
         return Ok(());
     };
     let meta = read_meta(facade, entity_name)?;
+    let frame = watched_frame(facade, entity_name, &meta.full_name)?;
     if evict(facade, &meta, "create", first)? {
         for (at, row) in rows.iter().enumerate() {
             let cached = at == 0 || evict(facade, &meta, "create", row)?;
@@ -1598,6 +1628,7 @@ pub(crate) fn on_create_rows(facade: &EntityFacade, entity_name: &str, rows: &[A
     } else {
         note_frame_write(facade, entity_name, &meta.full_name, || None)?;
     }
+    frame.write(facade, &meta.full_name, "create", rows.iter().map(|row| &**row), None);
     (crate::hooks::get().cluster_note_writes)(facade, entity_name, &meta.pk_fields, rows).map_err(Error::from)
 }
 
@@ -1606,9 +1637,11 @@ fn write_hooks(
     entity_name: &str,
     operation: &str,
     values: &FieldMap,
+    columns: Option<&[String]>,
     shared: impl FnOnce() -> Arc<FieldMap>,
 ) -> Result<(), Error> {
     let meta = read_meta(facade, entity_name)?;
+    let frame = watched_frame(facade, entity_name, &meta.full_name)?;
     // With no cache of the entity's finds or counts there is nothing to evict the write from at the frame's end
     // either, unless one is made meanwhile; the entity is then cleared whole, and its values are not kept.
     let cached = evict(facade, &meta, operation, values)?;
@@ -1619,6 +1652,7 @@ fn write_hooks(
             values: shared(),
         })
     })?;
+    frame.write(facade, &meta.full_name, operation, std::iter::once(values), columns);
     (crate::hooks::get().cluster_note_write)(facade, entity_name, &meta.pk_fields, values).map_err(Error::from)
 }
 
@@ -1638,6 +1672,7 @@ pub(crate) fn note_changed(facade: &EntityFacade, entity_name: Option<&str>) {
             generation.fetch_add(1, AtomicOrdering::AcqRel);
         }
         super::derived::clear(facade);
+        kept::forget_answers(None);
         (crate::hooks::get().note_write)(None);
         return;
     };
@@ -1649,6 +1684,7 @@ pub(crate) fn note_changed(facade: &EntityFacade, entity_name: Option<&str>) {
     note_custom_field(facade, full_name);
     note_localized(facade, full_name);
     super::derived::note_write(facade, full_name);
+    kept::forget_answers(Some(full_name));
     (crate::hooks::get().note_write)(Some(full_name));
 }
 
@@ -1878,11 +1914,27 @@ pub(super) fn sim_written_rows(facade: &EntityFacade, entity_name: &str) -> Resu
     if !view.table {
         return Ok(Vec::new());
     }
-    let rows = load_plain(facade, &meta, None, &[], None, Some(&view.schema), None)?;
+    let rows = load_plain(facade, &meta, None, &[], None, PlainSource::Sim(&view.schema), None)?;
     Ok(rows
         .into_iter()
         .filter(|row| pk_of(row, &meta.pk_fields).is_some_and(|pk| view.hide.contains(&row_key(&meta.full_name, &pk))))
         .collect())
+}
+
+/// Every row in the sim's table of `entity_name`, plain, its replicas too; none when the sim has no such table.
+pub(super) fn sim_table_rows(facade: &EntityFacade, entity_name: &str) -> Result<Vec<FieldMap>, Error> {
+    let meta = read_meta(facade, entity_name)?;
+    let schema = SIM.with(|slot| {
+        let sessions = slot.borrow();
+        let session = sessions
+            .last()
+            .filter(|session| session.tables.contains(&meta.full_name))?;
+        Some(session.schema.clone())
+    });
+    match schema {
+        Some(schema) => load_plain(facade, &meta, None, &[], None, PlainSource::Sim(&schema), None),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// A row this thread's sim changed: its entity (full name), its primary key as `(field, value)` pairs, and its values in
@@ -2099,6 +2151,7 @@ pub(super) fn clear_sim(facade: &EntityFacade) {
 pub(super) fn clear_frame_state() {
     tx::clear_holds();
     TX_WRITTEN.with(|slot| slot.borrow_mut().clear());
+    super::watch::note::clear();
 }
 
 pub(super) fn set_sim_flag(value: bool) {
@@ -2273,20 +2326,33 @@ fn note_sim(entity: &str, pk: &str, op: Op, created_table: bool) {
     });
 }
 
+/// Where [`load_plain`] reads.
+#[derive(Clone, Copy)]
+enum PlainSource<'a> {
+    /// The database, with the records a condition names in the tables these stand for
+    /// ([`tx::parent_shadows`]).
+    Database(&'a [TableShadow]),
+    /// The simulation's tables in this schema, which have no other entity a condition may name.
+    Sim(&'a str),
+}
+
 fn load_plain(
     facade: &EntityFacade,
     meta: &ReadMeta,
     condition: Option<&Condition>,
     order: &[OrderBy],
     limit: Option<i64>,
-    overlay_schema: Option<&str>,
+    source: PlainSource<'_>,
     lock: Option<RowLock>,
 ) -> Result<Vec<FieldMap>, Error> {
-    let plan = plan_select(facade, &meta.full_name, condition, order, limit, lock)?;
-    let db_rows = if let Some(schema) = overlay_schema {
-        query_sim(facade, schema, &plan.sql, &plan.params)?
-    } else {
-        query_tx(&plan.tx, &plan.sql, &plan.params)?
+    let shadows = match source {
+        PlainSource::Database(shadows) => shadows,
+        PlainSource::Sim(_) => &[],
+    };
+    let plan = plan_select(facade, &meta.full_name, condition, order, limit, (lock, shadows))?;
+    let db_rows = match source {
+        PlainSource::Sim(schema) => query_sim(facade, schema, &plan.sql, &plan.params)?,
+        PlainSource::Database(_) => query_tx(&plan.tx, &plan.sql, &plan.params)?,
     };
     let mut rows = rows_plain(facade, &meta.full_name, &plan.columns, db_rows)?;
     rows.retain(|row| plan.checks.iter().all(|check| check.holds(row)));
@@ -2351,7 +2417,7 @@ fn plan_select(
     condition: Option<&Condition>,
     order: &[OrderBy],
     limit: Option<i64>,
-    lock: Option<RowLock>,
+    (lock, shadows): (Option<RowLock>, &[TableShadow]),
 ) -> Result<SelectPlan, Error> {
     facade.with_group(entity_name, |entity, dialect, _, tx| {
         if entity.is_view {
@@ -2363,6 +2429,7 @@ fn plan_select(
         let options = moqui_db::sql::SelectOptions {
             lock: lock.map_or(Lock::None, |lock| lock.mode),
             skip_locked: lock.is_some_and(|lock| lock.skip_locked),
+            shadows: shadows.to_vec(),
             ..Default::default()
         };
         // An encrypted field is compared as a find outside the frame compares it: through its blind index.
@@ -2574,12 +2641,101 @@ fn read_meta(facade: &EntityFacade, entity_name: &str) -> Result<Arc<ReadMeta>, 
                 })
                 .map(|relationship| (relationship.related.clone(), relationship.key_pairs.clone()))
                 .collect(),
+            watch: std::sync::OnceLock::new(),
+            watch_members: std::sync::OnceLock::new(),
         })
     })?);
     facade.with_slot(ReadMetas::default, |metas| {
         metas.insert(entity_name, generation, Arc::clone(&meta))
     });
     Ok(meta)
+}
+
+/// What is watched of the records of `entity_name` ([`super::watch`]); none for a view and an entity that is not watched.
+pub(crate) fn watch_plan(facade: &EntityFacade, entity_name: &str) -> Result<Option<Arc<Plan>>, Error> {
+    let meta = read_meta(facade, entity_name)?;
+    if let Some(plan) = meta.watch.get() {
+        return Ok(plan.clone());
+    }
+    let plan = facade.with_entity(entity_name, |entity, dialect, model| {
+        Ok(Plan::of(facade, entity, dialect, model).map(Arc::new))
+    })?;
+    Ok(meta.watch.get_or_init(|| plan).clone())
+}
+
+/// The members of the view `entity_name` whose records are watched; none for an entity that is no view.
+pub(crate) fn view_plans(facade: &EntityFacade, entity_name: &str) -> Result<Arc<[MemberPlan]>, Error> {
+    let meta = read_meta(facade, entity_name)?;
+    if !meta.is_view {
+        return Ok(Arc::default());
+    }
+    if let Some(plans) = meta.watch_members.get() {
+        return Ok(Arc::clone(plans));
+    }
+    let view = facade.with_entity(entity_name, |entity, _, _| Ok(entity.clone()))?;
+    let plans = super::watch::rows::member_plans(facade, &view)?;
+    Ok(Arc::clone(meta.watch_members.get_or_init(|| plans)))
+}
+
+/// Note a write of a record for the screens that show it ([`super::watch::note`]) and nothing else: for code that writes
+/// with its own SQL and clears the caches itself, or has none to clear.
+pub(super) fn note_watch(
+    facade: &EntityFacade,
+    entity_name: &str,
+    operation: &str,
+    values: &FieldMap,
+    fields: Option<&[String]>,
+) -> Result<(), Error> {
+    let meta = read_meta(facade, entity_name)?;
+    let frame = watched_frame(facade, entity_name, &meta.full_name)?;
+    note_frame_write(facade, entity_name, &meta.full_name, || None)?;
+    frame.write(facade, &meta.full_name, operation, std::iter::once(values), fields);
+    Ok(())
+}
+
+/// The transaction frame a write of an entity is in, as it was before the write is noted on it.
+struct WatchedFrame {
+    /// Whether anyone watches. With nobody at the write and somebody at the commit, the commit says that the entity
+    /// changed ([`super::watch::note::committed`]).
+    noting: bool,
+    token: Option<u64>,
+    /// The frame wrote the entity before.
+    wrote: bool,
+}
+
+/// The frame of a write of the entity, asked before [`note_frame_write`] notes it.
+fn watched_frame(facade: &EntityFacade, entity_name: &str, full_name: &str) -> Result<WatchedFrame, Error> {
+    if !facade.watches().noting() {
+        return Ok(WatchedFrame {
+            noting: false,
+            token: None,
+            wrote: false,
+        });
+    }
+    let token = facade.transactions_for(entity_name)?.frame_token();
+    let wrote = token.is_some_and(|token| {
+        TX_WRITTEN.with(|slot| slot.borrow().get(&token).is_some_and(|names| names.contains(full_name)))
+    });
+    Ok(WatchedFrame {
+        noting: true,
+        token,
+        wrote,
+    })
+}
+
+impl WatchedFrame {
+    fn write<'a>(
+        &self,
+        facade: &EntityFacade,
+        full_name: &str,
+        operation: &str,
+        rows: impl Iterator<Item = &'a FieldMap>,
+        fields: Option<&[String]>,
+    ) {
+        if self.noting {
+            super::watch::note::write(facade, full_name, operation, rows, fields, self.token, self.wrote);
+        }
+    }
 }
 
 fn identity(entity: &EntityDefinition, values: &FieldMap) -> Result<String, Error> {
@@ -2843,6 +2999,26 @@ fn write_condition(condition: &Condition, out: &mut String) {
             });
             out.push(')');
         }
+        Condition::Exists(exists) => {
+            out.push_str("exists(");
+            push_text(out, &exists.entity_name);
+            for (field, related) in &exists.keys {
+                out.push(',');
+                write_field(field, out);
+                out.push('=');
+                push_text(out, related);
+            }
+            out.push(',');
+            write_condition(&exists.condition, out);
+            out.push(')');
+        }
+        Condition::OfMember(entity_alias, inner) => {
+            out.push_str("member(");
+            push_text(out, entity_alias);
+            out.push(',');
+            write_condition(inner, out);
+            out.push(')');
+        }
         Condition::And(list) => write_group("and", list, out),
         Condition::Or(list) => write_group("or", list, out),
     }
@@ -3092,7 +3268,8 @@ fn retype(entity: &moqui_db::model::EntityDefinition, condition: &Condition) -> 
 }
 
 /// Whether a row of these fields meets `condition`, as the entity cache decides it for a held row: Java's
-/// `EntityCondition.mapMatches`. A SQL fragment (`makeConditionWhere`) cannot be checked against a row in memory.
+/// `EntityCondition.mapMatches`. A SQL fragment (`makeConditionWhere`) cannot be checked against a row in memory, and a
+/// condition on another record, which this does not read, is not met ([`meets`] reads it).
 pub fn condition_matches(condition: &Condition, fields: &FieldMap) -> bool {
     eval_condition(condition, fields)
 }
@@ -3129,15 +3306,11 @@ pub fn condition_fields(condition: &Condition, fields: &mut std::collections::BT
             }
         }
         Condition::Not(inner) | Condition::IgnoreCase(inner) => condition_fields(inner, fields),
-        // what a filter map or a find by fields never makes
-        Condition::Bound(..) | Condition::FullText(..) | Condition::Where(_) => {}
-    }
-}
-
-fn row_matches(condition: Option<&Condition>, fields: &FieldMap) -> bool {
-    match condition {
-        None => true,
-        Some(condition) => eval_condition(condition, fields),
+        Condition::Exists(exists) => {
+            fields.extend(exists.keys.iter().map(|(field, _)| field.name.clone()));
+        }
+        // what a filter map or a find by fields never makes, and what only a find of a view has
+        Condition::Bound(..) | Condition::FullText(..) | Condition::Where(_) | Condition::OfMember(..) => {}
     }
 }
 
@@ -3207,6 +3380,8 @@ fn eval_condition(condition: &Condition, fields: &FieldMap) -> bool {
         }
         // A caller-bound placeholder has no value to compare.
         Condition::Bound(..) => false,
+        // Another record, which `parents::meets` reads, and a member of a view, whose rows are not judged in memory.
+        Condition::Exists(_) | Condition::OfMember(..) => false,
         Condition::Like(field, pattern) => compare_like(&field_value(fields, &field.name), pattern),
         Condition::NotLike(field, pattern) => !compare_like(&field_value(fields, &field.name), pattern),
         // As the SQL reads them: the text taken literally, and a null field matches neither.
