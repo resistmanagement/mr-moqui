@@ -1918,7 +1918,9 @@
 
         // The head of a flowing list's column: each title a link that sorts by it, and again the other way when it is the sort.
         const flowHeaderCell = (column, cfg, columnIndex) => {
-            w('<div role="columnheader" class="th text-left' + (columnIndex === 0 ? " m-flow-first" : "") + '">');
+            // the title stands where the column's values do
+            const align = (column.find((f) => f.align && f.align !== "left") || {}).align;
+            w('<div role="columnheader" class="th ' + (align === "right" ? "text-right" : align === "center" ? "text-center" : "text-left") + (columnIndex === 0 ? " m-flow-first" : "") + '">');
             column.forEach((f, index) => {
                 const title = f.submit ? "" : f.title();
                 if (!title) return;
