@@ -3836,7 +3836,8 @@
                 if (this.noValidate) this.submitGo();
                 else this.$refs.qForm.validate().then((success) => { if (success) this.submitGo(); });
             },
-            submitGo() {
+            // again: this address takes the place of the one shown in the browser's history (a filter's next change)
+            submitGo(again) {
                 if (this.disable) return;
                 const formEl = this.$refs.qForm.$el;
                 // a pressed QBtn moves the focus to its inner helper, so the button comes from the click, as in m-form
@@ -3880,7 +3881,8 @@
                 if (qvt.opensWindow(this.target) && !bodyParameters) root.open(moqui.isExternalLink(url) ? url : qvt.windowHref(url, this.$root, root.location), this.target);
                 else {
                     if (qvt.opensWindow(this.target)) console.info("m-form-link: " + this.action + " has body parameters, which do not go in a URL, so it opens in the shell and not in its target " + this.target);
-                    this.$root.setUrl(url, bodyParameters);
+                    if (again === true) root.history.replaceState(null, root.document.title, moqui.shownUrl(this.$root.getLinkPath ? this.$root.getLinkPath(url) : url));
+                    this.$root.setUrl(url, bodyParameters, undefined, again !== true);
                 }
             },
             resetForm() { this.fields = Object.assign({}, this.fieldsInitial); },
@@ -4130,16 +4132,33 @@
             if ((kind === "choice" || kind === "set") && !fields[name + "_op"]) fields[name + "_op"] = "in";
             if (kind === "text" && fields[name + "_op"] !== "empty") fields[name + "_ic"] = "Y";
         },
-        // a filter in words for its chip: the operator, left out when it goes without saying, and the values, the first two and a count
-        words(values, name, kind, texts, t) {
-            const op = this.read(values, name, kind), v = values || {}, say = t || ((text) => text);
-            const shown = (texts || []).slice(0, 2).join(", ") + ((texts || []).length > 2 ? " +" + (texts.length - 2) : "");
-            if (!op) return shown;
-            const word = say(FLOW_WORDS[op][0]).toLowerCase(), day = (value) => (kind === "date" ? String(value).slice(0, 10) : String(value));
-            if (this.valueless(op)) return word;
-            if (op === "between") return day(v[name + "_from"]) + " \u2013 " + day(v[name + "_thru"]);
-            if (kind === "number" || op === "since" || op === "until") return (op === "is" ? "" : word + " ") + day([v[name], v[name + "_from"], v[name + "_thru"]].find((value) => !flowBlank(value)));
-            return (["any", "contains", "in"].indexOf(op) >= 0 ? "" : word + " ") + shown;
+        // a filter in words, for its chip and its field in the side panel: {op, text, values, more}. op is left out when it goes without
+        // saying; the values of a choice are {value, label, color}, the first two of them, and more counts the rest
+        chip(values, name, kind, list, t) {
+            const op = this.read(values, name, kind), v = values || {}, say = t || ((text) => text), all = list || [];
+            const word = op ? say(FLOW_WORDS[op][0]).toLowerCase() : "";
+            const out = { op: ["any", "contains", "between", "in"].indexOf(op) >= 0 || (op === "is" && kind === "number") ? "" : word, text: "", values: [], more: 0 };
+            if (this.valueless(op)) return out;
+            if (kind === "date") out.text = this.dates(v, name);
+            else if (kind === "number") out.text = (op === "between" ? [v[name + "_from"], v[name + "_thru"]] : [[v[name], v[name + "_from"], v[name + "_thru"]].find((value) => !flowBlank(value))]).map(flowNumber).join(" \u2013 ");
+            else if (kind === "choice" || kind === "set") {
+                const count = this.list(v[name]).length;
+                out.values = all.slice(0, 2);
+                out.more = Math.max(count, all.length) - out.values.length;
+            } else out.text = all.map((item) => item.label).join(", ") || (flowBlank(v[name]) ? "" : String(v[name]));
+            return out;
+        },
+        // the values of a field that takes several: an array, or one text with commas
+        list(value) { return [].concat(flowBlank(value) ? [] : value).join(",").split(",").map((part) => part.trim()).filter(Boolean); },
+        // a date filter's days in words: its period by name, or its days as the person's language writes them
+        dates(values, name) {
+            const v = values || {}, period = v[name + "_period"], offset = String(v[name + "_poffset"] || "0");
+            if (!flowBlank(period)) {
+                const known = moqui.datePresets.find((preset) => preset.period === period && preset.offset === offset);
+                return known ? locText(known.label) : moqui.periodLabel(period, offset);
+            }
+            const from = v[name + "_from"], thru = v[name + "_thru"];
+            return flowBlank(from) || flowBlank(thru) ? flowDays(flowBlank(from) ? thru : from) : flowDays(from, thru);
         }
     };
     // A list's filters as a key, to tell the favorite they are (a favorite is its filters): the filter fields that have
@@ -4166,97 +4185,322 @@
     // A favorite to delete once the list is drawn with its filters in the address (it was on by its id), by the list's form id.
     const flowDeleteFind = {};
 
-    // One filter of a flowing list, in its chip's pop-up and in the side panel: its operator (each with a line that explains it), then
-    // what the operator asks for. Text, numbers and dates are drawn here; choices are the field's own widget (the slot).
-    component("m-flow-filter", {
-        name: "mFlowFilter",
-        props: { f: { type: Object, required: true }, fields: { type: Object, required: true }, op: String },
-        emits: ["op"],
-        data() { return { month: null }; },
+    // The pop-up of a flowing list's filter stays open while the list is drawn again for each change: what it holds (which filter, its
+    // values, the options read, what was typed in its search, where the cursor was) by the list's form id, for the toolbar drawn next.
+    const flowKept = {};
+    // The filters of a list in the order they were added, by its form id: a chip keeps its place as its values change.
+    const flowOrder = {};
+    // The names of the choices ticked in a list's filters, by its form id and the filter: their chips have them before the list's answer.
+    const flowNames = {};
+    const flowLocale = () => { const config = (typeof qvt !== "undefined" && qvt && qvt.config) || moqui.config || {}; return String(config.locale || "").replace("_", "-") || undefined; };
+    const flowDate = (day, options) => {
+        const at = Date.parse(String(day).slice(0, 10) + "T00:00:00Z");
+        if (isNaN(at)) return String(day);
+        try { return new Intl.DateTimeFormat(flowLocale(), Object.assign({ timeZone: "UTC" }, options)).format(new Date(at)); } catch (err) { return String(day).slice(0, 10); }
+    };
+    // a day, or the first and last of several: Dec 3, 2026, or Dec 3 – 10, 2026
+    const flowDays = (from, thru) => {
+        const options = { year: "numeric", month: "short", day: "numeric" };
+        if (!thru || String(from).slice(0, 10) === String(thru).slice(0, 10)) return flowDate(from, options);
+        try {
+            const at = (day) => new Date(Date.parse(String(day).slice(0, 10) + "T00:00:00Z"));
+            return new Intl.DateTimeFormat(flowLocale(), Object.assign({ timeZone: "UTC" }, options)).formatRange(at(from), at(thru));
+        } catch (err) { return flowDate(from, options) + " \u2013 " + flowDate(thru, options); }
+    };
+    // a number with the separators of the person's language; what is not one as it was typed
+    const flowNumber = (value) => {
+        const plain = flowBlank(value) ? null : moqui.flowOps.number(value);
+        if (!plain) return flowBlank(value) ? "\u2026" : String(value);
+        try { return new Intl.NumberFormat(flowLocale(), { maximumFractionDigits: 20 }).format(plain); } catch (err) { return plain; }
+    };
+    // the element of a filter that had the cursor, by its data-k, and where the cursor was in its text
+    const flowFocus = {
+        take(el) {
+            const at = document.activeElement;
+            if (!el || !at || !el.contains || !el.contains(at) || !at.dataset || !at.dataset.k) return null;
+            return { k: at.dataset.k, from: typeof at.selectionStart === "number" ? at.selectionStart : null, to: typeof at.selectionEnd === "number" ? at.selectionEnd : null };
+        },
+        put(el, kept) {
+            const to = el && kept ? Array.from(el.querySelectorAll("[data-k]")).find((one) => one.dataset.k === kept.k) : null;
+            if (!to) return false;
+            to.focus({ preventScroll: true });
+            if (kept.from !== null && to.setSelectionRange) { try { to.setSelectionRange(kept.from, kept.to); } catch (err) { /* a field without a text cursor */ } }
+            return true;
+        }
+    };
+
+    // The operator of a filter: its name in blue, and the list of all with a line that explains each. A choice closes this list and
+    // nothing else (separate-close-popup): the filter it is in stays open, with the cursor in its value.
+    component("m-flow-op", {
+        name: "mFlowOp",
+        props: { kind: String, required: Boolean, op: String, title: String, boxed: Boolean, clearable: Boolean, keep: Object },
+        emits: ["op", "clear", "done"],
+        // the list of operators open as the filter was drawn again is open after it
+        data() { return { shown: !!(this.keep && this.keep.ops), chose: false }; },
+        beforeUnmount() { if (this.keep) this.keep.ops = this.shown; },
         template:
-            '<div class="m-flow-filter" role="group" :aria-label="f.title">' +
-                '<div v-if="f.ops" class="m-flow-opline"><span class="m-flow-muted-text">{{t(\'Operator\')}}</span>' +
-                    '<q-btn flat dense no-caps color="primary" icon-right="expand_more" class="m-flow-op" :label="t(current.label)" :aria-label="t(\'Operator\') + \': \' + t(current.label)">' +
-                        '<q-menu class="m-flow-menu m-flow-opmenu" anchor="bottom left" self="top left" auto-close><q-list class="m-flow-oplist">' +
-                            '<q-item v-for="item in list" :key="item.id" clickable :active="item.id === op" active-class="m-flow-op-on" :aria-current="item.id === op ? \'true\' : null" @click="$emit(\'op\', item.id)">' +
-                                '<q-item-section><q-item-label>{{t(item.label)}}</q-item-label><q-item-label caption>{{t(item.note)}}</q-item-label></q-item-section></q-item>' +
-                        '</q-list></q-menu></q-btn></div>' +
-                '<div v-if="valueless" class="m-flow-op-note" role="status">{{t(current.note)}}</div>' +
-                '<q-input v-else-if="f.ops && f.kind === \'text\'" dense outlined autofocus v-model="fields[f.name]" :aria-label="f.title" :placeholder="t(current.label)" autocomplete="off" class="m-flow-value"></q-input>' +
-                '<div v-else-if="f.ops && f.kind === \'number\'" class="m-flow-numbers">' +
-                    '<q-input v-for="(part, at) in numberParts" :key="part" dense outlined :autofocus="!at" inputmode="decimal" v-model="fields[f.name + part]" class="m-flow-value"' +
-                        ' :aria-label="f.title + (numberParts.length > 1 ? \' \' + t(at ? \'to\' : \'From\') : \'\')" :placeholder="numberParts.length > 1 ? t(at ? \'to\' : \'From\') : \'\'" :error="!!fault" hide-bottom-space autocomplete="off"></q-input>' +
-                    '<div v-if="fault" class="m-flow-fault" role="alert">{{t(fault)}}</div></div>' +
-                '<div v-else-if="f.ops && f.kind === \'date\'" class="m-date-presets row no-wrap">' +
-                    '<q-list dense class="m-date-presets-list"><q-item v-for="preset in presets" :key="preset.label" clickable dense :active="presetOn(preset)" active-class="m-date-presets-on" @click="choosePreset(preset)">' +
-                        '<q-item-section>{{t(preset.label)}}</q-item-section></q-item></q-list>' +
-                    '<div class="m-date-presets-cal column">' +
-                        '<q-date :key="oneDay ? \'day\' : \'range\'" :model-value="dateValue" @update:model-value="chooseDate" :range="!oneDay" minimal mask="YYYY-MM-DD" class="m-date-presets-date"></q-date>' +
-                        '<div class="m-date-presets-range" role="status">{{dateText}}</div></div></div>' +
-                '<slot v-else></slot>' +
+            '<div class="m-flow-opline" :class="{\'m-flow-opline--boxed\': boxed}">' +
+                '<span v-if="!boxed" class="m-flow-op-word" aria-hidden="true">{{t(\'Operator\')}}:</span>' +
+                '<button type="button" class="m-flow-op" data-k="op" aria-haspopup="listbox" :aria-expanded="shown ? \'true\' : \'false\'" :aria-label="title + \', \' + t(\'Operator\') + \': \' + t(current.label)" @keydown.down.prevent="shown = true">' +
+                    '<span class="m-flow-op-name">{{t(current.label)}}</span><q-icon name="expand_more" size="18px" class="m-flow-op-arrow" aria-hidden="true"></q-icon>' +
+                    '<q-menu v-model="shown" separate-close-popup no-route-dismiss class="m-flow-menu m-flow-opmenu" anchor="bottom left" self="top left" :offset="[0, 6]" @hide="hidden">' +
+                        '<div class="m-flow-oplist" role="listbox" :aria-label="t(\'Operator\')" @keydown.down.prevent="step($event, 1)" @keydown.up.prevent="step($event, -1)">' +
+                            '<button v-for="item in list" :key="item.id" type="button" role="option" tabindex="-1" class="m-flow-opt" :class="{\'m-flow-opt--on\': item.id === op}" :data-op="item.id"' +
+                                    ' :aria-selected="item.id === op ? \'true\' : \'false\'" :data-autofocus="item.id === op ? \'\' : null" @click.stop="choose(item.id)">' +
+                                '<span class="m-flow-opt-name">{{t(item.label)}}</span><span class="m-flow-opt-note">{{t(item.note)}}</span></button>' +
+                        '</div></q-menu></button>' +
+                '<q-space></q-space>' +
+                '<button v-if="clearable" type="button" class="m-flow-clear" @click="$emit(\'clear\')">{{t(\'Clear\')}}</button>' +
             '</div>',
         computed: {
-            list() { return moqui.flowOps.of(this.f.kind, this.f.required); },
-            current() { return this.list.find((item) => item.id === this.op) || moqui.flowOps.of(this.f.kind).find((item) => item.id === this.op) || this.list[0] || { label: "", note: "" }; },
-            valueless() { return !!this.f.ops && moqui.flowOps.valueless(this.op); },
-            numberParts() { return ({ is: [""], atLeast: ["_from"], atMost: ["_thru"] })[this.op] || ["_from", "_thru"]; },
-            fault() { return moqui.flowOps.numberFault(this.fields, this.f.name); },
-            presets() { return moqui.datePresets.filter((preset) => preset.period); },
-            oneDay() { return this.op === "since" || this.op === "until"; },
-            days() {
-                const part = (key) => this.fields[this.f.name + key], day = (value) => (/^\d{4}-\d\d-\d\d/.test(String(value || "")) ? String(value).slice(0, 10) : null);
-                return part("_period") ? moqui.periodRange(part("_period"), part("_poffset") || "0", part("_pdate")) || [null, null] : [day(part("_from")), day(part("_thru"))];
-            },
-            dateValue() {
-                const [from, thru] = this.days;
-                if (this.oneDay) return this.op === "since" ? from : thru;
-                return from && thru ? (from === thru ? from : { from, to: thru }) : from || thru;
-            },
-            dateText() {
-                const [from, thru] = this.days;
-                if (!from && !thru) return this.t(this.oneDay ? "Choose a day" : "Choose a period, or the first and last day");
-                if (this.oneDay) return this.t(this.current.label) + " " + (from || thru);
-                return from === thru ? from : (from || "") + " \u2013 " + (thru || "");
-            }
+            list() { return moqui.flowOps.of(this.kind, this.required); },
+            current() { return this.list.find((item) => item.id === this.op) || moqui.flowOps.of(this.kind).find((item) => item.id === this.op) || this.list[0] || { label: "", note: "" }; }
         },
         methods: {
             t: flowT,
-            presetOn(preset) { return this.fields[this.f.name + "_period"] === preset.period && String(this.fields[this.f.name + "_poffset"] || "0") === preset.offset; },
-            put(values) { const name = this.f.name; moqui.flowOps.clear(this.fields, name); Object.keys(values).forEach((part) => { this.fields[name + part] = values[part]; }); },
-            // a named period is the operator In, days of the calendar Between: the operator follows what was chosen
-            choosePreset(preset) { this.put({ _period: preset.period, _poffset: preset.offset }); this.$emit("op", "in", true); },
-            chooseDate(value) {
-                if (!value) { this.put({}); return; }
-                if (this.oneDay) { this.put({ [this.op === "since" ? "_from" : "_thru"]: value }); return; }
-                this.put(typeof value === "string" ? { _from: value, _thru: value } : { _from: value.from, _thru: value.to });
-                this.$emit("op", "between", true);
+            choose(id) { this.chose = true; this.shown = false; if (id !== this.op) this.$emit("op", id); },
+            // the list gone and an operator chosen: on to the value
+            hidden() { if (this.chose) this.$emit("done"); this.chose = false; },
+            step(event, by) {
+                const all = Array.from(event.currentTarget.querySelectorAll(".m-flow-opt")), at = all.indexOf(document.activeElement);
+                if (all.length) all[(at + by + all.length) % all.length].focus();
             }
         }
     });
 
+    // The days of a date filter: quick choices beside a calendar of two months (one on a phone), in which a click is a day and a second
+    // click the last of a range. A title goes to the months and the years, the arrow keys go from day to day.
+    component("m-flow-date", {
+        name: "mFlowDate",
+        props: { fields: { type: Object, required: true }, name: { type: String, required: true }, op: { type: String, default: "in" }, title: String, keep: Object },
+        emits: ["op"],
+        data() {
+            const kept = (this.keep && this.keep.date) || {};
+            return { left: kept.left || "", view: kept.view || "days", first: kept.first || null, hover: null, at: null, pageYear: kept.pageYear || 0 };
+        },
+        template:
+            '<div class="m-flow-date">' +
+                '<div class="m-date-presets-list" role="group" :aria-label="t(\'Quick choices\')">' +
+                    '<button v-for="preset in presets" :key="preset.label" type="button" class="m-date-preset" :class="{\'m-date-presets-on\': presetOn(preset)}" :aria-pressed="presetOn(preset) ? \'true\' : \'false\'" :data-k="\'p:\' + preset.label" @click="choosePreset(preset)">{{t(preset.label)}}</button></div>' +
+                '<div class="m-dcal">' +
+                    '<div v-if="view === \'days\'" class="m-dcal-months" @mouseleave="hover = null" @keydown="onKey">' +
+                        '<div v-for="(month, index) in months" :key="month.key" class="m-dcal-month">' +
+                            '<div class="m-dcal-head">' +
+                                '<button type="button" class="m-dcal-nav" :class="{\'m-dcal-nav--none\': index}" :disabled="!!index" :aria-label="t(\'Previous month\')" @click="turn(-1)"><q-icon name="chevron_left" size="20px"></q-icon></button>' +
+                                '<button type="button" class="m-dcal-title" :aria-label="month.title + \', \' + t(\'Choose a month\')" @click="pickMonths(month.key)">{{month.title}}</button>' +
+                                '<button type="button" class="m-dcal-nav" :class="{\'m-dcal-nav--none\': index < months.length - 1}" :disabled="index < months.length - 1" :aria-label="t(\'Next month\')" @click="turn(1)"><q-icon name="chevron_right" size="20px"></q-icon></button></div>' +
+                            '<div class="m-dcal-week" aria-hidden="true"><span v-for="day in weekDays" :key="day">{{day}}</span></div>' +
+                            '<div class="m-dcal-days"><template v-for="(cell, cellAt) in month.cells" :key="cellAt"><span v-if="!cell" class="m-dcal-gap"></span>' +
+                                '<button v-else type="button" class="m-dcal-day" :class="cell.look" :data-k="\'d:\' + cell.day" :tabindex="cell.day === tabDay ? 0 : -1" :aria-label="cell.full" :aria-pressed="cell.on ? \'true\' : \'false\'"' +
+                                    ' @mouseenter="hover = cell.day" @click="choose(cell.day)"><span>{{cell.n}}</span></button></template></div>' +
+                        '</div></div>' +
+                    '<div v-else class="m-dcal-pick">' +
+                        '<div class="m-dcal-head"><button type="button" class="m-dcal-nav" :aria-label="t(\'Earlier\')" @click="pageYear -= view === \'years\' ? 12 : 1"><q-icon name="chevron_left" size="20px"></q-icon></button>' +
+                            '<button type="button" class="m-dcal-title" @click="view = view === \'months\' ? \'years\' : \'months\'">{{view === \'months\' ? pageYear : years[0] + \' \u2013 \' + years[11]}}</button>' +
+                            '<button type="button" class="m-dcal-nav" :aria-label="t(\'Later\')" @click="pageYear += view === \'years\' ? 12 : 1"><q-icon name="chevron_right" size="20px"></q-icon></button></div>' +
+                        '<div class="m-dcal-grid"><template v-if="view === \'months\'"><button v-for="(text, index) in monthNames" :key="text" type="button" class="m-dcal-cell" :class="{\'m-dcal-cell--on\': monthKey(pageYear, index) === left}" @click="goTo(monthKey(pageYear, index))">{{text}}</button></template>' +
+                            '<template v-else><button v-for="year in years" :key="year" type="button" class="m-dcal-cell" :class="{\'m-dcal-cell--on\': year === pageYear}" @click="pageYear = year; view = \'months\'">{{year}}</button></template></div>' +
+                    '</div>' +
+                    '<div class="m-dcal-foot" role="status">{{words}}</div>' +
+                '</div></div>',
+        computed: {
+            presets() { return moqui.datePresets.filter((preset) => preset.period); },
+            oneDay() { return this.op === "since" || this.op === "until"; },
+            today() { return moqui.l10n && moqui.l10n.dayKey ? moqui.l10n.dayKey(Date.now()) : new Date().toISOString().slice(0, 10); },
+            // the first and last day as the filter has them, a period's too
+            days() {
+                const part = (key) => this.fields[this.name + key], day = (value) => (/^\d{4}-\d\d-\d\d/.test(String(value || "")) ? String(value).slice(0, 10) : null);
+                return part("_period") ? moqui.periodRange(part("_period"), part("_poffset") || "0", part("_pdate")) || [null, null] : [day(part("_from")), day(part("_thru"))];
+            },
+            // with the first day chosen and the pointer over another: the range a click would give
+            shown() { return this.first && this.hover && !this.oneDay ? [this.first, this.hover].sort() : this.days; },
+            firstWeekday() { const date = this.$q && this.$q.lang && this.$q.lang.date; return date && date.firstDayOfWeek !== undefined ? Number(date.firstDayOfWeek) : 0; },
+            weekDays() { return [0, 1, 2, 3, 4, 5, 6].map((n) => flowDate("2026-02-0" + (1 + (n + this.firstWeekday) % 7), { weekday: "short" })); },
+            monthNames() { return Array.from({ length: 12 }, (none, n) => flowDate(this.monthKey(2026, n) + "-01", { month: "short" })); },
+            years() { const start = this.pageYear - ((this.pageYear % 12) + 12) % 12; return Array.from({ length: 12 }, (none, n) => start + n); },
+            wide() { return !this.$q || !this.$q.screen || this.$q.screen.width >= 760; },
+            months() { return (this.wide ? [this.left, this.add(this.left, 1)] : [this.left]).map((key) => this.month(key)); },
+            // the one day the tab key stops at
+            tabDay() {
+                const days = [].concat(...this.months.map((month) => month.cells.filter(Boolean).map((cell) => cell.day)));
+                return [this.at, this.days[0], this.days[1], this.today].find((day) => day && days.indexOf(day) >= 0) || days[0];
+            },
+            words() {
+                const [from, thru] = this.days;
+                if (this.first && !this.oneDay) return flowDays(this.first) + " \u2013 " + this.t("choose the last day");
+                if (!from && !thru) return this.t(this.oneDay ? "Choose a day" : "Choose a period, or the first and last day");
+                return from && thru ? flowDays(from, thru) : flowDays(from || thru);
+            }
+        },
+        watch: { op(now) { if (now !== "between") this.first = null; } },
+        methods: {
+            t: flowT,
+            monthKey(year, index) { return String(year).padStart(4, "0") + "-" + String(index + 1).padStart(2, "0"); },
+            add(key, by) { const at = new Date(Date.parse(key + "-01T00:00:00Z")); at.setUTCMonth(at.getUTCMonth() + by); return at.toISOString().slice(0, 7); },
+            month(key) {
+                const start = Date.parse(key + "-01T00:00:00Z"), count = (Date.parse(this.add(key, 1) + "-01T00:00:00Z") - start) / 86400000;
+                const cells = Array.from({ length: (new Date(start).getUTCDay() - this.firstWeekday + 7) % 7 }, () => null), [from, thru] = this.shown;
+                for (let n = 1; n <= count; n++) {
+                    const day = key + "-" + String(n).padStart(2, "0"), end = day === from || day === thru, range = !!from && !!thru && from !== thru;
+                    cells.push({ day, n, on: end, full: flowDate(day, { weekday: "long", year: "numeric", month: "long", day: "numeric" }), look: { "m-dcal-day--on": end, "m-dcal-day--in": range && day > from && day < thru,
+                        "m-dcal-day--from": range && day === from, "m-dcal-day--thru": range && day === thru, "m-dcal-day--today": day === this.today } });
+                }
+                while (cells.length < 42) cells.push(null);
+                return { key, title: flowDate(key + "-01", { month: "long", year: "numeric" }), cells };
+            },
+            // the months that show the filter's days; with none, this month and the one before it, since lists mostly look back
+            home() {
+                const day = this.days[0] || this.days[1];
+                if (!day) return this.wide ? this.add(this.today.slice(0, 7), -1) : this.today.slice(0, 7);
+                return day.slice(0, 7);
+            },
+            turn(by) { this.left = this.add(this.left, by); this.at = null; },
+            pickMonths(key) { this.pageYear = Number(key.slice(0, 4)); this.view = "months"; this.toTitle(); },
+            // the title that was pressed went with the days: the cursor goes on in what took their place
+            toTitle() { this.$nextTick(() => { const title = this.$el.querySelector(".m-dcal-title"); if (title) title.focus({ preventScroll: true }); }); },
+            goTo(key) { this.left = key; this.at = null; this.view = "days"; this.toTitle(); },
+            put(values) { moqui.flowOps.clear(this.fields, this.name); Object.keys(values).forEach((part) => { this.fields[this.name + part] = values[part]; }); },
+            presetOn(preset) { return this.fields[this.name + "_period"] === preset.period && String(this.fields[this.name + "_poffset"] || "0") === preset.offset; },
+            // a named period is the operator In, days of the calendar Between: the operator follows what was chosen
+            choosePreset(preset) {
+                this.first = null;
+                this.put({ _period: preset.period, _poffset: preset.offset });
+                this.$emit("op", "in", true);
+                const day = this.days[0], last = this.wide ? this.add(this.left, 1) : this.left;
+                if (day && (day.slice(0, 7) < this.left || day.slice(0, 7) > last)) this.left = day.slice(0, 7);
+            },
+            choose(day) {
+                this.at = day;
+                if (this.oneDay) { this.put({ [this.op === "since" ? "_from" : "_thru"]: day }); return; }
+                if (this.first) {
+                    const [from, thru] = [this.first, day].sort();
+                    this.first = null;
+                    this.put({ _from: from, _thru: thru });
+                } else { this.first = day; this.put({ _from: day, _thru: day }); }
+                this.$emit("op", "between", true);
+            },
+            onKey(event) {
+                const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key], k = event.target && event.target.dataset ? event.target.dataset.k || "" : "";
+                const months = { PageUp: -1, PageDown: 1 }[event.key];
+                if ((!by && !months) || k.indexOf("d:") !== 0) return;
+                event.preventDefault();
+                const day = k.slice(2);
+                let to;
+                if (by) to = new Date(Date.parse(day + "T00:00:00Z") + by * 86400000).toISOString().slice(0, 10);
+                else { const month = this.add(day.slice(0, 7), months), last = new Date(Date.parse(this.add(month, 1) + "-01T00:00:00Z") - 86400000).toISOString().slice(0, 10); to = [month + day.slice(7), last].sort()[0]; }
+                const last = this.wide ? this.add(this.left, 1) : this.left;
+                if (to.slice(0, 7) < this.left) this.left = to.slice(0, 7);
+                else if (to.slice(0, 7) > last) this.left = this.wide ? this.add(to.slice(0, 7), -1) : to.slice(0, 7);
+                this.at = to;
+                if (this.first) this.hover = to;
+                this.$nextTick(() => flowFocus.put(this.$el, { k: "d:" + to, from: null }));
+            }
+        },
+        created() { if (!this.left) this.left = this.home(); },
+        beforeUnmount() { if (this.keep) this.keep.date = { left: this.left, first: this.first, view: this.view, pageYear: this.pageYear }; }
+    });
+
+    // One filter of a flowing list, in its chip's pop-up and (panel) in the side panel: its operator, then what the operator asks for.
+    // Text, numbers and dates are drawn here; choices are the field's own widget (the slot). A list to tick (m-drop-down) draws the
+    // operator itself, between its search and its options (hosted). It is what mFlowPop injects in the widgets of the slot.
+    component("m-flow-filter", {
+        name: "mFlowFilter",
+        props: { f: { type: Object, required: true }, fields: { type: Object, required: true }, op: String, panel: Boolean, keep: Object, names: Object },
+        emits: ["op", "clear", "sized"],
+        provide() { return { mFlowPop: this }; },
+        data() { return { hosted: false, said: "" }; },
+        template:
+            '<div class="m-flow-filter" :class="[\'m-flow-filter--\' + f.kind, panel ? \'m-flow-filter--panel\' : \'\']" role="group" :aria-label="f.title">' +
+                '<m-flow-op v-if="f.ops && !hosted" v-bind="opProps" @op="setOp" @clear="$emit(\'clear\')" @done="focusValue"></m-flow-op>' +
+                '<div v-if="valueless" class="m-flow-op-note" role="status">{{t(note)}}</div>' +
+                '<div v-else-if="f.ops && f.kind === \'text\'" class="m-flow-value"><q-input dense outlined v-model="fields[f.name]" data-k="in" :aria-label="f.title" :placeholder="t(\'Type a text\')" autocomplete="off"></q-input></div>' +
+                '<div v-else-if="f.ops && f.kind === \'number\'" class="m-flow-value m-flow-numbers">' +
+                    '<template v-for="(part, at) in numberParts" :key="part"><span v-if="at" class="m-flow-numbers-dash" aria-hidden="true">\u2013</span>' +
+                        '<q-input dense outlined inputmode="decimal" v-model="fields[f.name + part]" :data-k="\'in\' + part" :error="!!said" hide-bottom-space no-error-icon autocomplete="off"' +
+                            ' :aria-label="f.title + (numberParts.length > 1 ? \' \' + t(at ? \'to\' : \'From\') : \'\')" :placeholder="numberParts.length > 1 ? t(at ? \'To\' : \'From\') : \'0\'"></q-input></template>' +
+                    '<div v-if="said" class="m-flow-fault" role="alert">{{t(said)}}</div></div>' +
+                '<div v-else-if="f.ops && f.kind === \'date\'" class="m-flow-value">' +
+                    '<button v-if="panel" type="button" class="m-flow-datebtn" :aria-label="f.title + \', \' + (dateText || t(\'Choose the days\'))"><q-icon name="sym_o_calendar_today" size="18px"></q-icon><span :class="{\'m-flow-muted-text\': !dateText}">{{dateText || t(\'Choose the days\')}}</span>' +
+                        '<q-menu class="m-flow-menu m-flow-datepop" separate-close-popup anchor="bottom left" self="top left" :offset="[0, 6]" @click.stop><m-flow-date :fields="fields" :name="f.name" :op="op" :title="f.title" @op="setOp"></m-flow-date></q-menu></button>' +
+                    '<m-flow-date v-else :fields="fields" :name="f.name" :op="op" :title="f.title" :keep="keep" @op="setOp"></m-flow-date></div>' +
+                '<div v-else class="m-flow-value m-flow-slot"><slot></slot></div>' +
+            '</div>',
+        computed: {
+            opProps() { return { kind: this.f.kind, required: !!this.f.required, op: this.op, title: this.f.title, boxed: this.panel, clearable: !this.panel && moqui.flowOps.filled(this.fields, this.f.name), keep: this.keep }; },
+            hasOps() { return !!this.f.ops; },
+            valueless() { return !!this.f.ops && moqui.flowOps.valueless(this.op); },
+            note() { const item = moqui.flowOps.of(this.f.kind).find((one) => one.id === this.op); return item ? item.note : ""; },
+            numberParts() { return ({ is: [""], atLeast: ["_from"], atMost: ["_thru"] })[this.op] || ["_from", "_thru"]; },
+            fault() { return this.f.kind === "number" ? moqui.flowOps.numberFault(this.fields, this.f.name) : ""; },
+            dateText() { return moqui.flowOps.filled(this.fields, this.f.name) ? moqui.flowOps.dates(this.fields, this.f.name) : ""; }
+        },
+        watch: {
+            // said after a pause: 1 on the way to 1000 is no fault yet
+            fault: { immediate: true, handler(now) { clearTimeout(this.faultTimer); if (!now) this.said = ""; else this.faultTimer = setTimeout(() => { this.said = now; }, 900); } }
+        },
+        methods: {
+            t: flowT,
+            setOp(op, kept) { this.$emit("op", op, kept === true); },
+            clear() { this.$emit("clear"); },
+            learn(options) { if (this.names) (options || []).forEach((option) => { this.names[option.value] = { value: String(option.value), label: option.label, color: option.color }; }); },
+            // the cursor to where the value is entered
+            focusValue() {
+                this.$nextTick(() => {
+                    const el = this.$el && this.$el.querySelector ? this.$el : null;
+                    const to = el && (el.querySelector(".m-flow-value input:not([type=hidden])") || el.querySelector(".m-select-list-item") || el.querySelector(".m-dcal-day[tabindex='0']") || el.querySelector(".m-flow-datebtn") || el.querySelector(".m-flow-op"));
+                    if (to) to.focus({ preventScroll: true });
+                });
+            }
+        },
+        mounted() {
+            if (this.panel) return;
+            // its options come after it is shown: the pop-up is placed again for its new size
+            if (typeof ResizeObserver !== "undefined") { this.sizes = new ResizeObserver(() => this.$emit("sized")); this.sizes.observe(this.$el); }
+            const kept = this.keep && this.keep.focus;
+            if (this.keep) this.keep.focus = null;
+            if (this.keep && this.keep.ops) this.keep.ops = false;
+            else if (!kept) this.focusValue();
+            else this.$nextTick(() => flowFocus.put(this.$el, kept));
+        },
+        beforeUnmount() {
+            clearTimeout(this.faultTimer);
+            if (this.sizes) this.sizes.disconnect();
+            if (!this.panel && this.keep) this.keep.focus = flowFocus.take(this.$el);
+        }
+    });
+
     // The toolbar of a flowing list, inside the list's find form (m-form-link, injected as mForm): Favorites (the saved finds),
-    // the active filters as chips, each with its pop-up, Edit (a side panel with every filter), Filter (the menu of the find
-    // fields), the screen's own choices first (a container with the m-list-lead style before the list, such as a Group by),
+    // the active filters as chips, each with its pop-up, whose changes go to the list at once, Edit (a side panel with every filter,
+    // applied together), Filter (the menu of the find fields), the screen's own choices first (a container with the m-list-lead style before the list, such as a Group by),
     // and on the right the screen's buttons (a container with the m-list-actions style before the list), export,
     // print and the search box. The find fields are the slots f_<field name>, drawn in a chip's pop-up and in the side panel.
     component("m-flow-toolbar", {
         name: "mFlowToolbar",
         inject: { mForm: { default: null } },
-        // a date filter in a chip shows its quick choices and a range calendar (m-date-period)
-        provide() { return { mFlowPop: true }; },
         props: { formId: String, filters: { type: Array, default: () => [] }, searchField: String, searchOp: Object, searchLabel: String,
             finds: Object, exports: { type: Array, default: () => [] }, resetFields: Object, activeFind: Boolean },
         data() {
             const typed = this.searchField ? flowSearchState[this.formId] : null;
             // a search field with another operator than contains is a filter with its own chip, and the box is empty
-            const current = this.mForm && this.searchField && moqui.flowOps.read(this.mForm.fields, this.searchField, "text") === "contains" ? String(this.mForm.fields[this.searchField] || "") : "";
-            return { search: typed && Date.now() - typed.at < 5000 ? typed.value : current, open: null, pending: null, snapshot: null, applying: false,
-                drawer: false, panel: "edit", editItem: null, renaming: false, favShare: false, postMessage: "",
-                drawerRows: [], filterQuery: "", addQuery: "", favName: "", queued: null, picked: {}, cancelling: false };
+            const current = this.mForm && this.searchField && moqui.flowOps.read(this.mForm.fields, this.searchField, "text") === "contains" && !this.searchChip() ? String(this.mForm.fields[this.searchField] || "") : "";
+            // what was open as the last toolbar went, when this is the list it asked for
+            const last = flowKept[this.formId];
+            delete flowKept[this.formId];
+            const back = last && Date.now() - last.at < 15000 && last.url === (this.$root && this.$root.currentLinkUrl) ? last : null;
+            const named = (name) => (name ? this.filters.find((f) => f.name === name) : null) || null;
+            const open = back ? named(back.open) : null, drawer = back && back.drawer;
+            this.unsent = back ? { open: open ? open.name : null, values: back.values, fields: drawer ? drawer.fields : null } : null;
+            return { search: typed && Date.now() - typed.at < 5000 ? typed.value : current, open: open ? open.name : null, pending: open && !this.isOn(open) ? open.name : null, snapshot: null, applying: false,
+                drawer: !!drawer, panel: drawer ? drawer.panel : "edit", editItem: null, renaming: false, favShare: !!drawer && drawer.favShare, postMessage: "",
+                drawerRows: drawer ? drawer.rows.map(named).filter(Boolean) : [], filterQuery: back ? back.filterQuery : "", addQuery: "", favName: drawer ? drawer.favName : "", queued: null,
+                picked: back ? back.picked : {}, session: open ? back.session : null, menuOpen: !!back && back.menuOpen, back: !!back, focusChip: back ? back.focusChip : null };
         },
         computed: {
-            active() { return this.filters.filter((f) => this.isOn(f)); },
-            chips() { return this.pending && !this.isOn(this.pending) ? this.active.concat([this.pending]) : this.active; },
+            active() { return this.inOrder(this.filters.filter((f) => this.isOn(f))); },
+            chips() { return this.inOrder(this.filters.filter((f) => f.name === this.pending || f.name === this.open || this.isOn(f))); },
+            shownChips() { return this.chips.map((f) => ({ f, chip: this.isOn(f) ? this.chipOf(f) : { op: "", text: "", values: [], more: 0 } }));
+            },
+            openKey() { return this.open ? this.open + "|" + this.keyOf(this.fields(), this.open) : ""; },
             menuFilters() {
                 const q = this.filterQuery.trim().toLowerCase();
                 return this.filters.filter((f) => !q || String(f.title).toLowerCase().indexOf(q) >= 0);
@@ -4284,6 +4528,7 @@
             },
             hasDefault() { return !!(this.finds && this.finds.items.some((item) => item.isDefault)); }
         },
+        watch: { openKey() { const f = this.open ? this.filterOf(this.open) : null; if (f) this.liveSoon(f); } },
         template:
             '<div class="m-flow-toolbar">' +
             '<div class="m-flow-left">' +
@@ -4306,20 +4551,23 @@
                                 '</q-list></q-menu></q-btn>' +
                         '</div>' +
                     '</div></q-menu></q-btn>' +
-                // the filters that are on, and the one being added
-                '<div v-for="f in chips" :key="f.name" class="m-flow-chip" :class="{\'m-flow-chip-open\': open === f.name, \'m-flow-chip-new\': !isOn(f)}">' +
-                    '<button type="button" :ref="(el) => chipRef(f, el)" class="m-flow-chip-label" :title="chipFull(f)" :aria-label="chipFull(f)" aria-haspopup="dialog" :aria-expanded="open === f.name ? \'true\' : \'false\'" @click="openChip(f)"><span class="m-flow-chip-title">{{f.title}}<template v-if="isOn(f)">:</template></span> {{chipText(f)}}</button>' +
-                    '<button type="button" class="m-flow-chip-x" :aria-label="t(\'Remove filter\') + \' \' + f.title" @click="removeFilter(f)"><q-icon name="close" size="16px"></q-icon></button>' +
-                    '<q-menu :model-value="open === f.name" @update:model-value="(shown) => { if (!shown) leaveChip(f); }" no-parent-event class="m-flow-menu m-flow-pop" anchor="bottom left" self="top left" :offset="[0, 6]">' +
-                        '<div class="m-flow-pop-body" @keydown.esc="cancelling = true" @keyup.enter="enterApply"><m-flow-filter :f="f" :fields="fields()" :op="opOf(f)" @op="(op, kept) => setOp(f, op, kept)"><slot :name="\'f_\' + f.name"></slot></m-flow-filter>' +
-                        '<div class="m-flow-pop-actions"><q-btn unelevated no-caps color="primary" :label="t(\'Apply\')" :disable="faulty" @click="apply"></q-btn><q-btn outline no-caps color="primary" :label="t(\'Cancel\')" @click="closeChip(f)"></q-btn></div></div>' +
+                // the filters that are on, and the one being added: a chip with the filter's name, its operator and its values, each with its x
+                '<div v-for="{ f, chip } in shownChips" :key="f.name" class="m-flow-chip" :class="{\'m-flow-chip-open\': open === f.name, \'m-flow-chip-new\': !isOn(f)}" :data-filter="f.name" @click="toggleChip(f)">' +
+                    '<button type="button" :ref="(el) => chipRef(f, el)" class="m-flow-chip-label" :title="chipFull(f)" :aria-label="chipFull(f)" aria-haspopup="dialog" :aria-expanded="open === f.name ? \'true\' : \'false\'">' +
+                        '<span class="m-flow-chip-title">{{f.title}}:</span><span v-if="chip.op" class="m-flow-chip-op">{{chip.op}}</span><span v-if="chip.text" class="m-flow-chip-text">{{chip.text}}</span><span v-if="!isOn(f)" class="m-flow-chip-op">\u2026</span></button>' +
+                    '<span v-for="item in chip.values" :key="item.value" class="m-flow-pill" :class="item.color ? \'m-flow-pill--color bg-\' + item.color : \'\'"><m-avatar v-if="f.look === \'people\'" :name="item.label" size="18px" class="m-flow-pill-avatar"></m-avatar><span class="m-flow-pill-text">{{item.label}}</span>' +
+                        '<button type="button" class="m-flow-pill-x" :aria-label="t(\'Remove\') + \' \' + item.label" @click.stop="removeValue(f, item.value)"><q-icon name="close" size="12px"></q-icon></button></span>' +
+                    '<span v-if="chip.more > 0" class="m-flow-chip-more">+{{chip.more}}</span>' +
+                    '<button type="button" class="m-flow-chip-x" :aria-label="t(\'Remove filter\') + \' \' + f.title" @click.stop="removeFilter(f)"><q-icon name="close" size="16px"></q-icon></button>' +
+                    '<q-menu :ref="popRef" :model-value="open === f.name" @update:model-value="(shown) => { if (!shown) leaveChip(f); }" @escape-key="byKey = true" no-parent-event no-route-dismiss class="m-flow-menu m-flow-pop" anchor="bottom left" self="top left" :offset="[0, 6]" :transition-duration="back ? 0 : 150">' +
+                        '<div class="m-flow-pop-body" @keydown.enter="enterDone"><m-flow-filter :key="f.name + (session ? session.id : \'\')" :f="f" :fields="fields()" :op="opOf(f)" :keep="session" :names="namesOf(f)" @sized="place" @op="(op, kept) => setOp(f, op, kept)" @clear="clearValue(f)"><slot :name="\'f_\' + f.name"></slot></m-flow-filter></div>' +
                     '</q-menu>' +
                 '</div>' +
                 '<q-btn v-if="active.length" flat no-caps class="m-flow-tbtn" icon="sym_o_edit" :label="t(\'Edit\')" @click="openDrawer"></q-btn>' +
                 '<q-btn v-if="filters.length" flat no-caps class="m-flow-tbtn" icon="sym_o_filter_list" :label="t(\'Filter\')" icon-right="expand_more">' +
-                    '<q-menu class="m-flow-menu m-flow-filtermenu" anchor="bottom left" self="top left" :offset="[0, 6]" @show="filterQuery = \'\'" @hide="openQueued"><div class="m-flow-menu-body">' +
-                        '<q-input dense outlined autofocus v-model="filterQuery" :placeholder="t(\'Search\')" class="m-flow-menu-search"><template v-slot:prepend><q-icon name="search" size="18px"></q-icon></template></q-input>' +
-                        '<q-list dense class="m-flow-filterlist"><q-item v-for="f in menuFilters" :key="f.name" clickable v-close-popup @click="addFilter(f)">' +
+                    '<q-menu class="m-flow-menu m-flow-filtermenu" v-model="menuOpen" no-route-dismiss anchor="bottom left" self="top left" :offset="[0, 6]" :transition-duration="back ? 0 : 150" @hide="filterQuery = \'\'; openQueued()"><div class="m-flow-menu-body">' +
+                        '<q-input dense borderless autofocus v-model="filterQuery" :placeholder="t(\'Search\')" :aria-label="t(\'Search\')" class="m-flow-menu-search" @keydown.enter.prevent="addFirst"><template v-slot:prepend><q-icon name="search" size="18px"></q-icon></template></q-input>' +
+                        '<q-list dense class="m-flow-filterlist"><q-item v-for="f in menuFilters" :key="f.name" clickable @click="addFilter(f)">' +
                             '<q-item-section avatar class="m-flow-kind"><q-icon :name="kindIcon(f)" size="18px"></q-icon></q-item-section><q-item-section>{{f.title}}</q-item-section><q-item-section v-if="isOn(f)" side><q-icon name="check" size="16px" color="primary"></q-icon></q-item-section></q-item>' +
                         '<q-item v-if="!menuFilters.length"><q-item-section class="m-flow-muted">{{t(\'No field by that name\')}}</q-item-section></q-item></q-list>' +
                     '</div></q-menu></q-btn>' +
@@ -4338,7 +4586,7 @@
                     '<template v-slot:append><q-icon v-if="search" name="close" size="18px" class="cursor-pointer" :aria-label="t(\'Clear search\')" @click="search = \'\'; searchNow()"></q-icon></template></q-input>' +
             '</div>' +
             // the side panel: Add to favorites, or Edit (the favorite the filters are, else Edit filter)
-            '<q-dialog v-model="drawer" position="right" full-height class="m-flow-drawer" @hide="drawerHidden"><q-card class="m-flow-drawer-card m-flow-drawer-filter">' +
+            '<q-dialog v-model="drawer" position="right" full-height class="m-flow-drawer" :transition-duration="back ? 0 : 200" @hide="drawerHidden"><q-card class="m-flow-drawer-card m-flow-drawer-filter">' +
                 '<template v-if="panel === \'save\'">' +
                     '<div class="m-flow-drawer-head"><span class="m-flow-drawer-title">{{t(\'Add to favorites\')}}</span><q-space></q-space>' +
                         '<q-btn flat no-caps dense color="primary" icon="sym_o_edit" :label="t(\'Edit\')" class="m-flow-head-link" @click="panel = \'edit\'"></q-btn>' +
@@ -4361,18 +4609,18 @@
                         '</template>' +
                         '<template v-else><span class="m-flow-drawer-title">{{t(\'Edit filter\')}}</span><q-space></q-space></template>' +
                         '<q-btn flat round dense icon="close" v-close-popup :aria-label="t(\'Close\')"></q-btn></div>' +
-                    '<div class="m-flow-drawer-body" @keyup.enter="enterApply">' +
-                        '<div v-if="!drawerRows.length" class="m-flow-menu-empty">{{t(\'No filters yet. Add one below.\')}}</div>' +
-                        '<div v-for="(f, at) in drawerRows" :key="f.name" class="m-flow-drawer-row">' +
-                            '<div class="m-flow-drawer-row-head"><span v-if="at" class="m-flow-and">{{t(\'And\')}}</span><span>{{f.title}}</span><q-space></q-space>' +
-                                '<q-btn flat round dense size="sm" icon="sym_o_delete" :aria-label="t(\'Remove filter\')" @click="dropRow(f)"></q-btn></div>' +
-                            '<m-flow-filter :f="f" :fields="fields()" :op="opOf(f)" @op="(op, kept) => setOp(f, op, kept)"><slot :name="\'f_\' + f.name"></slot></m-flow-filter>' +
+                    '<div class="m-flow-drawer-body">' +
+                        '<div class="m-flow-drawer-say">{{drawerRows.length ? t(\'The list shows what matches every one of these.\') : t(\'No filters yet. Add one below.\')}}</div>' +
+                        '<div v-for="f in drawerRows" :key="f.name" class="m-flow-drawer-row">' +
+                            '<div class="m-flow-row-name"><q-icon :name="kindIcon(f)" size="18px"></q-icon><span>{{f.title}}</span></div>' +
+                            '<m-flow-filter panel :f="f" :fields="fields()" :names="namesOf(f)" :op="opOf(f)" @op="(op, kept) => setOp(f, op, kept)" @clear="clearValue(f)"><slot :name="\'f_\' + f.name"></slot></m-flow-filter>' +
+                            '<q-btn flat round dense icon="sym_o_delete" class="m-flow-row-drop" :aria-label="t(\'Remove filter\') + \' \' + f.title" @click="dropRow(f)"></q-btn>' +
                         '</div>' +
                         '<div class="m-flow-drawer-links">' +
                             '<q-btn v-if="drawerRows.length < filters.length" flat no-caps dense color="primary" icon="sym_o_add_circle" :label="t(\'Add filter\')" class="m-flow-addfilter">' +
                                 '<q-menu class="m-flow-menu m-flow-filtermenu" @show="addQuery = \'\'"><div class="m-flow-menu-body">' +
-                                    '<q-input dense outlined autofocus v-model="addQuery" :placeholder="t(\'Search\')" class="m-flow-menu-search"><template v-slot:prepend><q-icon name="search" size="18px"></q-icon></template></q-input>' +
-                                    '<q-list dense class="m-flow-filterlist"><q-item v-for="f in addable" :key="f.name" clickable v-close-popup @click="drawerRows.push(f)"><q-item-section avatar class="m-flow-kind"><q-icon :name="kindIcon(f)" size="18px"></q-icon></q-item-section><q-item-section>{{f.title}}</q-item-section></q-item>' +
+                                    '<q-input dense borderless autofocus v-model="addQuery" :placeholder="t(\'Search\')" :aria-label="t(\'Search\')" class="m-flow-menu-search"><template v-slot:prepend><q-icon name="search" size="18px"></q-icon></template></q-input>' +
+                                    '<q-list dense class="m-flow-filterlist"><q-item v-for="f in addable" :key="f.name" clickable v-close-popup @click="addRow(f)"><q-item-section avatar class="m-flow-kind"><q-icon :name="kindIcon(f)" size="18px"></q-icon></q-item-section><q-item-section>{{f.title}}</q-item-section></q-item>' +
                                     '<q-item v-if="!addable.length"><q-item-section class="m-flow-muted">{{t(\'No field by that name\')}}</q-item-section></q-item></q-list></div></q-menu></q-btn>' +
                             '<q-btn v-if="finds && !editItem" flat no-caps dense color="primary" icon="sym_o_star" :label="t(\'Add to favorites\')" @click="openSave()"></q-btn>' +
                         '</div>' +
@@ -4397,6 +4645,10 @@
             fieldKeys(name) { return Object.keys(this.fields()).filter((key) => key === name || key.indexOf(name + "_") === 0); },
             clearField(name) { const fields = this.fields(); this.fieldKeys(name).forEach((key) => { delete fields[key]; }); },
             snap() { this.snapshot = moqui.deepCopy(this.fields()); },
+            inOrder(list) {
+                const names = flowOrder[this.formId] || [], at = (f) => { const i = names.indexOf(f.name); return i < 0 ? names.length : i; };
+                return list.slice().sort((a, b) => at(a) - at(b));
+            },
             restore() {
                 if (!this.snapshot) return;
                 const fields = this.fields();
@@ -4405,37 +4657,63 @@
                 this.snapshot = null;
                 this.picked = {};
             },
-            // whether a filter is on, as the list was drawn (what its pop-up holds counts once it is applied); the search field is one
-            // only with an operator of its own, else it is the search box
-            isOn(f) { return moqui.flowOps.filled(f.given, f.name) && !(f.search && moqui.flowOps.read(f.given, f.name, f.kind) === "contains"); },
+            // What a filter holds, which its chip says at once and not when the list's answer is there. What is changed in the side panel
+            // counts with its Apply, and a number that is not one not at all: until then, what the list was drawn with.
+            nowOf(f) {
+                const waits = this.drawer || (this.snapshot && !this.applying) || (f.kind === "number" && moqui.flowOps.numberFault(this.fields(), f.name));
+                return waits ? f.given : this.fields();
+            },
+            // whether a filter is on; the search field with "contains" is the search box, unless it was added as a filter
+            isOn(f) { const now = this.nowOf(f); return moqui.flowOps.filled(now, f.name) && !(f.search && !this.searchChip() && moqui.flowOps.read(now, f.name, f.kind) === "contains"); },
+            // the names of a filter's choices as its options had them, for one ticked since the list was drawn
+            namesOf(f) { const list = flowNames[this.formId] = flowNames[this.formId] || {}; return list[f.name] = list[f.name] || {}; },
+            valuesOf(f) {
+                const names = Object.assign({}, this.namesOf(f));
+                (f.values || []).forEach((item) => { names[item.value] = item; });
+                return moqui.flowOps.list(this.nowOf(f)[f.name]).map((value) => names[value]).filter(Boolean);
+            },
+            chipOf(f) { return moqui.flowOps.chip(this.nowOf(f), f.name, f.ops ? f.kind : "flag", this.valuesOf(f), this.t); },
             opOf(f) { return this.picked[f.name] || moqui.flowOps.read(this.fields(), f.name, f.kind); },
+            searchChip() { return (flowOrder[this.formId] || []).indexOf(this.searchField) >= 0; },
+            // the operator of a filter stays while it is open: with its first number typed, Between is not At least
+            pin(f) { this.picked = Object.assign({}, this.picked, { [f.name]: this.opOf(f) }); },
             // kept: the value is already that of the operator (a date chosen in the calendar)
             setOp(f, op, kept) {
-                if (!kept) moqui.flowOps.change(this.fields(), f.name, f.kind, op);
                 this.picked = Object.assign({}, this.picked, { [f.name]: op });
+                if (!kept) { this.soon = true; moqui.flowOps.change(this.fields(), f.name, f.kind, op); }
             },
-            chipText(f) { return this.isOn(f) ? moqui.flowOps.words(f.given, f.name, f.ops ? f.kind : "flag", f.values, this.t) : ""; },
+            // Clear in a filter: its values go, its operator stays for the next
+            clearValue(f) {
+                const op = this.opOf(f), stays = !!f.ops && !moqui.flowOps.valueless(op);
+                this.soon = true;
+                moqui.flowOps.clear(this.fields(), f.name);
+                this.picked = Object.assign({}, this.picked, { [f.name]: stays ? op : undefined });
+            },
             chipFull(f) {
                 if (!this.isOn(f)) return f.title;
-                const words = moqui.flowOps.words(f.given, f.name, f.ops ? f.kind : "flag", f.values && f.values.length > 2 ? [f.values.join(", ")] : f.values, this.t);
-                return f.title + ": " + words;
+                const chip = this.chipOf(f), known = this.valuesOf(f), more = moqui.flowOps.list(this.nowOf(f)[f.name]).length - known.length;
+                const values = chip.values.length ? known.map((item) => item.label).join(", ") + (more > 0 ? " +" + more : "") : chip.text;
+                return f.title + ": " + [chip.op, values].filter(Boolean).join(" ");
             },
+            popRef(el) { if (el) this.popEl = el; },
+            place() { if (this.open && this.popEl && this.popEl.updatePosition) this.popEl.updatePosition(); },
             chipRef(f, el) { this.chipEls = this.chipEls || {}; this.chipEls[f.name] = el; },
-            kindIcon(f) { return ({ text: "sym_o_title", number: "sym_o_tag", date: "sym_o_calendar_today", set: "sym_o_sell", flag: "sym_o_toggle_on" })[f.kind] || "sym_o_list"; },
+            kindIcon(f) { return ({ people: "sym_o_person", tags: "sym_o_sell" })[f.look] || ({ text: "sym_o_title", number: "sym_o_tag", date: "sym_o_calendar_today", flag: "sym_o_toggle_on" })[f.kind] || "sym_o_list"; },
             // a filter whose choices depend on another's (the stages of a pipeline) goes when a value of the other is taken away, or
             // the first is chosen: its values may belong to none that are left. One more value of the other keeps it.
             dropDependents() {
-                const before = this.snapshot, fields = this.fields();
-                if (!before) return;
-                const list = (values, name) => [].concat(flowBlank(values[name]) ? [] : values[name]).join(",").split(",").filter(Boolean);
+                const before = this.applied, fields = this.fields(), list = (values, name) => moqui.flowOps.list(values[name]);
                 this.filters.forEach((f) => (f.dependsOn || []).forEach((on) => {
                     const was = list(before, on), now = list(fields, on);
                     if (list(before, f.name).join() !== list(fields, f.name).join()) return;
                     if (now.length && fields[on + "_not"] !== "Y" && (!was.length || was.some((value) => now.indexOf(value) < 0))) moqui.flowOps.clear(fields, f.name);
                 }));
             },
-            submit() {
+            // again: another change of the same open filter, which takes the place of the last in the browser's history, so Back leaves
+            // the filter and not each tick of it
+            submit(again) {
                 if (!this.mForm) return;
+                clearTimeout(this.liveTimer);
                 this.dropDependents();
                 this.filters.forEach((f) => moqui.flowOps.clean(this.fields(), f.name, f.kind));
                 this.applying = true;
@@ -4447,68 +4725,137 @@
                 if (this.hasDefault) fields.formListFindId = "_clear";
                 delete fields.pageIndex;
                 delete fields.pageSize;
-                this.mForm.submitGo();
+                this.applied = moqui.deepCopy(fields);
+                this.busy();
+                this.mForm.submitGo(again === true);
+            },
+            // the list is a little faint while its answer is on its way (never for good: a request that failed leaves it as it was)
+            busy() {
+                const list = this.$el && this.$el.closest ? this.$el.closest(".m-flow-list") : null;
+                if (!list) return;
+                list.classList.add("m-flow-busy");
+                clearTimeout(this.busyTimer);
+                this.busyTimer = setTimeout(() => list.classList.remove("m-flow-busy"), 8000);
+            },
+            // the parameters of a filter as one text, to tell whether it changed; "" when it filters nothing
+            keyOf(values, name) {
+                if (!moqui.flowOps.filled(values, name)) return "";
+                return Object.keys(values || {}).filter((key) => (key === name || key.indexOf(name + "_") === 0) && !/_ic$/.test(key) && !flowBlank(values[key]) && values[key] !== "N")
+                    .map((key) => key + "=" + [].concat(values[key]).map(String).sort().join(",")).sort().join("&");
+            },
+            changed(f) { return this.keyOf(this.fields(), f.name) !== this.keyOf(this.applied, f.name); },
+            // A change in the open filter goes to the list at once: a tick after a moment, in which another may follow, and what is typed
+            // after a pause. The list is drawn again and with it this toolbar; the next one opens the filter where this left it (keepOpen).
+            liveSoon(f) {
+                clearTimeout(this.liveTimer);
+                const wait = this.soon ? 60 : { text: 600, number: 800, date: 450, flag: 60 }[f.kind] || 350;
+                this.soon = false;
+                if (this.changed(f)) this.liveTimer = setTimeout(() => this.applyOpen(f), wait);
+            },
+            applyOpen(f) {
+                clearTimeout(this.liveTimer);
+                if (!this.changed(f) || (f.kind === "number" && moqui.flowOps.numberFault(this.fields(), f.name))) return;
+                const again = !!(this.session && this.session.pushed);
+                if (this.session) this.session.pushed = true;
+                this.submit(again);
             },
             openChip(f) {
-                if (this.open && this.open !== f.name) this.restore();
-                this.snap();
+                const other = this.open && this.open !== f.name ? this.filterOf(this.open) : null;
+                if (other) this.leaveChip(other);
+                this.back = false;
+                this.applying = false;
+                this.session = { id: Date.now(), fresh: !this.isOn(f) };
+                this.pin(f);
                 this.open = f.name;
             },
-            closeChip(f) {
-                if (this.open !== f.name || this.applying) return;
-                this.restore();
-                this.open = null;
-                if (this.pending === f) this.pending = null;
-            },
-            // the pop-up closed by a click beside it applies what was chosen; Esc, Cancel and a number that is not one leave the filter as it was
+            toggleChip(f) { if (this.open === f.name) this.leaveChip(f); else this.openChip(f); },
+            filterOf(name) { return this.filters.find((f) => f.name === name); },
+            // the pop-up closed (Esc, a click beside it, Enter in its field): what it holds counts, except a number that is not one
             leaveChip(f) {
-                if (this.open !== f.name || this.applying) return;
-                const cancelled = this.cancelling || this.faulty;
-                this.cancelling = false;
-                if (cancelled || !this.changed(f)) {
-                    this.closeChip(f);
-                    this.$nextTick(() => { const el = this.chipEls && this.chipEls[f.name]; if (el && el.isConnected) el.focus(); });
-                } else this.apply();
+                if (this.open !== f.name) return;
+                const byKey = this.byKey;
+                this.byKey = false;
+                this.open = null;
+                this.session = null;
+                if (f.kind === "number" && moqui.flowOps.numberFault(this.fields(), f.name)) this.putBack(f);
+                if (this.changed(f)) this.submit();
+                this.picked = Object.assign({}, this.picked, { [f.name]: undefined });
+                if (!moqui.flowOps.filled(this.fields(), f.name) && this.pending === f.name) this.pending = null;
+                if (byKey) this.focusChip = f.name;
+                this.$nextTick(() => this.toChip());
             },
-            changed(f) {
-                const key = (values) => {
-                    if (!moqui.flowOps.filled(values, f.name)) return "";
-                    return Object.keys(values || {}).filter((name) => (name === f.name || name.indexOf(f.name + "_") === 0) && !/_ic$/.test(name) && !flowBlank(values[name]) && values[name] !== "N")
-                        .map((name) => name + "=" + [].concat(values[name]).map(String).sort().join(",")).sort().join("&");
-                };
-                return key(this.fields()) !== key(this.snapshot);
+            toChip() { const el = this.focusChip && this.chipEls && this.chipEls[this.focusChip]; if (el && el.isConnected) el.focus({ preventScroll: true }); },
+            putBack(f) {
+                const fields = this.fields();
+                this.clearField(f.name);
+                Object.keys(this.applied).forEach((key) => { if (key === f.name || key.indexOf(f.name + "_") === 0) fields[key] = this.applied[key]; });
             },
             // the chip's pop-up opens once the Filter menu has gone: Quasar gives the focus back to the Filter button as that menu
             // hides, which would close a pop-up already open. The focus is back before the menu's hide event, so the pop-up opens
             // in the next task: at once where the theme's menus have no transition (the chip and pop-up come in one step)
             addFilter(f) {
-                if (!this.isOn(f)) this.pending = f;
+                if (!this.isOn(f)) { this.pending = f.name; this.order(f.name, true); }
                 this.queued = f;
+                this.menuOpen = false;
             },
+            // Enter in the menu's search takes the first field it found
+            addFirst() { if (this.filterQuery.trim() && this.menuFilters.length) this.addFilter(this.menuFilters[0]); },
             openQueued() {
                 const f = this.queued;
                 this.queued = null;
                 if (f) setTimeout(() => this.openChip(f), 0);
             },
+            order(name, last) {
+                const names = flowOrder[this.formId] = (flowOrder[this.formId] || []).filter((one) => one !== name);
+                if (last) names.push(name);
+            },
             removeFilter(f) {
-                if (!this.isOn(f)) { this.closeChip(f); this.pending = null; return; }
-                this.open = null;
-                this.snapshot = null;
+                this.order(f.name, false);
+                if (this.open === f.name) { this.open = null; this.session = null; }
+                if (this.pending === f.name) this.pending = null;
+                this.picked = Object.assign({}, this.picked, { [f.name]: undefined });
                 this.clearField(f.name);
+                if (this.isOn(f) || this.changed(f)) this.submit();
+            },
+            // a value's own x on the chip: the others stay; the last one takes the filter with it
+            removeValue(f, value) {
+                const left = moqui.flowOps.list(this.fields()[f.name]).filter((one) => one !== String(value));
+                if (!left.length) { this.removeFilter(f); return; }
+                this.fields()[f.name] = left;
                 this.submit();
             },
-            // Enter in a text field applies; in a drop-down it picks an option
-            enterApply(event) { if (!(event.target && event.target.closest && event.target.closest(".q-select, .m-select-list"))) this.apply(); },
+            // Enter in a text or a number is done with the filter; in a list it ticks an option, on a button it presses it
+            enterDone(event) {
+                const at = event.target;
+                if (event.isComposing || !at || at.tagName !== "INPUT" || !this.open || (at.closest && at.closest(".m-select-list, .q-select"))) return;
+                event.preventDefault();
+                this.byKey = true;
+                this.leaveChip(this.filterOf(this.open));
+            },
+            // Apply in the side panel
             apply() {
                 if (this.faulty) return;
-                this.open = null;
                 this.drawer = false;
                 this.submit();
             },
+            // What is open as the list is drawn again: the filter with what it holds, the Filter menu, the side panel. Only the list's own
+            // answer brings it back, by the address asked for; a page left for another has none.
+            keepOpen() {
+                delete flowKept[this.formId];
+                if (!this.applying || !(this.open || this.menuOpen || this.drawer || this.focusChip)) return;
+                const fields = this.fields(), own = {};
+                if (this.open) Object.keys(fields).forEach((key) => { if (key === this.open || key.indexOf(this.open + "_") === 0) own[key] = fields[key]; });
+                flowKept[this.formId] = { at: Date.now(), url: this.$root && this.$root.currentLinkUrl, open: this.open, session: this.session, picked: this.picked, values: moqui.deepCopy(own),
+                    menuOpen: this.menuOpen, filterQuery: this.filterQuery, focusChip: this.focusChip,
+                    drawer: this.drawer ? { panel: this.panel, rows: this.drawerRows.map((f) => f.name), favName: this.favName, favShare: this.favShare, fields: moqui.deepCopy(fields) } : null };
+            },
             // Edit: every filter in the side panel; when they are the user's own favorite, its editor (name, sharing, Save & apply)
             openDrawer() {
+                this.applying = false;
+                this.back = false;
                 this.snap();
                 this.drawerRows = this.active.slice();
+                this.drawerRows.forEach((f) => this.pin(f));
                 const item = this.matchItem && this.matchItem.mine ? this.matchItem : null;
                 this.editItem = item;
                 this.favName = item ? item.label : "";
@@ -4519,19 +4866,21 @@
             },
             // Add to favorites: a name and sharing for the filters as they are (with the side panel's changes when it is open)
             openSave() {
-                if (!this.drawer) { this.snap(); this.drawerRows = this.active.slice(); }
+                if (!this.drawer) { this.applying = false; this.back = false; this.snap(); this.drawerRows = this.active.slice(); this.drawerRows.forEach((f) => this.pin(f)); }
                 this.editItem = null;
                 this.favName = "";
                 this.favShare = false;
                 this.panel = "save";
                 this.drawer = true;
             },
+            addRow(f) { this.drawerRows.push(f); this.pin(f); },
             dropRow(f) {
                 this.clearField(f.name);
                 this.drawerRows = this.drawerRows.filter((row) => row !== f);
             },
             drawerHidden() {
                 if (!this.applying) this.restore();
+                this.snapshot = null;
                 this.drawerRows = [];
                 this.editItem = null;
                 this.renaming = false;
@@ -4556,12 +4905,14 @@
                 if (!value && !this.boxOnly(fields)) return;
                 if (value === String(fields[this.searchField] || "").trim() && this.applying) return;
                 this.clearField(this.searchField);
+                this.order(this.searchField, false);
                 if (value) {
                     fields[this.searchField] = value;
                     if (this.searchOp && this.searchOp.op) fields[this.searchField + "_op"] = this.searchOp.op;
                     if (this.searchOp && this.searchOp.ic) fields[this.searchField + "_ic"] = "Y";
                 }
                 flowSearchState[this.formId] = { value: this.search, at: Date.now(), focus: true };
+                this.focusChip = null;
                 this.submit();
             },
             print() { root.print(); },
@@ -4571,6 +4922,7 @@
             applyFind(item) {
                 const values = this.plainParams(item.params);
                 if (this.hasDefault) values.formListFindId = "_clear";
+                if (this.searchField && moqui.flowOps.filled(values, this.searchField)) this.order(this.searchField, true);
                 this.$root.setUrl(this.finds.base + (Object.keys(values).length ? "?" + moqui.objToSearch(values) : ""));
             },
             // Edit in the Favorites menu: the favorite's filters, then its editor
@@ -4579,7 +4931,7 @@
                 this.applyFind(item);
             },
             // the search box is not part of a favorite; the search field with an operator of its own (Is, Begins with) is a filter, and is
-            boxOnly(values) { return !!this.searchField && moqui.flowOps.read(values, this.searchField, "text") === "contains"; },
+            boxOnly(values) { return !!this.searchField && !this.searchChip() && moqui.flowOps.read(values, this.searchField, "text") === "contains"; },
             findKey(values) { return moqui.flowFindKey(values, this.filters.map((f) => f.name), this.boxOnly(values) ? this.searchField : null); },
             // the filters as they are in the form, for a favorite (not the search box)
             findValues() {
@@ -4671,8 +5023,20 @@
                 adopt(this.$refs.actions, "m-list-actions");
             }
         },
+        created() {
+            // the filters as the list was asked for, and over them what the last toolbar held and had not sent
+            const fields = this.fields(), unsent = this.unsent;
+            this.applied = moqui.deepCopy(fields);
+            if (unsent && unsent.fields) { this.snap(); Object.keys(fields).forEach((key) => { delete fields[key]; }); Object.assign(fields, unsent.fields); }
+            else if (unsent && unsent.open) { this.clearField(unsent.open); Object.assign(fields, unsent.values); }
+            this.unsent = null;
+            const known = flowOrder[this.formId] || [], on = this.filters.filter((f) => this.isOn(f) || f.name === this.pending).map((f) => f.name);
+            flowOrder[this.formId] = known.filter((name) => on.indexOf(name) >= 0).concat(on.filter((name) => known.indexOf(name) < 0));
+        },
         mounted() {
             this.adoptActions();
+            if (this.open) { const f = this.filterOf(this.open); if (f && this.changed(f)) this.liveSoon(f); }
+            else if (this.focusChip) this.$nextTick(() => this.toChip());
             const deleting = flowDeleteFind[this.formId];
             if (deleting) {
                 delete flowDeleteFind[this.formId];
@@ -4695,7 +5059,10 @@
                 });
             }
         },
-        beforeUnmount() { clearTimeout(this.searchTimer); }
+        beforeUnmount() {
+            [this.searchTimer, this.liveTimer, this.busyTimer].forEach(clearTimeout);
+            this.keepOpen();
+        }
     });
 
     // The table of a flowing list scrolls in a box that fills the window to its bottom, so its head stays in view; the corner slot
@@ -5304,17 +5671,7 @@
             fromThruType: { type: String, default: "date" }, form: String, tooltip: String, label: String },
         data() { return { fromThruMode: false, fieldsOriginal: Object.assign({}, this.fields) }; },
         template:
-            '<div v-if="mFlowPop" class="m-date-presets row no-wrap" :id="id">' +
-                '<q-list dense class="m-date-presets-list">' +
-                    '<q-item v-for="preset in presets" :key="preset.label" clickable dense :active="presetActive(preset)" active-class="m-date-presets-on" @click="choosePreset(preset)">' +
-                        '<q-item-section>{{preset.text}}</q-item-section></q-item>' +
-                    '<q-item clickable dense class="m-date-presets-any" @click="clearAll"><q-item-section>{{presetLabels.any}}</q-item-section></q-item>' +
-                '</q-list>' +
-                '<div class="m-date-presets-cal column">' +
-                    '<q-date :model-value="rangeValue" @update:model-value="chooseRange" range minimal mask="YYYY-MM-DD" class="m-date-presets-date"></q-date>' +
-                    '<div class="m-date-presets-range">{{rangeText}}</div>' +
-                '</div>' +
-            '</div>' +
+            '<m-flow-date v-if="mFlowPop" :id="id" :fields="fields" :name="name"></m-flow-date>' +
             '<div v-else-if="fromThruMode" class="row">' +
                 '<m-date-time :name="name+\'_from\'" :id="id+\'_from\'" :label="label+\' From\'" :form="form" :type="fromThruType" v-model="fields[name+\'_from\']"></m-date-time>' +
                 '<q-icon class="q-my-auto" name="remove"></q-icon>' +
@@ -5364,27 +5721,6 @@
             chosenPeriod() { const period = this.fields[this.name + "_period"]; return period === undefined || period === null ? "" : String(period); },
             chosenOffset() { const offset = this.fields[this.name + "_poffset"]; return offset === undefined || offset === null ? "" : String(offset); },
             periodOptions() { return moqui.datePeriods.map((option) => ({ value: option.value, label: locText(option.label) })); },
-            presets() { return moqui.datePresets.map((preset) => Object.assign({ text: locText(preset.label) }, preset)); },
-            presetLabels() { return { any: locText("Any date") }; },
-            // the calendar's range: the from and thru dates, or the dates of the chosen period
-            rangeValue() {
-                const day = (v) => /^\d{4}-\d\d-\d\d/.test(String(v || "")) ? String(v).slice(0, 10) : null;
-                let from = day(this.fields[this.name + "_from"]), thru = day(this.fields[this.name + "_thru"]);
-                if (this.chosenPeriod) {
-                    const range = moqui.periodRange(this.chosenPeriod, this.chosenOffset || "0", this.fields[this.name + "_pdate"]);
-                    if (range) { from = range[0]; thru = range[1]; }
-                }
-                if (from && thru) return from === thru ? from : { from, to: thru };
-                return from || thru || null;
-            },
-            rangeText() {
-                if (this.periodText) return this.periodDates || this.periodText;
-                const from = this.fields[this.name + "_from"], thru = this.fields[this.name + "_thru"];
-                if (!from && !thru) return locText("Any date");
-                if (!from) return locText("Through") + " " + String(thru).slice(0, 10);
-                if (!thru) return locText("From") + " " + String(from).slice(0, 10);
-                return String(from).slice(0, 10) + " – " + String(thru).slice(0, 10);
-            },
             // each offset as the range it gives with the chosen period ("Last 90 Days" for -3 with 30 Days), else This, Last, 2 Back
             offsetOptions() {
                 return moqui.dateOffsets.map((option) => ({ value: option.value,
@@ -5411,28 +5747,6 @@
             },
             hideDate() { if (this.$refs.qDateProxy) this.$refs.qDateProxy.hide(); },
             clearAll() { ["_pdate", "_poffset", "_period", "_from", "_thru"].forEach((suffix) => { this.fields[this.name + suffix] = null; }); },
-            presetActive(preset) {
-                if (preset.before) return !this.chosenPeriod && !this.fields[this.name + "_from"] && String(this.fields[this.name + "_thru"] || "").slice(0, 10) === this.yesterday();
-                return this.chosenPeriod === preset.period && (this.chosenOffset || "0") === preset.offset;
-            },
-            yesterday() {
-                const today = moqui.l10n && moqui.l10n.dayKey ? moqui.l10n.dayKey(Date.now()) : new Date().toISOString().slice(0, 10);
-                return moqui.periodRange("day", "-1", today)[0];
-            },
-            // a quick choice is a period (the server's), or before today a range through yesterday
-            choosePreset(preset) {
-                this.clearAll();
-                if (preset.before) this.fields[this.name + "_thru"] = this.yesterday();
-                else { this.fields[this.name + "_period"] = preset.period; this.fields[this.name + "_poffset"] = preset.offset; }
-            },
-            // a day or a range picked on the calendar
-            chooseRange(value) {
-                this.clearAll();
-                if (!value) return;
-                const from = typeof value === "string" ? value : value.from, thru = typeof value === "string" ? value : value.to;
-                this.fields[this.name + "_from"] = from;
-                this.fields[this.name + "_thru"] = thru;
-            },
             changed(name) { return moqui.equalsOrPlaceholder(this.fields[name], this.fieldsOriginal[name]) ? "" : (this.$q.dark.isActive ? "blue-10" : "blue-1"); }
         },
         mounted() {
@@ -5666,23 +5980,30 @@
         // (m-select-menu for a theme); with several values each option has a check box and the menu ends with Clear selected.
         template:
             '<div v-if="inline" class="m-select-list" :id="id">' +
-                '<label v-if="showSearch" class="m-select-list-head"><q-icon name="search" size="18px" class="m-select-list-icon"></q-icon>' +
-                    '<input ref="listInput" v-model="listSearch" class="m-select-list-search" type="text" autocomplete="off" :placeholder="t(\'Search\')"' +
-                        ' :aria-label="label ? t(\'Search\') + \' \' + label : t(\'Search\')" @keydown.down.prevent="focusItem(0)" @keydown.enter.prevent.stop></label>' +
-                '<div class="m-select-list-items" role="listbox" :aria-label="label || name" :aria-multiselectable="multiple ? \'true\' : undefined">' +
-                    '<div v-if="multiple && (listOptions.length > 1 || chosenValues.length)" class="m-select-list-tools">' +
-                        '<button type="button" :disabled="!canAddShown" @click="chooseShown">{{t(\'Select all shown\')}}</button><button type="button" :disabled="!chosenValues.length" @click="$emit(\'update:modelValue\', [])">{{t(\'Clear\')}}</button></div>' +
-                    '<div v-for="(opt, index) in listOptions" :key="String(opt.value)" role="option" tabindex="-1" class="m-select-list-item"' +
-                            ' :class="{\'m-select-list-item--on\': isChosen(opt.value)}" :aria-selected="isChosen(opt.value) ? \'true\' : \'false\'"' +
-                            ' @click="toggleValue(opt.value)" @keydown.enter.prevent.stop="toggleValue(opt.value)" @keydown.space.prevent="toggleValue(opt.value)"' +
-                            ' @keydown.down.prevent="focusItem(index + 1)" @keydown.up.prevent="focusItem(index - 1)">' +
-                        '<q-checkbox v-if="multiple" dense size="xs" :model-value="isChosen(opt.value)" tabindex="-1" class="m-select-list-check"></q-checkbox>' +
-                        '<q-radio v-else dense size="xs" :model-value="isChosen(opt.value) ? \'on\' : \'\'" val="on" tabindex="-1" class="m-select-list-check"></q-radio>' +
-                        '<span class="m-select-list-label"><span v-if="opt.color" class="m-select-list-dot" :class="\'bg-\' + opt.color"></span>{{opt.label}}</span>' +
+                '<label v-if="showSearch" class="m-select-list-head"><q-icon name="search" size="20px" class="m-select-list-icon"></q-icon>' +
+                    '<input ref="listInput" v-model="listSearch" data-k="search" class="m-select-list-search" type="text" autocomplete="off" :placeholder="t(\'Search\')"' +
+                        ' :aria-label="label ? t(\'Search\') + \' \' + label : t(\'Search\')" @keydown.down.prevent="focusItem(0)" @keydown.enter.prevent.stop="enterSearch">' +
+                    '<button v-if="listSearch" type="button" class="m-select-list-unsearch" :aria-label="t(\'Clear search\')" @click.prevent="listSearch = \'\'; focusItem(-1)"><q-icon name="close" size="16px"></q-icon></button></label>' +
+                '<m-flow-op v-if="hosting" v-bind="mFlowPop.opProps" @op="mFlowPop.setOp" @clear="mFlowPop.clear" @done="focusItem(-1)"></m-flow-op>' +
+                '<div ref="listItems" class="m-select-list-scroll">' +
+                    '<button v-if="canAll" type="button" class="m-select-list-all" data-k="all" role="checkbox" :aria-checked="allShown === null ? \'mixed\' : String(allShown)" @click="chooseShown" @keydown.down.prevent="focusItem(0)">' +
+                        '<q-checkbox dense size="xs" :model-value="allShown" tabindex="-1" class="m-select-list-check"></q-checkbox><span>{{listSearch.trim() ? t(\'Select all shown\') : t(\'Select all\')}}</span>' +
+                        '<span v-if="chosenValues.length" class="m-select-list-count">{{chosenValues.length}} {{t(\'selected\')}}</span></button>' +
+                    '<div class="m-select-list-items" role="listbox" :aria-label="label || name" :aria-multiselectable="multiple ? \'true\' : undefined">' +
+                        '<div v-for="(opt, index) in listOptions" :key="String(opt.value)" role="option" :tabindex="index ? -1 : 0" class="m-select-list-item" :data-k="\'v:\' + opt.value"' +
+                                ' :class="{\'m-select-list-item--on\': isChosen(opt.value)}" :aria-selected="isChosen(opt.value) ? \'true\' : \'false\'"' +
+                                ' @click="toggleValue(opt.value)" @keydown.enter.prevent.stop="toggleValue(opt.value)" @keydown.space.prevent="toggleValue(opt.value)"' +
+                                ' @keydown.down.prevent="focusItem(index + 1)" @keydown.up.prevent="focusItem(index - 1)">' +
+                            '<q-checkbox v-if="multiple || listOptions.length === 1" dense size="xs" :model-value="isChosen(opt.value)" tabindex="-1" class="m-select-list-check"></q-checkbox>' +
+                            '<q-radio v-else dense size="xs" :model-value="isChosen(opt.value) ? \'on\' : \'\'" val="on" tabindex="-1" class="m-select-list-check"></q-radio>' +
+                            '<m-avatar v-if="people" :name="String(opt.label)" size="24px" class="m-select-person-avatar"></m-avatar>' +
+                            '<span v-if="opt.color" class="m-flow-pill m-flow-pill--color" :class="\'bg-\' + opt.color">{{opt.label}}</span><span v-else class="m-select-list-label" :title="opt.label">{{opt.label}}</span>' +
+                        '</div>' +
                     '</div>' +
                     '<div v-if="tooMany" class="m-select-list-empty" role="alert">{{t(\'Choose up to 200\')}}</div>' +
                     '<div v-else-if="serverSearch && !loading && listOptions.length >= 30" class="m-select-list-empty">{{t(\'Type to narrow\')}}</div>' +
-                    '<div v-if="!listOptions.length" class="m-select-list-empty">{{loading ? t(\'Loading\') : t(\'No results\')}}</div>' +
+                    '<template v-if="!listOptions.length"><div v-if="loading" class="m-select-list-wait" role="status" :aria-label="t(\'Loading\')"><q-skeleton v-for="n in 4" :key="n" type="text" height="20px"></q-skeleton></div>' +
+                        '<div v-else class="m-select-list-empty">{{listSearch.trim() ? t(\'No results\') : t(\'Nothing to choose from yet\')}}</div></template>' +
                 '</div>' +
             '</div>' +
             '<q-select v-else ref="qSelect" :model-value="modelValue" @update:model-value="handleInput"' +
@@ -5693,23 +6014,27 @@
                     ' :rules="[val => (required ? hasValue(val) : (allowEmpty||multiple||combo||val===\'\'||(val&&val.length)))||t(\'Please select an option\')]"' +
                     ' stack-label hide-bottom-space no-error-icon :label="label || undefined" :loading="loading" :bg-color="bg" :options="curOptions" v-bind="errorAttrs">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
-                '<template v-if="multiple || chipped || avatars" v-slot:selected-item="scope"><span v-if="!maxShown || scope.index < maxShown" class="m-select-val" :class="[chipOf(scope.opt), avatars ? \'m-select-person\' : \'\']">' +
-                    '<m-avatar v-if="avatars" :name="optLabel(scope.opt)" size="24px" class="m-select-person-avatar"></m-avatar>' +
-                    '<span v-if="avatars" class="m-select-person-name">{{optLabel(scope.opt)}}</span><template v-else>{{optLabel(scope.opt)}}</template>' +
+                '<template v-if="multiple || chipped || people" v-slot:selected-item="scope"><span v-if="!maxShown || scope.index < maxShown" class="m-select-val" :class="[chipOf(scope.opt), people ? \'m-select-person\' : \'\', scope.opt && scope.opt.color ? \'m-flow-pill m-flow-pill--color bg-\' + scope.opt.color : \'\']">' +
+                    '<m-avatar v-if="people" :name="optLabel(scope.opt)" size="24px" class="m-select-person-avatar"></m-avatar>' +
+                    '<span v-if="people" class="m-select-person-name">{{optLabel(scope.opt)}}</span><template v-else>{{optLabel(scope.opt)}}</template>' +
                     '<q-icon v-if="multiple && !disable && !(avatars && maxShown)" name="close" class="m-select-val-x" role="button" :aria-label="t(\'Remove\') + \' \' + optLabel(scope.opt)"' +
                         ' @click.stop="scope.removeAtIndex(scope.index)"></q-icon></span>' +
                     '<span v-else-if="scope.index === maxShown" class="m-select-val m-select-more" :title="hiddenLabels">+{{valueCount - maxShown}}</span></template>' +
-                '<template v-if="multiple || chipped || avatars" v-slot:option="scope"><q-item v-bind="scope.itemProps" class="m-select-opt">' +
+                '<template v-if="multiple || chipped || people" v-slot:option="scope"><q-item v-bind="scope.itemProps" class="m-select-opt">' +
                     '<q-item-section v-if="multiple" side class="m-select-opt-check"><q-checkbox dense size="xs" :model-value="scope.selected" tabindex="-1"></q-checkbox></q-item-section>' +
-                    '<q-item-section v-if="avatars" side class="m-select-opt-avatar"><m-avatar :name="optLabel(scope.opt)" size="24px"></m-avatar></q-item-section>' +
-                    '<q-item-section><q-item-label><span :class="chipOf(scope.opt)">{{optLabel(scope.opt)}}</span></q-item-label></q-item-section></q-item></template>' +
+                    '<q-item-section v-if="people" side class="m-select-opt-avatar"><m-avatar :name="optLabel(scope.opt)" size="24px"></m-avatar></q-item-section>' +
+                    '<q-item-section><q-item-label><span :class="[chipOf(scope.opt), scope.opt && scope.opt.color ? \'m-flow-pill m-flow-pill--color bg-\' + scope.opt.color : \'\']">{{optLabel(scope.opt)}}</span></q-item-label></q-item-section></q-item></template>' +
                 '<template v-if="multiple" v-slot:after-options><div v-if="hasValue(modelValue)" class="m-select-clear" role="button" tabindex="0"' +
                     ' @click.stop="clearChosen" @keydown.enter.prevent.stop="clearChosen"><q-icon name="close" size="16px"></q-icon>{{t(\'Clear selected\')}}</div></template>' +
                 '<template v-slot:no-option><q-item><q-item-section class="text-grey">No results</q-item-section></q-item></template>' +
                 '<template v-if="$slots.after" v-slot:after><slot name="after"></slot></template>' +
             '</q-select>',
         computed: {
-            inline() { return !!this.mFlowPop && !this.combo && !this.onSelectGoTo; },
+            // in the side panel (mFlowPop.panel) the drop-down is a field with its menu, as everywhere
+            inline() { return !!this.mFlowPop && !this.mFlowPop.panel && !this.combo && !this.onSelectGoTo; },
+            // the filter's operator is drawn here, between the search and the options
+            hosting() { return this.inline && !!this.mFlowPop.f && !!this.mFlowPop.f.ops; },
+            people() { return this.avatars || !!(this.mFlowPop && this.mFlowPop.f && this.mFlowPop.f.look === "people"); },
             chipped() { return !!this.chipClasses && Object.keys(this.chipClasses).length > 0; },
             valueCount() { return Array.isArray(this.modelValue) ? this.modelValue.length : 0; },
             // the names of the values past max-shown, for the +N chip's tooltip
@@ -5733,7 +6058,13 @@
                 const known = (value) => all.find((option) => option && String(option.value) === value) || this.seen[value] || { value, label: this.loading ? "\u2026" : this.t("(removed)") };
                 return top.map(known).concat(found.filter((option) => top.indexOf(String(option.value)) < 0));
             },
-            canAddShown() { return this.listOptions.some((option) => !this.isChosen(option.value)); },
+            // Select all, where the list has all there are to select (or all that match what was typed)
+            canAll() { return this.multiple && this.listOptions.length > 3 && !(this.serverSearch && this.curOptions.length >= 30); },
+            // true every one shown is ticked, false none, null some
+            allShown() {
+                const on = this.listOptions.filter((option) => this.isChosen(option.value)).length;
+                return on === 0 ? false : on === this.listOptions.length ? true : null;
+            },
             chosenValues() {
                 const value = this.modelValue;
                 if (Array.isArray(value)) return value.map(String);
@@ -5741,7 +6072,7 @@
                 return this.multiple ? String(value).split(",") : [String(value)];
             }
         },
-        watch: { options(list, before) {
+        watch: { modelValue() { this.learn(this.curOptions.filter((option) => option && this.isChosen(option.value))); }, options(list, before) {
             // A parent form render recreates its initial-options array (a literal in the render). The same options again
             // change nothing: the options loaded since (a remote search's pages, a depends-on field's new list) stay.
             if (sameOptions(list, before)) return;
@@ -5761,7 +6092,10 @@
             t(text) { return moqui.t(text); },
             isChosen(value) { return this.chosenValues.indexOf(String(value)) >= 0; },
             // a tick adds or takes away a value; with one value allowed a choice replaces the last, and a second click clears it
+            // the names of what is chosen, for the chip of the filter this is in
+            learn(options) { if (this.mFlowPop && this.mFlowPop.learn) this.mFlowPop.learn(options); },
             toggleValue(value) {
+                this.learn(this.curOptions.filter((option) => String(option.value) === String(value)));
                 if (this.multiple) {
                     const chosen = this.chosenValues.slice();
                     const index = chosen.indexOf(String(value));
@@ -5772,10 +6106,15 @@
                 } else this.$emit("update:modelValue", this.isChosen(value) ? null : value);
             },
             chooseShown() {
+                const shown = this.listOptions.map((option) => String(option.value));
+                this.learn(this.listOptions);
+                if (this.allShown) { this.tooMany = false; this.$emit("update:modelValue", this.chosenValues.filter((value) => shown.indexOf(value) < 0)); return; }
                 const all = Array.from(new Set(this.chosenValues.concat(this.listOptions.map((option) => String(option.value)))));
                 this.tooMany = all.length > 200;
                 if (!this.tooMany) this.$emit("update:modelValue", all);
             },
+            // Enter in the search: the one option it found is ticked, else on to the list
+            enterSearch() { if (this.listSearch.trim() && this.listOptions.length === 1) this.toggleValue(this.listOptions[0].value); else this.focusItem(0); },
             focusItem(index) {
                 const items = this.$el && this.$el.querySelectorAll ? this.$el.querySelectorAll(".m-select-list-item") : [];
                 if (index < 0) { if (this.$refs.listInput) this.$refs.listInput.focus(); return; }
@@ -5842,7 +6181,7 @@
                 if (params) { reqData.term = params.term || ""; reqData.pageIndex = (params.page || 1) - 1; }
                 else if (this.serverSearch) { reqData.term = ""; reqData.pageIndex = 0; }
                 // the list in a filter asks for the ticked values too, which may be outside the first page
-                if (this.inline && this.multiple && this.chosenValues.length) reqData.selected = this.chosenValues.join(",");
+                if (this.mFlowPop && this.multiple && this.chosenValues.length) reqData.selected = this.chosenValues.join(",");
                 if (!hasAllParms && !this.dependsOptional) {
                     this.curOptions = [];
                     this.allOptions = [];
@@ -5912,15 +6251,34 @@
                 } else this.$emit("update:modelValue", null);
             },
         },
-        beforeUnmount() { clearTimeout(this.listTimer); },
+        created() {
+            if (!this.inline) return;
+            if (this.hosting) this.mFlowPop.hosted = true;
+            this.topValues = this.chosenValues.slice();
+            // the filter as it was before the list behind it was drawn again: its options, what was typed, what was on top
+            const kept = this.mFlowPop.keep && this.mFlowPop.keep.list;
+            if (kept) { this.seen = kept.seen; this.topValues = kept.topValues; this.listSearch = kept.listSearch; if (kept.options) this.curOptions = this.allOptions = kept.options; }
+        },
+        beforeUnmount() {
+            clearTimeout(this.listTimer);
+            if (!this.inline) return;
+            if (this.hosting) this.mFlowPop.hosted = false;
+            const keep = this.mFlowPop.keep, remote = !!(this.optionsUrl && this.optionsUrl.length);
+            if (keep) keep.list = { seen: this.seen, topValues: this.topValues, listSearch: this.listSearch, options: remote && !this.loading ? this.allOptions : null, top: this.$refs.listItems ? this.$refs.listItems.scrollTop : 0 };
+        },
         mounted() {
             if (this.inline) {
-                this.topValues = this.chosenValues.slice();
+                const keep = this.mFlowPop.keep, kept = keep && keep.list;
                 // the list shows the options at once: the server's first page, or all of them
-                if (this.optionsUrl && this.optionsUrl.length) this.populateFromUrl(this.serverSearch ? { term: "" } : undefined);
-                this.$nextTick(() => { if (this.$refs.listInput) this.$refs.listInput.focus(); else this.focusItem(0); });
+                if (this.optionsUrl && this.optionsUrl.length && !(kept && kept.options)) this.populateFromUrl(this.serverSearch ? { term: this.listSearch } : undefined);
+                if (kept) { if (this.$refs.listItems) this.$refs.listItems.scrollTop = kept.top; return; }
+                // a filter just added that has one choice (Overdue, Followed by me) is that choice
+                if (keep && keep.fresh && !this.serverSearch && this.listOptions.length === 1 && !this.chosenValues.length) { keep.fresh = false; this.toggleValue(this.listOptions[0].value); }
+                if (!this.mFlowPop.f) this.$nextTick(() => { if (this.$refs.listInput) this.$refs.listInput.focus(); else this.focusItem(0); });
                 return;
             }
+            // in the side panel the values chosen show by name, which only the server knows
+            if (this.mFlowPop && this.multiple && this.optionsUrl && this.optionsUrl.length && this.chosenValues.length) this.populateFromUrl(this.serverSearch ? { term: "" } : undefined);
             const input = this.$el && this.$el.querySelector && this.$el.querySelector("input");
             if (input) quickEntry(this.$el, input, () => this.loading);
             if (this.serverSearch && !this.optionsUrl) console.error("m-drop-down in form " + this.form + " has no options-url but has server-search");
@@ -6303,7 +6661,7 @@
         // in a list's filter several choices are the same searched list as a drop-down's
         inject: { mFlowPop: { default: false } },
         template:
-            '<m-drop-down v-if="mFlowPop && options.length" multiple allow-empty :options="options" :model-value="local" @update:model-value="onInput" :name="name" :id="id" :label="label" :form="form"></m-drop-down>' +
+            '<m-drop-down v-if="mFlowPop && (options.length || mFlowPop.hasOps)" multiple allow-empty :options="options" :model-value="local" @update:model-value="onInput" :name="name" :id="id" :label="label" :form="form"></m-drop-down>' +
             '<q-toggle v-else-if="!options.length && toggle" dense size="xs" :model-value="local" @update:model-value="onInput" :true-value="trueValue" :false-value="falseValue"' +
                 ' :label="singleLabel" :name="name" :id="id" :form="form" :disable="disable"></q-toggle>' +
             '<q-checkbox v-else-if="!options.length" dense size="xs" :model-value="local" @update:model-value="onInput" :true-value="trueValue" :false-value="falseValue"' +

@@ -2757,7 +2757,7 @@ fn respond(
     }
     if response.kind == ResponseKind::None {
         if response.save_parameters {
-            save_parameters();
+            pass_on_parameters();
         }
         if screen_has_error() {
             save_error_parameters();
@@ -3118,6 +3118,17 @@ fn save_parameters() {
         return;
     }
     user::session::save_parameters(web::parameters());
+}
+
+/// A response of no kind sends the browser nowhere, so its request is a fetch beside the page's own (the shell's
+/// `menuData`): what it took of the session's saved parameters goes on to the page's next request, and what its own
+/// address names does not. The page's request names those itself, and the next request may be of another screen, whose
+/// list would open with this one's filters.
+fn pass_on_parameters() {
+    if web::current_request().is_some_and(|request| web::get_write_refused(&request)) {
+        return;
+    }
+    user::session::save_parameters(web::secure_parameters());
 }
 
 pub(super) fn with_query(mut location: String, parameters: &BTreeMap<String, String>) -> String {

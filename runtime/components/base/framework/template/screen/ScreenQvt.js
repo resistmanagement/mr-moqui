@@ -1737,6 +1737,11 @@
         };
         const flowParams = () => sri.getScreenUrlInstance().cloneUrlInstance().removeParameter("pageIndex").removeParameter("moquiFormName")
             .removeParameter("moquiSessionToken").removeParameter("lastStandalone").removeParameter("formListFindId").removeParameter("moquiRowBase").getParameterMap();
+        // a filter's value for its chip, as valueText writes it for flowNav: the value, its label and its color. Of several, only the
+        // first few are looked up by name; the chip counts the rest.
+        const FLOW_NAMED = 4;
+        const flowValue = (value, label, color) => [value, label || L("(removed)"), color || ""].join("\u0002");
+        const flowValues = (text) => (text ? text.split("\u0001").map((part) => { const [value, label, color] = part.split("\u0002"); return Object.assign({ value, label: label === undefined ? value : label }, color ? { color } : {}); }) : []);
         // the find form's values with the operators the widgets do not write themselves: all, empty, not, and a number that is one
         const flowSeed = (out, fields) => {
             fields.forEach((f) => {
@@ -1761,18 +1766,20 @@
             const formId = cfg.formId;
             const headerId = cfg.headerFormId;
             const rowSel = cfg.rowSelection;
-            const headerFields = (cfg.headerFields || []).filter((f) => f.findField && f.dialogField);
+            // not the fields hidden here and now (hide: a rate for who may not see it, the company where there is one): no filter either
+            const headerFields = (cfg.headerFields || []).filter((f) => f.findField && f.dialogField && !(f.hide && f.hide()));
             const summaries = {};
-            // the values apart (moqui.flowOps.words puts them and the operator together)
-            st.flowValues = true;
+            // the values apart (moqui.flowOps.chip puts them and the operator together)
+            const looks = {};
+            headerFields.forEach((f) => { looks[f.name] = f.look; });
             try {
-                (cfg.summaryFields || []).forEach((f) => { const value = f.summary ? f.summary() : ""; if (value) summaries[f.name] = value; });
+                (cfg.summaryFields || []).forEach((f) => { st.flowValues = looks[f.name] || true; const value = f.summary ? f.summary() : ""; if (value) summaries[f.name] = value; });
             } finally { st.flowValues = false; }
             const search = headerFields.find((f) => f.textFind);
             // a filter with its kind, whether its operators are offered, its parameters as asked for and its values in words. The search
             // field is one too where it has operators.
-            const filters = headerFields.filter((f) => f !== search || f.ops).map((f) => ({ name: f.name, title: f.title(), kind: f.kind, ops: f.ops, required: f.required || undefined,
-                search: f === search || undefined, dependsOn: f.dependsOn, given: flowGiven(f.name), values: summaries[f.name] ? summaries[f.name].split("\u0001") : [] }));
+            const filters = headerFields.filter((f) => f !== search || f.ops).map((f) => ({ name: f.name, title: f.title(), kind: f.kind, ops: f.ops, look: f.look, required: f.required || undefined,
+                search: f === search || undefined, dependsOn: f.dependsOn, given: flowGiven(f.name), values: flowValues(summaries[f.name]) }));
             let finds = null;
             if (cfg.savedFinds) {
                 const list = sri.getUserFormListFinds(at(n, "name"));
@@ -2417,12 +2424,14 @@
                 if (!multiple) values.length = 1;
                 const options = sri.getFieldOptions(n);
                 const dynamic = first(n, "dynamic-options");
-                const text = values.map((value) => {
-                    if (dynamic && !first(n, "list-options")) {
-                        return sri.getFieldTransitionValue(at(dynamic, "transition"), dynamic, value,
-                            at(dynamic, "label-field") || "label", false) || (st.flowValues ? L("(removed)") : value);
-                    }
-                    return options.get(value) || (!multiple && at(n, "current-description") ? x(at(n, "current-description")) : "") || (st.flowValues ? L("(removed)") : value);
+                const asked = (value, labelField) => sri.getFieldTransitionValue(at(dynamic, "transition"), dynamic, value, labelField, false);
+                const text = (st.flowValues ? values.slice(0, FLOW_NAMED) : values).map((value) => {
+                    let label;
+                    if (dynamic && !first(n, "list-options")) label = asked(value, at(dynamic, "label-field") || "label");
+                    else label = options.get(value) || (!multiple && at(n, "current-description") ? x(at(n, "current-description")) : "");
+                    if (!st.flowValues) return label || value;
+                    // a list of tags: the color each is drawn in
+                    return flowValue(value, label, st.flowValues === "tags" && label && dynamic ? asked(value, "color") : "");
                 }).join(st.flowValues ? "\u0001" : ", ");
                 return st.flowValues ? text : text + (param(name + "_not") === "Y" ? " (" + L("Not") + ")" : "");
             }
@@ -2430,7 +2439,7 @@
                 const current = sri.getFieldValueString(n);
                 if (!current) return "";
                 const options = sri.getFieldOptions(n);
-                const text = current.split(",").map((part) => options.get(part) || (st.flowValues ? L("(removed)") : part)).join(st.flowValues ? "\u0001" : ", ");
+                const text = current.split(",").map((part) => (st.flowValues ? flowValue(part, options.get(part)) : options.get(part) || part)).join(st.flowValues ? "\u0001" : ", ");
                 return st.flowValues ? text : text + (param(name + "_not") === "Y" ? " (" + L("Not") + ")" : "");
             }
             if (type === "date-period") {
@@ -3160,7 +3169,8 @@
     // fields its choices depend on. The widget can't tell a field with several values a record, or one every record has: the
     // header-field's container-style does (m-filter-set, m-filter-required). Operators are offered where something reads them: the
     // search-form-inputs of the list's own entity-find, or a screen that says it does by the form-list's style m-filter-ops; a
-    // field with the style m-filter-plain has none.
+    // field with the style m-filter-plain has none. How its values are drawn is a style too: m-filter-tags, each in the color its
+    // option has, and m-filter-people, each with an avatar.
     const flowKind = (form, header) => {
         const styles = String(attr(header, "container-style") || "").split(/\s+/), formStyles = String(attr(form, "style") || "").split(/\s+/);
         const pick = child(header, "drop-down");
@@ -3170,7 +3180,8 @@
         const ops = kind !== "flag" && !styles.includes("m-filter-plain") && (formStyles.includes("m-filter-ops") || !!(find && child(find, "search-form-inputs")));
         const dynamic = pick && child(pick, "dynamic-options");
         const dependsOn = dynamic ? childrenNamed(dynamic, "depends-on").map((kid) => attr(kid, "field")).filter(Boolean) : [];
-        return Object.assign({ kind, ops }, styles.includes("m-filter-required") ? { required: true } : {}, dependsOn.length ? { dependsOn } : {});
+        const look = styles.includes("m-filter-tags") ? "tags" : styles.includes("m-filter-people") ? "people" : "";
+        return Object.assign({ kind, ops }, look ? { look } : {}, styles.includes("m-filter-required") ? { required: true } : {}, dependsOn.length ? { dependsOn } : {});
     };
 
     const summaryCode = (field) => {
