@@ -2476,11 +2476,12 @@ pub fn sockets_over(factory: &ExecutionContextFactory, session_id: &str) -> bool
     time_over(factory, session_id, SOCKETS_UNTIL)
 }
 
-/// The session attribute an app sets to end a web session's terminals and coding agents alone (`/termws`, `/agentws`), as
-/// [`SOCKETS_UNTIL`] ends every socket: an administrator who has the server's tools for an hour at a time.
+/// The session attribute an app sets to end a web session's terminals and coding agents alone (`/termws`, `/agentws`), and
+/// the pages and files it edits live (`/notws`), as [`SOCKETS_UNTIL`] ends every socket: an administrator who has the
+/// server's tools for an hour at a time.
 pub const TOOLS_UNTIL: &str = "moqui.tools.until";
 
-/// Whether the web session `session_id` may have no terminal and no coding agent now ([`TOOLS_UNTIL`]).
+/// Whether the web session `session_id` may have no terminal, coding agent or live editing now ([`TOOLS_UNTIL`]).
 #[must_use]
 pub fn tools_over(factory: &ExecutionContextFactory, session_id: &str) -> bool {
     time_over(factory, session_id, TOOLS_UNTIL)

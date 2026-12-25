@@ -676,6 +676,7 @@ async fn run_socket(
                     signed_out = current.is_ok();
                     break;
                 }
+                collab::check_tools(&factory, &slot).await;
             }
             incoming = socket.recv() => {
                 if matches!(incoming, Some(Ok(Message::Text(_) | Message::Binary(_)))) {

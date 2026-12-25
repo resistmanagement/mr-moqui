@@ -354,7 +354,11 @@ fn join(
         let user_id = slot.user_id.clone();
         let job_doc = doc.clone();
         let scope = meeting.clone();
+        let (looked, session_id) = (Arc::clone(&factory), slot.session_id.clone());
         let joined = super::on_pool(&factory, move || {
+            if scope.is_none() && moqui_core::user::tools_over(&looked, &session_id) {
+                return Ok(Err(tools_closed()));
+            }
             let joined = moqui_collab::join_scoped(&job_doc, &user_id, &vector, scope);
             if joined.is_ok() {
                 ask_names(&job_doc, &user_id);
@@ -414,6 +418,42 @@ fn join(
         broadcast(&doc, Some(&client), &peer);
         publish_remote(&factory, json!({"doc": doc, "peers": [peer], "ask": true}));
     });
+}
+
+/// The refusal of a document to a session whose app has the server's tools closed to it
+/// ([`moqui_core::user::TOOLS_UNTIL`]): a page or a file is edited there past every screen. A call's own board is not
+/// one of them.
+fn tools_closed() -> moqui_collab::Refusal {
+    moqui_collab::Refusal {
+        code: 403,
+        message: "the server's tools are closed to this session".into(),
+    }
+}
+
+/// The documents a socket has open by itself, not in a call, end once its app closed the server's tools to the session.
+/// At each check of the socket.
+pub(super) async fn check_tools(factory: &Arc<ExecutionContextFactory>, slot: &Arc<Slot>) {
+    let open: Vec<(String, String)> = lock(members())
+        .iter()
+        .flat_map(|(doc, list)| {
+            list.iter()
+                .filter(|member| member.slot_id == slot.id && member.meeting.is_none())
+                .map(|member| (doc.clone(), member.client.clone()))
+        })
+        .collect();
+    if open.is_empty() {
+        return;
+    }
+    let (looked, session_id) = (Arc::clone(factory), slot.session_id.clone());
+    let over = super::on_pool(factory, move || Ok(moqui_core::user::tools_over(&looked, &session_id))).await;
+    if matches!(over, Ok(false)) {
+        return;
+    }
+    for (doc, client) in open {
+        let refusal = tools_closed();
+        error(slot, &doc, &client, refusal.code, &refusal.message);
+        leave(factory, slot.id, &doc, Some(&client));
+    }
 }
 
 /// An update of `doc` that is the server's to tell, not one of a client's own.

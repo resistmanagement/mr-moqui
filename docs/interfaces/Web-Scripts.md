@@ -279,7 +279,8 @@ in a context frame of its own.
 These actions do not run for a socket or an event stream. An app that checks a session request by request ends those of the
 session with the session attribute `moqui.sockets.until`, a time in milliseconds (0 for none at all): from then on a new one
 is refused and an open one closes at its next check.
-`moqui.tools.until` does the same for the session's terminals and coding agents alone (`/termws`, `/agentws`), for an app
-that gives an administrator the server's tools for a time.
+`moqui.tools.until` does the same for the session's terminals and coding agents alone (`/termws`, `/agentws`), and for the
+wiki pages and files it edits live over `/notws` (a call's board stays), for an app that gives an administrator the server's
+tools for a time.
 
 Differences from Java are in [Parity-Diffs](../../plans/Parity-Diffs.md#screen-and-web-review-2026-10-20) (P9-02, P9-03).

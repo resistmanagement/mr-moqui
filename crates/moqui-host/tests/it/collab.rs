@@ -397,6 +397,31 @@ fn dav_routes_and_coediting_over_the_socket() {
         (left["client"].clone(), left["joined"].clone()),
         (json!("a1"), json!(false))
     );
+
+    // an app closed the server's tools to a session: it joins no page, and what it has open ends at the next check
+    moqui_host::set_recheck_for_tests(Duration::from_millis(500));
+    let third = login(http);
+    factory.flush_sessions().unwrap();
+    let mut carol = open_socket(http, &third);
+    let join = |client: &str| json!({"collab": "join", "doc": doc, "client": client, "sv": b64().encode(&empty)});
+    send(&mut carol, join("c1"));
+    assert!(frame(&mut carol, "joined", Duration::from_secs(10)).is_some());
+    {
+        let context = factory.new_context();
+        let _entered = context.enter();
+        let _session = moqui_core::user::bind(&factory, Some(&third), None, false).unwrap();
+        moqui_core::user::set_session_attribute(moqui_core::user::TOOLS_UNTIL, Some("0"));
+    }
+    let ended = frame(&mut carol, "error", Duration::from_secs(10)).expect("the open page ends");
+    assert_eq!((&ended["code"], &ended["client"]), (&json!(403), &json!("c1")));
+    send(&mut carol, join("c2"));
+    let refused = frame(&mut carol, "error", Duration::from_secs(10)).expect("no new one");
+    assert_eq!((&refused["code"], &refused["client"]), (&json!(403), &json!("c2")));
+    send(&mut bob, join("b2"));
+    assert!(
+        frame(&mut bob, "joined", Duration::from_secs(10)).is_some(),
+        "another session is as before"
+    );
     drop(alice);
     drop(bob);
 }
