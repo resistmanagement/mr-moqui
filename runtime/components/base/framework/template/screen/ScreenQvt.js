@@ -1749,6 +1749,7 @@
                 if (!f.ops) return;
                 if (given[f.name + "_not"]) out[f.name + "_not"] = "Y";
                 if (op === "empty" || op === "all") out[f.name + "_op"] = op;
+                else if ((f.kind === "choice" || f.kind === "set") && given[f.name] !== undefined) out[f.name + "_op"] = "in";
                 if (f.kind === "number" && given[f.name] !== undefined) { out[f.name] = given[f.name]; out[f.name + "_op"] = "equals"; }
             });
             return out;
@@ -1767,7 +1768,8 @@
             const headerId = cfg.headerFormId;
             const rowSel = cfg.rowSelection;
             // not the fields hidden here and now (hide: a rate for who may not see it, the company where there is one): no filter either
-            const headerFields = (cfg.headerFields || []).filter((f) => f.findField && f.dialogField && !(f.hide && f.hide()));
+            const findFields = (cfg.headerFields || []).filter((f) => f.findField && f.dialogField);
+            const headerFields = findFields.filter((f) => !(f.hide && f.hide()));
             const summaries = {};
             // the values apart (moqui.flowOps.chip puts them and the operator together)
             const looks = {};
@@ -1840,7 +1842,7 @@
             st.inForm = true;
             w("<m-form-link" + A({
                 name: headerId, id: headerId, action: sri.getCurrentScreenUrl().path, "v-slot:default": "formProps", class: "m-flow-find",
-                ":fields-initial": initial(flowSeed(headerValues(n, cfg.valueDescs.h), headerFields)), "v-show": rowSel ? "!formProps.checkboxStates.includes(true)" : null
+                ":fields-initial": initial(flowSeed(headerValues(n, cfg.valueDescs.h), findFields)), "v-show": rowSel ? "!formProps.checkboxStates.includes(true)" : null
             }) + "><m-flow-toolbar" + A({
                 "form-id": formId, ":filters": js_(filters), "search-field": search ? search.name : null,
                 ":search-op": search ? js_(search.textFind) : null, "search-label": search ? L("Search") : null,

@@ -8794,11 +8794,11 @@
               ], 10, ["id", "data-stacked"]))
             }
         } },
-        "m-date-period": { hash: "e7afe74b", make: function (Vue) {
+        "m-date-period": { hash: "256a17e8", make: function (Vue) {
             const { resolveComponent: _resolveComponent, openBlock: _openBlock, createBlock: _createBlock, createCommentVNode: _createCommentVNode, createVNode: _createVNode, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, withCtx: _withCtx, createElementBlock: _createElementBlock, createElementVNode: _createElementVNode } = Vue
 
             return function render(_ctx, _cache) {
-              const _component_m_flow_date = _resolveComponent("m-flow-date")
+              const _component_m_flow_days = _resolveComponent("m-flow-days")
               const _component_m_date_time = _resolveComponent("m-date-time")
               const _component_q_icon = _resolveComponent("q-icon")
               const _component_q_tooltip = _resolveComponent("q-tooltip")
@@ -8810,12 +8810,15 @@
               const _component_q_input = _resolveComponent("q-input")
 
               return (_ctx.mFlowPop)
-                ? (_openBlock(), _createBlock(_component_m_flow_date, {
+                ? (_openBlock(), _createBlock(_component_m_flow_days, {
                     key: 0,
                     id: _ctx.id,
                     fields: _ctx.fields,
-                    name: _ctx.name
-                  }, null, 8, ["id", "fields", "name"]))
+                    name: _ctx.name,
+                    title: _ctx.label,
+                    keep: _ctx.mFlowPop.keep,
+                    panel: _ctx.mFlowPop.panel
+                  }, null, 8, ["id", "fields", "name", "title", "keep", "panel"]))
                 : (_ctx.fromThruMode)
                   ? (_openBlock(), _createElementBlock("div", {
                       key: 1,
@@ -9431,8 +9434,8 @@
                     ], 8, ["id"]))
             }
         } },
-        "m-drop-down": { hash: "26e3754e", make: function (Vue) {
-            const { resolveComponent: _resolveComponent, createVNode: _createVNode, vModelText: _vModelText, withModifiers: _withModifiers, withKeys: _withKeys, createElementVNode: _createElementVNode, withDirectives: _withDirectives, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, mergeProps: _mergeProps, createBlock: _createBlock, toDisplayString: _toDisplayString, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, createTextVNode: _createTextVNode, withCtx: _withCtx, renderSlot: _renderSlot, createSlots: _createSlots } = Vue
+        "m-drop-down": { hash: "aff048af", make: function (Vue) {
+            const { resolveComponent: _resolveComponent, createVNode: _createVNode, vModelText: _vModelText, withModifiers: _withModifiers, withKeys: _withKeys, createElementVNode: _createElementVNode, withDirectives: _withDirectives, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, mergeProps: _mergeProps, createBlock: _createBlock, toDisplayString: _toDisplayString, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, normalizeStyle: _normalizeStyle, createTextVNode: _createTextVNode, withCtx: _withCtx, renderSlot: _renderSlot, createSlots: _createSlots } = Vue
 
             return function render(_ctx, _cache) {
               const _component_q_icon = _resolveComponent("q-icon")
@@ -9584,8 +9587,9 @@
                             (opt.color)
                               ? (_openBlock(), _createElementBlock("span", {
                                   key: 3,
-                                  class: _normalizeClass(["m-flow-pill m-flow-pill--color", 'bg-' + opt.color])
-                                }, _toDisplayString(opt.label), 3))
+                                  class: _normalizeClass(["m-flow-pill", _ctx.pill(opt.color).class]),
+                                  style: _normalizeStyle(_ctx.pill(opt.color).style)
+                                }, _toDisplayString(opt.label), 7))
                               : (_openBlock(), _createElementBlock("span", {
                                   key: 4,
                                   class: "m-select-list-label",
@@ -9698,7 +9702,8 @@
                             (!_ctx.maxShown || scope.index < _ctx.maxShown)
                               ? (_openBlock(), _createElementBlock("span", {
                                   key: 0,
-                                  class: _normalizeClass(["m-select-val", [_ctx.chipOf(scope.opt), _ctx.people ? 'm-select-person' : '', scope.opt && scope.opt.color ? 'm-flow-pill m-flow-pill--color bg-' + scope.opt.color : '']])
+                                  class: _normalizeClass(["m-select-val", [_ctx.chipOf(scope.opt), _ctx.people ? 'm-select-person' : '', scope.opt && scope.opt.color ? 'm-flow-pill ' + _ctx.pill(scope.opt.color).class : '']]),
+                                  style: _normalizeStyle(scope.opt && scope.opt.color ? _ctx.pill(scope.opt.color).style : null)
                                 }, [
                                   (_ctx.people)
                                     ? (_openBlock(), _createBlock(_component_m_avatar, {
@@ -9726,7 +9731,7 @@
                                         onClick: _withModifiers($event => (scope.removeAtIndex(scope.index)), ["stop"])
                                       }, null, 8, ["aria-label", "onClick"]))
                                     : _createCommentVNode("", true)
-                                ], 2))
+                                ], 6))
                               : (scope.index === _ctx.maxShown)
                                 ? (_openBlock(), _createElementBlock("span", {
                                     key: 1,
@@ -9781,8 +9786,9 @@
                                     _createVNode(_component_q_item_label, null, {
                                       default: _withCtx(() => [
                                         _createElementVNode("span", {
-                                          class: _normalizeClass([_ctx.chipOf(scope.opt), scope.opt && scope.opt.color ? 'm-flow-pill m-flow-pill--color bg-' + scope.opt.color : ''])
-                                        }, _toDisplayString(_ctx.optLabel(scope.opt)), 3)
+                                          class: _normalizeClass([_ctx.chipOf(scope.opt), scope.opt && scope.opt.color ? 'm-flow-pill ' + _ctx.pill(scope.opt.color).class : '']),
+                                          style: _normalizeStyle(scope.opt && scope.opt.color ? _ctx.pill(scope.opt.color).style : null)
+                                        }, _toDisplayString(_ctx.optLabel(scope.opt)), 7)
                                       ]),
                                       _: 2
                                     }, 1024)
@@ -11138,15 +11144,66 @@
               ]))
             }
         } },
-        "m-flow-filter": { hash: "1f3251ad", make: function (Vue) {
-            const { resolveComponent: _resolveComponent, mergeProps: _mergeProps, openBlock: _openBlock, createBlock: _createBlock, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, createElementBlock: _createElementBlock, createVNode: _createVNode, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, createElementVNode: _createElementVNode, withModifiers: _withModifiers, withCtx: _withCtx, renderSlot: _renderSlot } = Vue
+        "m-flow-days": { hash: "7b852b91", make: function (Vue) {
+            const { resolveComponent: _resolveComponent, createVNode: _createVNode, toDisplayString: _toDisplayString, normalizeClass: _normalizeClass, createElementVNode: _createElementVNode, withModifiers: _withModifiers, withCtx: _withCtx, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, createBlock: _createBlock } = Vue
+
+            return function render(_ctx, _cache) {
+              const _component_q_icon = _resolveComponent("q-icon")
+              const _component_m_flow_date = _resolveComponent("m-flow-date")
+              const _component_q_menu = _resolveComponent("q-menu")
+
+              return (_ctx.panel)
+                ? (_openBlock(), _createElementBlock("button", {
+                    key: 0,
+                    type: "button",
+                    class: "m-flow-datebtn",
+                    "aria-label": _ctx.title + ', ' + (_ctx.text || _ctx.t('Choose the days'))
+                  }, [
+                    _createVNode(_component_q_icon, {
+                      name: "sym_o_calendar_today",
+                      size: "18px"
+                    }),
+                    _createElementVNode("span", {
+                      class: _normalizeClass({'m-flow-muted-text': !_ctx.text})
+                    }, _toDisplayString(_ctx.text || _ctx.t('Choose the days')), 3),
+                    _createVNode(_component_q_menu, {
+                      class: "m-flow-menu m-flow-datepop",
+                      "separate-close-popup": "",
+                      anchor: "bottom left",
+                      self: "top left",
+                      offset: [0, 6],
+                      onClick: _withModifiers(() => {}, ["stop"])
+                    }, {
+                      default: _withCtx(() => [
+                        _createVNode(_component_m_flow_date, {
+                          fields: _ctx.fields,
+                          name: _ctx.name,
+                          op: _ctx.op,
+                          title: _ctx.title,
+                          onOp: _ctx.setOp
+                        }, null, 8, ["fields", "name", "op", "title", "onOp"])
+                      ]),
+                      _: 1
+                    }, 8, ["onClick"])
+                  ], 8, ["aria-label"]))
+                : (_openBlock(), _createBlock(_component_m_flow_date, {
+                    key: 1,
+                    fields: _ctx.fields,
+                    name: _ctx.name,
+                    op: _ctx.op,
+                    title: _ctx.title,
+                    keep: _ctx.keep,
+                    onOp: _ctx.setOp
+                  }, null, 8, ["fields", "name", "op", "title", "keep", "onOp"]))
+            }
+        } },
+        "m-flow-filter": { hash: "3bad80b9", make: function (Vue) {
+            const { resolveComponent: _resolveComponent, mergeProps: _mergeProps, openBlock: _openBlock, createBlock: _createBlock, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, createElementBlock: _createElementBlock, createVNode: _createVNode, renderList: _renderList, Fragment: _Fragment, renderSlot: _renderSlot, normalizeClass: _normalizeClass } = Vue
 
             return function render(_ctx, _cache) {
               const _component_m_flow_op = _resolveComponent("m-flow-op")
               const _component_q_input = _resolveComponent("q-input")
-              const _component_q_icon = _resolveComponent("q-icon")
-              const _component_m_flow_date = _resolveComponent("m-flow-date")
-              const _component_q_menu = _resolveComponent("q-menu")
+              const _component_m_flow_days = _resolveComponent("m-flow-days")
 
               return (_openBlock(), _createElementBlock("div", {
                 class: _normalizeClass(["m-flow-filter", ['m-flow-filter--' + _ctx.f.kind, _ctx.panel ? 'm-flow-filter--panel' : '']]),
@@ -11225,49 +11282,15 @@
                             key: 4,
                             class: "m-flow-value"
                           }, [
-                            (_ctx.panel)
-                              ? (_openBlock(), _createElementBlock("button", {
-                                  key: 0,
-                                  type: "button",
-                                  class: "m-flow-datebtn",
-                                  "aria-label": _ctx.f.title + ', ' + (_ctx.dateText || _ctx.t('Choose the days'))
-                                }, [
-                                  _createVNode(_component_q_icon, {
-                                    name: "sym_o_calendar_today",
-                                    size: "18px"
-                                  }),
-                                  _createElementVNode("span", {
-                                    class: _normalizeClass({'m-flow-muted-text': !_ctx.dateText})
-                                  }, _toDisplayString(_ctx.dateText || _ctx.t('Choose the days')), 3),
-                                  _createVNode(_component_q_menu, {
-                                    class: "m-flow-menu m-flow-datepop",
-                                    "separate-close-popup": "",
-                                    anchor: "bottom left",
-                                    self: "top left",
-                                    offset: [0, 6],
-                                    onClick: _withModifiers(() => {}, ["stop"])
-                                  }, {
-                                    default: _withCtx(() => [
-                                      _createVNode(_component_m_flow_date, {
-                                        fields: _ctx.fields,
-                                        name: _ctx.f.name,
-                                        op: _ctx.op,
-                                        title: _ctx.f.title,
-                                        onOp: _ctx.setOp
-                                      }, null, 8, ["fields", "name", "op", "title", "onOp"])
-                                    ]),
-                                    _: 1
-                                  }, 8, ["onClick"])
-                                ], 8, ["aria-label"]))
-                              : (_openBlock(), _createBlock(_component_m_flow_date, {
-                                  key: 1,
-                                  fields: _ctx.fields,
-                                  name: _ctx.f.name,
-                                  op: _ctx.op,
-                                  title: _ctx.f.title,
-                                  keep: _ctx.keep,
-                                  onOp: _ctx.setOp
-                                }, null, 8, ["fields", "name", "op", "title", "keep", "onOp"]))
+                            _createVNode(_component_m_flow_days, {
+                              fields: _ctx.fields,
+                              name: _ctx.f.name,
+                              op: _ctx.op,
+                              title: _ctx.f.title,
+                              keep: _ctx.keep,
+                              panel: _ctx.panel,
+                              onOp: _ctx.setOp
+                            }, null, 8, ["fields", "name", "op", "title", "keep", "panel", "onOp"])
                           ]))
                         : (_openBlock(), _createElementBlock("div", {
                             key: 5,
@@ -11319,7 +11342,7 @@
               ], 64))
             }
         } },
-        "m-flow-op": { hash: "87f3a83f", make: function (Vue) {
+        "m-flow-op": { hash: "3c91b34f", make: function (Vue) {
             const { toDisplayString: _toDisplayString, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, createElementVNode: _createElementVNode, resolveComponent: _resolveComponent, createVNode: _createVNode, renderList: _renderList, Fragment: _Fragment, withModifiers: _withModifiers, normalizeClass: _normalizeClass, withKeys: _withKeys, withCtx: _withCtx } = Vue
 
             return function render(_ctx, _cache) {
@@ -11338,6 +11361,7 @@
                     }, _toDisplayString(_ctx.t('Operator')) + ":", 1))
                   : _createCommentVNode("", true),
                 _createElementVNode("button", {
+                  ref: "button",
                   type: "button",
                   class: "m-flow-op",
                   "data-k": "op",
@@ -11358,10 +11382,12 @@
                     "onUpdate:modelValue": $event => ((_ctx.shown) = $event),
                     "separate-close-popup": "",
                     "no-route-dismiss": "",
+                    "no-refocus": "",
                     class: "m-flow-menu m-flow-opmenu",
                     anchor: "bottom left",
                     self: "top left",
                     offset: [0, 6],
+                    onEscapeKey: _ctx.toButton,
                     onHide: _ctx.hidden
                   }, {
                     default: _withCtx(() => [
@@ -11393,7 +11419,7 @@
                       ], 40, ["aria-label", "onKeydown"])
                     ]),
                     _: 1
-                  }, 8, ["modelValue", "onUpdate:modelValue", "onHide"])
+                  }, 8, ["modelValue", "onUpdate:modelValue", "onEscapeKey", "onHide"])
                 ], 40, ["aria-expanded", "aria-label", "onKeydown"]),
                 _createVNode(_component_q_space),
                 (_ctx.clearable)
@@ -11426,8 +11452,8 @@
               ]))
             }
         } },
-        "m-flow-toolbar": { hash: "863d8ebd", make: function (Vue) {
-            const { createElementVNode: _createElementVNode, toDisplayString: _toDisplayString, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, createTextVNode: _createTextVNode, withModifiers: _withModifiers, resolveDirective: _resolveDirective, withDirectives: _withDirectives, resolveComponent: _resolveComponent, createVNode: _createVNode, withCtx: _withCtx, createBlock: _createBlock, normalizeClass: _normalizeClass, renderSlot: _renderSlot, withKeys: _withKeys } = Vue
+        "m-flow-toolbar": { hash: "358dd774", make: function (Vue) {
+            const { createElementVNode: _createElementVNode, toDisplayString: _toDisplayString, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, renderList: _renderList, Fragment: _Fragment, createTextVNode: _createTextVNode, withModifiers: _withModifiers, resolveDirective: _resolveDirective, withDirectives: _withDirectives, resolveComponent: _resolveComponent, createVNode: _createVNode, withCtx: _withCtx, createBlock: _createBlock, normalizeClass: _normalizeClass, normalizeStyle: _normalizeStyle, renderSlot: _renderSlot, withKeys: _withKeys } = Vue
 
             return function render(_ctx, _cache) {
               const _component_q_icon = _resolveComponent("q-icon")
@@ -11707,7 +11733,8 @@
                       (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(chip.values, (item) => {
                         return (_openBlock(), _createElementBlock("span", {
                           key: item.value,
-                          class: _normalizeClass(["m-flow-pill", item.color ? 'm-flow-pill--color bg-' + item.color : ''])
+                          class: _normalizeClass(["m-flow-pill", _ctx.pill(item.color).class]),
+                          style: _normalizeStyle(_ctx.pill(item.color).style)
                         }, [
                           (f.look === 'people')
                             ? (_openBlock(), _createBlock(_component_m_avatar, {
@@ -11729,7 +11756,7 @@
                               size: "12px"
                             })
                           ], 8, ["aria-label", "onClick"])
-                        ], 2))
+                        ], 6))
                       }), 128)),
                       (chip.more > 0)
                         ? (_openBlock(), _createElementBlock("span", {
@@ -11750,7 +11777,7 @@
                       ], 8, ["aria-label", "onClick"]),
                       _createVNode(_component_q_menu, {
                         ref_for: true,
-                        ref: _ctx.popRef,
+                        ref: (el) => _ctx.popRef(f, el),
                         "model-value": _ctx.open === f.name,
                         "onUpdate:modelValue": (shown) => { if (!shown) _ctx.leaveChip(f); },
                         onEscapeKey: $event => (_ctx.byKey = true),
