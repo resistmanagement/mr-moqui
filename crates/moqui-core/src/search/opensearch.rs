@@ -524,7 +524,7 @@ fn search_body(mappings: &[&DocumentMapping], request: &SearchRequest) -> Json {
             ),
         );
     }
-    body.insert("track_total_hits".into(), Json::Bool(true));
+    body.insert("track_total_hits".into(), Json::Bool(request.count_total));
     if !request.sort.is_empty() {
         let sort: Vec<Json> = request.sort.iter().map(|sort| sort_json(mappings, sort)).collect();
         body.insert("sort".into(), Json::Array(sort));
@@ -1373,10 +1373,15 @@ impl SearchBackend for OpenSearchBackend {
                 highlights,
             });
         }
+        let (total, total_relation) = if request.count_total {
+            (total, super::TotalRelation::Eq)
+        } else {
+            (hits.len() as u64, super::TotalRelation::Page)
+        };
         Ok(SearchPage {
             hits,
             total,
-            total_relation: super::TotalRelation::Eq,
+            total_relation,
         })
     }
 

@@ -1290,10 +1290,16 @@ list (ScreenQvt.js `flowNav`, WebrootVue.qvt.js `m-flow-*`); other themes and li
   `container` with the `m-list-actions` style before the list: the toolbar moves that element into its row as it mounts (in another
   theme it stays where it is).
 - **Filter**: the menu of the find fields (each `header-field` with a find widget; the first `text-find` is the search box and not in
-  the menu). Picking one adds its chip and opens its pop-up with the field's own widget (the `f_<field name>` slot, the widget Find
-  Options would draw); Apply submits the find form, Cancel or a click away puts the values back. A chip's x clears the field's keys (its
-  name and every `name_...` option) and submits. **Edit** opens a side panel with every filter that is on, Add filter, Add to favorites
-  (a name, then formSaveFind with the values as edited), Apply, Cancel and Clear all. The search box submits 600 ms after the last
+  the menu; a field hidden by its `hide` is not in it). Picking one adds its chip and opens its pop-up (`m-flow-filter`): the operator (`m-flow-op`), then what it asks for, a text,
+  one or two numbers, days (`m-flow-date`), or the field's own widget (the `f_<field name>` slot; a drop-down is a list to tick there, and
+  draws the operator between its search and its options). **A change submits the find form after a moment and the pop-up stays open**: the
+  list is drawn again, and the toolbar drawn with it opens the filter where the last one left it (`flowKept`, by the form's id: the
+  values not sent yet, the options read, the search, the scroll, the cursor). The first change of a pop-up is a step in the browser's
+  history, the next ones take its place (`m-form-link` `submitGo(true)`). A menu inside a pop-up needs `separate-close-popup`: without it
+  Quasar closes the menus it is in as well. A chip's x clears the field's keys (its name and every `name_...` option) and submits; each
+  value it shows has an x too, and says what the form holds, not what the list was drawn with. How values look is said by the `header-field`'s `container-style`: `m-filter-tags` (the option's `color`)
+  or `m-filter-people` (an avatar). **Edit** opens a side panel with every filter that is on, Add filter, Add to favorites
+  (a name, then formSaveFind with the values as edited), Apply, Cancel and Clear all: there nothing is submitted before Apply. The search box submits 600 ms after the last
   letter (Enter at once) with the `text-find`'s `default-operator` and `ignore-case`; the screen is drawn again and the new box takes
   the cursor and any letters typed meanwhile.
 - **Favorites** are the saved finds (`saved-finds="true"`): the menu applies one (`formListFindId`), and each one's menu renames it,

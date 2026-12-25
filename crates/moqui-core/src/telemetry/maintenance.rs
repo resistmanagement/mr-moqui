@@ -153,9 +153,16 @@ pub fn rollup_metrics(factory: &ExecutionContextFactory) -> Result<Document, Err
     let mut failed = 0_i64;
     for (source, target, width, max_periods) in [("minute", "hour", HOUR, 24), ("hour", "day", DAY, 7)] {
         let end = now.div_euclid(width) * width;
-        let (latest, oldest) = match boundary(&facade, target, true)
-            .and_then(|latest| boundary(&facade, source, false).map(|oldest| (latest, oldest)))
-        {
+        let retention = factory.conf_number::<i64>("telemetry", &format!("{source}-retention-days"), 0);
+        let since = (retention > 0).then(|| now.saturating_sub(retention.saturating_mul(DAY)).saturating_sub(DAY));
+        let boundaries = oldest_bucket(&facade, source, since).and_then(|oldest| {
+            let latest = match oldest {
+                Some(oldest) => latest_period(&facade, target, width, oldest, end)?,
+                None => None,
+            };
+            Ok((latest, oldest))
+        });
+        let (latest, oldest) = match boundaries {
             Ok(boundaries) => boundaries,
             Err(error) => {
                 failed += 1;
@@ -176,6 +183,20 @@ pub fn rollup_metrics(factory: &ExecutionContextFactory) -> Result<Document, Err
                 break;
             }
             match read_period(&facade, source, cursor, cursor + width, target, width) {
+                // nothing was measured then (the server was off): on to the next bucket there is, or a gap of
+                // max_periods would never be passed
+                Ok(documents) if documents.is_empty() => match oldest_bucket(&facade, source, Some(cursor + width)) {
+                    Ok(Some(next)) => {
+                        cursor = next.div_euclid(width) * width;
+                        continue;
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        failed += 1;
+                        tracing::error!(source, target, start = cursor, "telemetry rollup failed: {error}");
+                        break;
+                    }
+                },
                 Ok(documents) => {
                     let mut complete = true;
                     for chunk in documents.chunks(256) {
@@ -219,19 +240,52 @@ pub fn rollup_metrics(factory: &ExecutionContextFactory) -> Result<Document, Err
     ]))
 }
 
-fn boundary(facade: &SearchFacade, granularity: &str, descending: bool) -> Result<Option<i64>, Error> {
-    let mut query = SearchRequest::new(Query::eq("granularity", Value::string(granularity)));
-    query.limit = 1;
-    query.sort.push(SortField {
+/// The oldest bucket of `granularity`, from `since` on. Without a count, and from the retention's start: a table holds
+/// millions of minutes, and the days kept for years lie before the hours.
+fn oldest_bucket(facade: &SearchFacade, granularity: &str, since: Option<i64>) -> Result<Option<i64>, Error> {
+    let mut filters = vec![Query::eq("granularity", Value::string(granularity))];
+    if let Some(since) = since {
+        filters.push(Query::range("bucket_start", Some(Value::I64(since)), None));
+    }
+    let mut request = SearchRequest::new(Query::all(filters));
+    request.limit = 1;
+    request.count_total = false;
+    request.sort.push(SortField {
         field: "bucket_start".into(),
-        descending,
+        descending: false,
     });
     facade
-        .search(&Target::Index("otel_metrics".into()), &query)?
+        .search(&Target::Index("otel_metrics".into()), &request)?
         .hits
         .first()
         .map(|hit| bucket_time(&hit.body))
         .transpose()
+}
+
+/// The newest period before `end` that has rows of `granularity`, no older than `oldest`. A period's rows all start
+/// exactly at its start, so each period is one small lookup by time, newest first. Sorting every row of the
+/// granularity for the newest took longer than a search may once there were some days of them, and as nothing newer
+/// was written then, it never got through again.
+fn latest_period(
+    facade: &SearchFacade,
+    granularity: &str,
+    width: i64,
+    oldest: i64,
+    end: i64,
+) -> Result<Option<i64>, Error> {
+    let mut start = end - width;
+    while start >= oldest.div_euclid(width) * width {
+        let mut request = SearchRequest::new(Query::all(vec![
+            Query::eq("granularity", Value::string(granularity)),
+            Query::range("bucket_start", Some(Value::I64(start)), Some(Value::I64(start + 1))),
+        ]));
+        request.limit = 0;
+        if facade.search(&Target::Index("otel_metrics".into()), &request)?.total > 0 {
+            return Ok(Some(start));
+        }
+        start -= width;
+    }
+    Ok(None)
 }
 
 fn read_period(

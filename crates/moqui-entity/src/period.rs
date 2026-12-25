@@ -54,6 +54,22 @@ pub fn period_range(period: &str, offset: &str, basis: &str) -> Result<(Value, V
     Ok((stamp(from, &zone)?, stamp(thru, &zone)?))
 }
 
+/// The range of [`period_range`] as days, `[from, thru)`: for a field that holds a date and no time, which a moment where the user
+/// is would put on another day once the database reads it in its own zone.
+///
+/// # Errors
+///
+/// As [`period_range`].
+pub fn period_dates(period: &str, offset: &str, basis: &str) -> Result<(Date, Date), Error> {
+    let (from, thru) = period_range(period, offset, basis)?;
+    let zone = zone();
+    let day = |value: &Value| match value {
+        Value::Timestamp(at) => Ok(at.to_zoned_datetime(zone.clone()).date()),
+        _ => Err(Error::new("period bound is not a timestamp")),
+    };
+    Ok((day(&from)?, day(&thru)?))
+}
+
 /// The date of epoch millis, as a Date or Timestamp parameter reaches a script. A Date is the millis of its midnight in
 /// UTC (`moqui_lib::object`), which in a zone west of UTC is the day before, so millis on a UTC midnight are taken as
 /// that date; any other instant is dated in `zone`.
@@ -63,6 +79,26 @@ fn millis_date(millis: i64, zone: &TimeZone) -> Option<Date> {
         return Some(instant.to_zoned_datetime(TimeZone::UTC).date());
     }
     Some(instant.to_zoned_datetime(zone.clone()).date())
+}
+
+/// The UTC midnight of the day that begins at `start` where the user is (the bound of a period, or of a range of whole
+/// days), when it comes before `start`. A day without a time is kept as its UTC midnight (`moqui_lib::object`, as
+/// [`millis_date`] reads it): in a zone behind UTC that instant falls on the day before, so a search over days names
+/// it with its own day. None in a zone ahead of UTC, where the day's UTC midnight is already inside it.
+#[must_use]
+pub fn utc_day_start(start: &Value) -> Option<Value> {
+    utc_day_start_in(start, &zone())
+}
+
+fn utc_day_start_in(start: &Value, zone: &TimeZone) -> Option<Value> {
+    let Value::Timestamp(at) = start else {
+        return None;
+    };
+    let utc = stamp(at.to_zoned_datetime(zone.clone()).date(), &TimeZone::UTC).ok()?;
+    match &utc {
+        Value::Timestamp(midnight) if midnight < at => Some(utc),
+        _ => None,
+    }
 }
 
 /// The session time zone, else the server's, as Java's `ec.user.getCalendarSafe()`.
@@ -298,6 +334,19 @@ mod tests {
         assert!(matches!(from, Value::Timestamp(_)) && matches!(thru, Value::Timestamp(_)));
         assert!(period_range("day", "x", "").is_err());
         assert!(period_range("day", "0", "14/10/2026").is_err());
+    }
+
+    #[test]
+    fn a_whole_day_west_of_utc_also_holds_its_utc_midnight() {
+        let chicago = TimeZone::get("America/Chicago").unwrap();
+        let start = stamp("2026-11-02".parse().unwrap(), &chicago).unwrap();
+        // the day begins at 06:00 UTC in Chicago; a date of that day is kept as 00:00 UTC, before it
+        assert_eq!(utc_day_start_in(&start, &chicago), Some(stamp("2026-11-02".parse().unwrap(), &TimeZone::UTC).unwrap()));
+        let tokyo = TimeZone::get("Asia/Tokyo").unwrap();
+        let ahead = stamp("2026-11-02".parse().unwrap(), &tokyo).unwrap();
+        assert_eq!(utc_day_start_in(&ahead, &tokyo), None, "ahead of UTC the UTC midnight is inside the day");
+        let utc = stamp("2026-11-02".parse().unwrap(), &TimeZone::UTC).unwrap();
+        assert_eq!(utc_day_start_in(&utc, &TimeZone::UTC), None);
     }
 
     #[test]

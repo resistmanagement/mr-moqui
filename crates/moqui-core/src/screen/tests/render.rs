@@ -895,10 +895,10 @@ fn a_form_action_asked_for_before_login_is_not_where_screen_last_goes_back_to() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `save-parameters` keeps the request's parameters for the session's next request, as the shell's own `menuData` fetch
-/// does with what it took: they pass through it to the page's next request, once.
+/// `save-parameters` keeps the request's parameters for the session's next request. The shell's own `menuData` fetch
+/// passes on what it took of them, once, and not what its own address names: a list's filters stay with that list.
 #[test]
-fn the_pages_own_fetch_saves_its_parameters_for_the_next_request() {
+fn the_pages_own_fetch_passes_on_saved_parameters_and_not_its_own() {
     let world = World::open("");
     let dir = std::env::temp_dir().join(format!("moqui-screen-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -906,30 +906,31 @@ fn the_pages_own_fetch_saves_its_parameters_for_the_next_request() {
     std::fs::write(
         dir.join("Root.xml"),
         r#"<screen require-authentication="false">
+            <transition name="open" read-only="true"><default-response url="." save-parameters="true"/></transition>
             <transition name="menuData" read-only="true">
                 <default-response type="none" save-parameters="true"/></transition>
-            <widgets><label text="tab ${ec.context.tab || 'none'}"/></widgets></screen>"#,
+            <widgets><label text="tab ${ec.context.tab || 'none'}, tag ${ec.context.tagId || 'none'}"/></widgets></screen>"#,
     )
     .unwrap();
     let root = dir.join("Root.xml").to_string_lossy().into_owned();
-    let mut first = with_query(request("GET", "/menuData"), "tab", "two");
+    let mut first = with_query(request("GET", "/open"), "tab", "two");
     first.set_header("sec-fetch-site", "same-origin");
     first.set_header("sec-fetch-dest", "empty");
     let response = serve_at(&world.factory, first, &root);
     let cookie = super::header_value(&response, "Set-Cookie").expect("session cookie");
     let session = cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_string();
-    let follow = |path: &str| {
-        let mut next = request("GET", path);
+    let send = |mut next: crate::web::WebRequest| {
         next.set_header("sec-fetch-site", "same-origin");
         next.set_header("sec-fetch-dest", "empty");
         next.session_cookie = Some(session.clone());
         serve_at(&world.factory, next, &root)
     };
-    assert!(follow("/menuData").status < 400);
-    let page = follow("/").body_text();
-    assert!(page.contains("tab two"), "{page}");
-    let page = follow("/").body_text();
-    assert!(page.contains("tab none"), "{page}");
+    let menu = with_query(request("GET", "/menuData"), "tagId", "advisory");
+    assert!(send(menu).status < 400);
+    let page = send(request("GET", "/")).body_text();
+    assert!(page.contains("tab two, tag none"), "{page}");
+    let page = send(request("GET", "/")).body_text();
+    assert!(page.contains("tab none, tag none"), "{page}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

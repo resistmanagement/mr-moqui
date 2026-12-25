@@ -219,6 +219,7 @@ if (sri.doBoundaryComments()) sri.write("<!-- BEGIN form-list[@name=Rich] -->\n"
         }
         $v.fieldBoxClose();
         },
+                                    ...{"kind":"text","ops":false},
                                     "textFind": {"op": "contains", "ic": true}},
         {"name": "title", "title": () => ec.l10n.localize("Title"),
                                     "orderBy": "", "dialogAction": false, "findField": true, "dialogField": () => {
@@ -231,11 +232,13 @@ if (sri.doBoundaryComments()) sri.write("<!-- BEGIN form-list[@name=Rich] -->\n"
         }
         $v.fieldBoxClose();
         },
+                                    ...{"kind":"flag","ops":false},
                                     "textFind": null},
         {"name": "rowId", "title": () => ec.l10n.localize("Row ID"),
                                     "orderBy": "", "dialogAction": false, "findField": false, "dialogField": () => {
         $v.hidden({"name":"hidden","attrs":{},"parent":{"name":"header-field","attrs":{},"parent":{"name":"field","attrs":{"name":"rowId"},"parent":{"name":"form-list","attrs":{"name":"Rich"}}}}});
         },
+                                    ...{"kind":"flag","ops":false},
                                     "textFind": null}
     ],
     "allFields": [

@@ -132,12 +132,18 @@ feature("a drop-down in a list's filter chip is a list to tick: several values, 
         assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AZ"], "a second tick takes the value away")
         assert.equal(page.evaluate(() => document.querySelectorAll("#many .m-select-list-item--on").length), 1, "the chosen row is marked")
         page.locator("#many input").fill("alas")
-        page.waitFor(() => document.querySelectorAll("#many .m-select-list-item").length === 1)
+        page.waitFor(() => Array.from(document.querySelectorAll("#many .m-select-list-item")).map((el) => el.textContent.trim()).join() === "Arizona,Alaska")
         page.locator("#many input").press("ArrowDown")
+        page.keyboard.press("ArrowDown")
         page.keyboard.press(" ")
         assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AZ", "AK"], "ARROW DOWN from the search reaches the list, SPACE ticks")
         page.keyboard.press("Enter")
         assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AZ"], "ENTER on a row ticks it too, and does not apply the filter")
+        page.locator("#many input").press("Enter")
+        assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AZ", "AK"], "ENTER in the search ticks the one option it found")
+        page.locator("#many input").fill("zzz")
+        page.locator("#many input").press("Enter")
+        assert.deepEqual(page.evaluate(() => Array.from(window.vm.many || [])), ["AZ", "AK"], "and takes nothing away when it found none")
         assert.equal(page.evaluate(() => document.querySelector("#one .m-select-list-search")), null, "a short list has no search")
         assert.equal(page.evaluate(() => document.querySelectorAll("#one .q-radio").length), 3, "one value is chosen with radio buttons")
         page.locator(item("one", 2)).click()
@@ -146,6 +152,92 @@ feature("a drop-down in a list's filter chip is a list to tick: several values, 
         assert.equal(page.evaluate(() => window.vm.one), "AZ", "a choice replaces the last")
         page.locator(item("one", 3)).click()
         assert.equal(page.evaluate(() => window.vm.one), null, "clicking the chosen one again clears it")
+    },
+})
+
+feature("a list's filter stays open through its operators and values, its chip says a change at once, and the list drawn again keeps it", {
+    expect() {
+        const letters = "[{value:'A',label:'Alpha',color:'teal'},{value:'B',label:'Beta',color:'pink'},{value:'C',label:'Gamma'},{value:'D',label:'Delta'}]"
+        const filters = `[{name:'tag',title:'Tags',kind:'set',ops:true,look:'tags',given:given,values:[]},{name:'name',title:'Name',kind:'text',ops:true,given:given,values:[]},
+            {name:'due',title:'Due',kind:'date',ops:true,given:given,values:[]},{name:'net',title:'Net',kind:'number',ops:true,given:given,values:[]}]`
+        // a stand-in for the list: its form says what it asks for, and redraw() is the answer to the last of it, with a form of its own
+        const page = mount(`<div><input id="other"><test-flow-form v-for="drawn in [answers]" :key="drawn" v-slot="{ fields, given }"><div class="m-flow-list"><m-flow-toolbar form-id="test" :filters="${filters}">
+                <template v-slot:f_tag><m-drop-down id="tag" name="tag" v-model="fields.tag" multiple :options="${letters}"></m-drop-down></template></m-flow-toolbar></div></test-flow-form></div>`, { answers: 0 },
+            `window.asked = [];
+            const last = () => moqui.deepCopy(window.asked.length ? window.asked[window.asked.length - 1].fields : {});
+            moqui.qvt.components["test-flow-form"] = { provide() { return { mForm: this }; }, data() { return { fields: last(), given: last() }; }, template: '<div><slot :fields="fields" :given="given"></slot></div>',
+                methods: { submitGo(again) { window.asked.push({ again, fields: moqui.deepCopy(this.fields) }); } } };`)
+        const seen = () => page.evaluate(() => ({ open: document.querySelectorAll(".m-flow-pop").length, op: (document.querySelector(".m-flow-pop .m-flow-op-name") || {}).textContent, at: document.activeElement.dataset.k || "",
+            chips: Array.from(document.querySelectorAll(".m-flow-chip")).map((chip) => Array.from(chip.querySelectorAll(".m-flow-chip-title, .m-flow-chip-op, .m-flow-chip-text, .m-flow-pill-text")).map((el) => el.textContent.trim()).join(" ")) }))
+        const asked = (count) => { page.waitFor((count) => window.asked.length === count, { arg: count }); return page.evaluate(() => window.asked[window.asked.length - 1]) }
+        const answer = () => { page.evaluate(() => { window.vm.answers++; return true }); page.waitFor(() => !!document.querySelector(".m-flow-toolbar")) }
+        const add = (nth) => { page.locator(".m-flow-toolbar .m-flow-tbtn").last().click(); page.locator(".m-flow-filterlist .q-item").nth(nth).click(); page.waitFor(() => !!document.querySelector(".m-flow-pop")) }
+        const choose = (op) => { page.locator(".m-flow-pop .m-flow-op").click(); page.locator(`.m-flow-opmenu [data-op=${op}]`).click(); page.waitFor(() => !document.querySelector(".m-flow-opmenu")) }
+
+        add(0) // Tags
+        choose("none")
+        assert.equal(seen().open, 1, "the operator's list goes and the filter stays")
+        assert.equal(seen().op, "None of")
+        page.locator(".m-flow-pop .m-select-list-item").first().click()
+        assert.deepEqual(seen().chips, ["Tags: none of Alpha"], "the chip has the value by name before the list's answer")
+        let sent = asked(1)
+        assert.deepEqual([Array.from(sent.fields.tag), sent.fields.tag_not, sent.again], [["A"], "Y", false])
+        answer()
+        assert.deepEqual([seen().open, seen().op, seen().chips.join()], [1, "None of", "Tags: none of Alpha"], "the list drawn again keeps the filter open")
+        page.locator(".m-flow-pop .m-select-list-item").nth(1).click()
+        page.locator(".m-flow-pop .m-flow-op").click()
+        page.waitFor(() => !!document.querySelector(".m-flow-opmenu"))
+        assert.equal(asked(2).again, true, "another change of the open filter takes the last one's place in the browser's history")
+        answer()
+        page.waitFor(() => document.querySelectorAll(".m-flow-opmenu").length === 1 && document.querySelectorAll(".m-flow-pop").length === 1)
+        page.locator(".m-flow-opmenu [data-op=none]").click()
+        page.waitFor(() => !document.querySelector(".m-flow-opmenu"))
+        assert.equal(seen().open, 1, "the operators open as the answer came are still there to choose from")
+        page.keyboard.press("Escape")
+        page.waitFor(() => !document.querySelector(".m-flow-pop"))
+        page.locator(".m-flow-pill-x").first().click()
+        assert.deepEqual(seen().chips, ["Tags: none of Beta"])
+        assert.equal(seen().open, 0, "a value taken off its chip opens nothing")
+        assert.deepEqual(Array.from(asked(3).fields.tag), ["B"])
+        answer()
+
+        add(1) // Name
+        page.keyboard.type("ma")
+        asked(4)
+        page.keyboard.type("r")
+        answer()
+        page.waitFor(() => document.activeElement.dataset.k === "in")
+        assert.equal(page.evaluate(() => document.activeElement.value), "mar", "what was typed while the answer was on its way is still there, and the cursor")
+        assert.equal(asked(5).fields.name, "mar")
+        page.keyboard.press("Enter")
+        page.waitFor(() => !document.querySelector(".m-flow-pop"))
+        answer()
+
+        add(3) // Net
+        choose("between")
+        page.locator(".m-flow-numbers input").first().fill("many")
+        page.waitFor(() => !!document.querySelector(".m-flow-fault"))
+        assert.equal(page.evaluate(() => window.asked.length), 5, "a word where a number goes asks for nothing")
+        page.locator(".m-flow-numbers input").first().fill("10")
+        assert.equal(asked(6).fields.net_from, "10")
+        answer()
+        assert.equal(seen().op, "Between", "one number is not At least while the filter is open")
+        page.locator(".m-flow-numbers input").nth(1).fill("2500")
+        asked(7)
+        assert.equal(seen().chips[2], "Net: 10 \u2013 2,500")
+        answer()
+        page.keyboard.press("Escape")
+        page.waitFor(() => !document.querySelector(".m-flow-pop"))
+
+        add(2) // Due
+        choose("between")
+        page.locator(".m-dcal-day").nth(9).click()
+        page.locator(".m-dcal-day").nth(19).click()
+        page.waitFor(() => { const { fields } = window.asked[window.asked.length - 1]; return /-10$/.test(fields.due_from) && /-20$/.test(fields.due_thru) })
+        assert.equal(seen().open, 1, "two clicks are the first and the last day, and the filter stays")
+        page.locator(".m-flow-chip-x").last().click()
+        assert.equal(seen().chips.length, 3, "a chip goes at once")
+        page.waitFor(() => window.asked[window.asked.length - 1].fields.due_from === undefined)
     },
 })
 

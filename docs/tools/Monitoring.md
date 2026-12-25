@@ -187,6 +187,8 @@ with an `artifact` override and the receiver limits written out:
   `rollup_TelemetryMetrics_hourly` rolls minutes into hours and days. An unpartitioned table's rows are deleted in
   batches of `retention-batch-rows` (5000), each its own transaction, for at most `retention-max-minutes` (30) an index
   a run; the next run goes on. One statement over a large table outran the statement timeout and deleted nothing.
+  The rollup finds where it stopped by asking for one hour at a time, newest first, and does at most 24 hours and 7 days
+  a run, so summaries that stopped for days are caught up over the next runs, while their minutes are kept.
 - **Day partitions** (Postgres search backend): `<search-facade><postgres partition-telemetry="true"
   partition-days-ahead="3"/>` makes new `otel_spans`, `otel_logs`, `otel_metrics` and `monitor_annotations` tables
   partitioned by UTC day (`<table>_p<yyyymmdd>`, with a `<table>_default` for rows of a day with no partition);
