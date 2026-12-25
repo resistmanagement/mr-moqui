@@ -3239,8 +3239,8 @@ fn screen_attribute() -> crate::transaction::TransactionAttribute {
     }
 }
 
-/// Run `body`, in a transaction when `begin` is set, as [`screen_attribute`] says. The
-/// transaction joins one already in place. Errors the actions left in the message facade roll it back without failing
+/// Run `body`, in a transaction when `begin` is set and none is in place, as [`screen_attribute`] says; in one
+/// already in place it runs as without `begin`. Errors the actions left in the message facade roll it back without failing
 /// the call.
 pub(super) fn in_transaction<T>(
     begin: bool,
@@ -3256,6 +3256,11 @@ pub(super) fn in_transaction<T>(
         return body();
     };
     let tx = facade.transactions_for(crate::service::semaphore_entity_name())?;
+    // begun only where there is none: a render inside a transaction in place (a service that renders a page, an agent
+    // reading one) runs in it as a screen without begin-transaction does, and leaves its errors to the one that began it
+    if tx.in_transaction() {
+        return body();
+    }
     let timeout = timeout
         .and_then(|seconds| u64::try_from(seconds).ok())
         .map(std::time::Duration::from_secs);
