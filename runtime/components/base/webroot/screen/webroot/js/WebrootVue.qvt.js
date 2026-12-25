@@ -1550,7 +1550,8 @@
         if (ahead && (hasBody || load)) return null;
         const controller = taken ? taken.controller : new root.AbortController();
         const options = { signal: controller.signal, accept: "text/html,application/javascript,*/*", load };
-        const holder = ahead ? { watchPart_: null } : null;
+        // what changes while it waits is taken by the component that shows it, not by this one, which shows nothing
+        const holder = ahead ? { watchPart_: null, watchTake() {}, watchReload() {} } : null;
         if (taken && moqui.watch) moqui.watch.handOver(taken.holder, part);
         else if ((part || holder) && moqui.watch) options.watch = moqui.watch.part(part || holder, "screen");
         if (negotiate) options.headers = { "X-Moqui-Client-Modes": moqui.clientModesHeader };
@@ -1564,7 +1565,10 @@
             const promise = moqui.request(url, options);
             // an answer nobody takes, or one dropped, is no error
             promise.catch(() => {});
-            moqui.screenAhead.pending = { url, key: aheadKey, promise, controller, at: Date.now(), holder };
+            const pending = { url, key: aheadKey, promise, controller, at: Date.now(), holder };
+            moqui.screenAhead.pending = pending;
+            // one that nobody took is not kept: it would be watched as a page that is shown
+            setTimeout(() => { if (moqui.screenAhead.pending === pending) moqui.screenAhead.drop(); }, moqui.screenAhead.AGE_MS);
             return controller;
         }
         // a query longer than the server takes in an address goes as the body: a screen reads its parameters from either
