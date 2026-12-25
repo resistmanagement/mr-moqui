@@ -6429,8 +6429,11 @@
             },
             // not while it is open: Quasar would leave the one and open the other
             chooseSheet() {
+                if (this.popupOpen || !this.touch) return;
                 const count = (this.allOptions || []).length;
-                if (!this.popupOpen) this.sheet = this.touch && (this.serverSearch || this.combo || count > 10 || (!count && !!this.optionsUrl));
+                // what it depends on is not chosen yet: there is nothing to open
+                const waits = !count && !this.dependsOptional && !dependsValues(this, this.dependsOn, this.optionsParameters).hasAllParms;
+                this.sheet = !waits && (this.serverSearch || this.combo || count > 10 || (!count && !!this.optionsUrl));
             },
             // the sheet is drawn at the end of the page, so its field is listened to there. Safari and Chrome bring the keyboard up as
             // the focused field's inputmode changes
@@ -6447,7 +6450,9 @@
             // is answering, when Quasar closes the menu for a moment and opens it again with the answer (the text typed stays)
             onPopupHide() {
                 const select = this.$refs.qSelect;
-                if (!this.filtering) { this.popupOpen = false; this.typing = false; this.chooseSheet(); }
+                // a sheet closes once, for good: an answer still on its way is not shown, so the next opening asks again
+                if (this.sheet && this.filtering) this.lastSearch = null;
+                if (this.sheet || !this.filtering) { this.popupOpen = false; this.typing = false; this.chooseSheet(); }
                 if (this.filtering) return;
                 if (this.multiple && select && select.updateInputValue) select.updateInputValue("", true);
             },
