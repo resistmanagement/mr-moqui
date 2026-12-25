@@ -2377,6 +2377,35 @@ fn a_presenter_sessions_mark_is_found_by_its_id() {
     assert_eq!(presenter_mark_of(&factory, "no-such-session"), None);
 }
 
+/// An app ends a session's sockets and streams at a time it sets, or its terminals and coding agents alone; a value
+/// that is no time ends them at once.
+#[test]
+fn a_sessions_sockets_end_when_its_app_says() {
+    let (_lock, ctx, _facade, _key) = setup();
+    let _entered = ctx.enter();
+    let factory = Arc::clone(ctx.factory());
+    let over = |name: &str, until: Option<&str>| {
+        let id = {
+            let _request = RequestSessionScope::begin();
+            let guard = bind(&factory, None, None, false).unwrap();
+            set_session_attribute("kept", Some("Y"));
+            set_session_attribute(name, until);
+            guard.session_id()
+        };
+        (sockets_over(&factory, &id), tools_over(&factory, &id))
+    };
+    let soon = (now_millis() + 60_000).to_string();
+    let past = (now_millis() - 1).to_string();
+    for (name, ended) in [(SOCKETS_UNTIL, (true, false)), (TOOLS_UNTIL, (false, true))] {
+        assert_eq!(over(name, None), (false, false));
+        assert_eq!(over(name, Some(&soon)), (false, false));
+        for until in ["0", past.as_str(), "no time"] {
+            assert_eq!(over(name, Some(until)), ended, "{name} {until}");
+        }
+    }
+    assert!(!sockets_over(&factory, "no-such-session"));
+}
+
 #[test]
 fn a_key_login_names_its_kind_for_the_request_and_a_cookie_session_has_none() {
     let (_lock, ctx, facade, _key) = setup();

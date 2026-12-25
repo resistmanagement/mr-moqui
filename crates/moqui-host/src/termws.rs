@@ -47,7 +47,7 @@ use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::http::{plain, Closing, HttpState, OnListener};
-use crate::notws::{origin_allowed, session_cookie, session_user, RequestSite};
+use crate::notws::{origin_allowed, session_cookie, tools_user, RequestSite};
 use crate::term::access::{self, Facts, Refusal};
 use crate::term::registry::Registry;
 use crate::term::session::{Kind, Out};
@@ -144,7 +144,7 @@ pub(crate) async fn upgrade(
     let loaded = tokio::task::spawn_blocking(move || -> Result<(Option<(String, String)>, bool), CoreError> {
         let (user_id, failed) = match key {
             Some(key) => crate::notws::key_user(Arc::clone(&factory), key, client)?,
-            None => (session_user(Arc::clone(&factory), lookup_id)?, false),
+            None => (tools_user(Arc::clone(&factory), lookup_id)?, false),
         };
         let Some(user_id) = user_id else {
             return Ok((None, failed));
@@ -287,7 +287,7 @@ impl SignIn {
             }
             None => {
                 let lookup = (Arc::clone(&self.factory), self.session_id.clone());
-                match tokio::task::spawn_blocking(move || session_user(lookup.0, lookup.1)).await {
+                match tokio::task::spawn_blocking(move || tools_user(lookup.0, lookup.1)).await {
                     Ok(result) => result,
                     Err(_) => return true,
                 }

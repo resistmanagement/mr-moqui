@@ -622,6 +622,47 @@ fn a_presenter_content_session_writes_nothing() {
     assert_eq!(found.as_deref(), Some("read"), "nothing was written");
 }
 
+/// What the `before-request` actions decide holds for the whole request: an answer of theirs is the answer, so the servlet
+/// does not run, and a request they mark as one that only reads writes nothing, though the page around it works.
+#[test]
+fn before_request_actions_end_a_request_or_keep_it_to_reading() {
+    let scripts = Scripts::new("beforerequest");
+    let servlet = scripts.write(
+        "Act.js",
+        r#"({ doGet(request, response) {
+            ec.cache.getCache("test.servlets").put("ran " + request.pathInfo, "Y")
+            let outcome = "wrote"
+            try {
+                ec.artifactExecution.disableAuthz()
+                ec.entity.makeValue("moqui.basic.EnumerationType").setFields({enumTypeId: "BeforeSpec" + Date.now() + Math.random(), description: "x"}, true, null, null).create()
+            } catch (err) { outcome = String(err.message || err) }
+            response.setContentType("text/plain")
+            response.write(outcome)
+        } })"#,
+    );
+    let world = World::open_in_framework(&conf(&format!(
+        r#"<servlet name="Act" location="{servlet}"><url-pattern>/act/*</url-pattern></servlet>
+           <before-request><actions><script><![CDATA[
+               const path = ec.web.request.pathInfo || ec.web.request.requestURI
+               if (path.endsWith("/away")) ec.web.response.sendRedirect("/elsewhere")
+               if (path.endsWith("/look")) ec.web.request.setAttribute("moqui.readOnly", "a support session")
+           ]]></script></actions></before-request>"#
+    )));
+    let root = webroot().to_string_lossy().into_owned();
+    let act = |path: &str| serve_at(&world.factory, request("GET", path), &root);
+    assert_eq!(act("/act/plain").body_text(), "wrote");
+    let away = act("/act/away");
+    assert_eq!((away.status, header_value(&away, "Location").as_deref()), (302, Some("/elsewhere")));
+    assert_eq!(cached(&world, "ran /plain"), "Y");
+    assert_eq!(cached(&world, "ran /away"), "", "the servlet does not run after the answer");
+    let look = act("/act/look").body_text();
+    assert!(look.starts_with(crate::entity::fence::FENCE_ERROR), "{look}");
+    // a parameter of that name is no attribute, and the fence of one request is not the next one's
+    let mut asked = request("GET", "/act/plain");
+    asked.query.push(("moqui.readOnly".to_string(), "x".to_string()));
+    assert_eq!(serve_at(&world.factory, asked, &root).body_text(), "wrote");
+}
+
 /// A picture of a page as its user (docs/ai/Assist.md, "Screenshots"): the web session its key signed in is that user's
 /// and writes nothing, holds no more than they let agents hold, says in the login history what it was, ends with the
 /// picture, and is refused past its time when nothing ended it.

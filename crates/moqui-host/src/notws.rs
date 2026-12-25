@@ -495,11 +495,32 @@ pub(crate) fn session_user(
     factory: Arc<ExecutionContextFactory>,
     session_id: String,
 ) -> Result<Option<String>, CoreError> {
+    session_user_unless(factory, session_id, |_, _| false)
+}
+
+/// [`session_user`] for a terminal or a coding agent: none while the session's app has the server's tools closed to it
+/// ([`moqui_core::user::TOOLS_UNTIL`]).
+#[cfg(any(feature = "tui", feature = "code"))]
+pub(crate) fn tools_user(
+    factory: Arc<ExecutionContextFactory>,
+    session_id: String,
+) -> Result<Option<String>, CoreError> {
+    session_user_unless(factory, session_id, moqui_core::user::tools_over)
+}
+
+fn session_user_unless(
+    factory: Arc<ExecutionContextFactory>,
+    session_id: String,
+    refused: fn(&ExecutionContextFactory, &str) -> bool,
+) -> Result<Option<String>, CoreError> {
     let owner = Arc::clone(&factory);
     let looked = Arc::clone(&factory);
-    let rx = factory
-        .request_pool()
-        .try_submit(owner, move || user_of(&looked, &session_id))?;
+    let rx = factory.request_pool().try_submit(owner, move || {
+        if refused(&looked, &session_id) {
+            return Ok(None);
+        }
+        user_of(&looked, &session_id)
+    })?;
     match rx.recv() {
         Ok(result) => result,
         Err(_) => Err(CoreError::new("request worker stopped")),
@@ -556,6 +577,10 @@ fn session_user_id(factory: &ExecutionContextFactory, session_id: &str) -> Resul
     if moqui_core::user::presenter_mark_of(factory, session_id)
         .is_some_and(|mark| moqui_core::user::mark_only_reads(&mark))
     {
+        return Ok(None);
+    }
+    // a session whose app ended its sockets (an app's support session, whose requests it checks one by one)
+    if moqui_core::user::sockets_over(factory, session_id) {
         return Ok(None);
     }
     moqui_core::user::session::session_user_id(factory, session_id)

@@ -2446,10 +2446,44 @@ pub fn presenter_mark() -> Option<String> {
 /// (plans/archive/Assist-Presenter.md §2.3; a screen request of it runs in the read fence instead).
 #[must_use]
 pub fn presenter_mark_of(factory: &ExecutionContextFactory, session_id: &str) -> Option<String> {
+    attribute_of(factory, session_id, PRESENTER_MARK)
+}
+
+/// The session attribute an app sets to end a web session's sockets and streams: a time in milliseconds from which they
+/// are refused, and the open ones closed at their next check, as if no one was signed in (0: none from the start). A
+/// session without it has them as long as it lives. The `before-request` actions, where an app checks a request, are
+/// not run for a socket.
+pub const SOCKETS_UNTIL: &str = "moqui.sockets.until";
+
+/// Whether the web session `session_id` may have no socket or stream now ([`SOCKETS_UNTIL`]). A value that is no time
+/// refuses them.
+#[must_use]
+pub fn sockets_over(factory: &ExecutionContextFactory, session_id: &str) -> bool {
+    time_over(factory, session_id, SOCKETS_UNTIL)
+}
+
+/// The session attribute an app sets to end a web session's terminals and coding agents alone (`/termws`, `/agentws`), as
+/// [`SOCKETS_UNTIL`] ends every socket: an administrator who has the server's tools for an hour at a time.
+pub const TOOLS_UNTIL: &str = "moqui.tools.until";
+
+/// Whether the web session `session_id` may have no terminal and no coding agent now ([`TOOLS_UNTIL`]).
+#[must_use]
+pub fn tools_over(factory: &ExecutionContextFactory, session_id: &str) -> bool {
+    time_over(factory, session_id, TOOLS_UNTIL)
+}
+
+/// Whether the time an attribute of the session names has passed; false when the session has no such attribute.
+fn time_over(factory: &ExecutionContextFactory, session_id: &str, name: &str) -> bool {
+    attribute_of(factory, session_id, name)
+        .is_some_and(|until| !until.parse::<f64>().is_ok_and(|until| until > now_millis() as f64))
+}
+
+/// An attribute of the web session `session_id`, live on this node or else in its row; None when unset or empty.
+fn attribute_of(factory: &ExecutionContextFactory, session_id: &str, name: &str) -> Option<String> {
     {
         let table = lock_sessions(factory);
         if let Some(live) = table.sessions.get(session_id) {
-            return attribute_text(live.attributes.get(PRESENTER_MARK)).filter(|mark| !mark.is_empty());
+            return attribute_text(live.attributes.get(name)).filter(|value| !value.is_empty());
         }
     }
     let facade = factory.entity()?;
@@ -2467,7 +2501,7 @@ pub fn presenter_mark_of(factory: &ExecutionContextFactory, session_id: &str) ->
         .and_then(Value::as_str)?
         .to_string();
     let attributes = parse_attributes(&text).ok()?;
-    attribute_text(attributes.get(PRESENTER_MARK)).filter(|mark| !mark.is_empty())
+    attribute_text(attributes.get(name)).filter(|value| !value.is_empty())
 }
 
 /// One session attribute as text. Maps and lists are returned as JSON.

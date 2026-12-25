@@ -268,4 +268,18 @@ in a context frame of its own.
 </actions></before-request>
 ```
 
+`before-request` may decide about the whole request, as an app's checks do:
+
+- An answer of its own (`ec.web.response.sendRedirect`, `sendError`) is the request's answer: no filter, servlet, screen or
+  transition runs after it.
+- `ec.web.request.setAttribute('moqui.readOnly', 'a support session')` holds the rest of the request to reading: it runs in
+  a [read fence](../security/Attack-Surface-AI.md#the-read-fence) that nothing it calls lifts, and the text says why in the
+  log. Only server code sets a request attribute; a parameter of the name does nothing.
+
+These actions do not run for a socket or an event stream. An app that checks a session request by request ends those of the
+session with the session attribute `moqui.sockets.until`, a time in milliseconds (0 for none at all): from then on a new one
+is refused and an open one closes at its next check.
+`moqui.tools.until` does the same for the session's terminals and coding agents alone (`/termws`, `/agentws`), for an app
+that gives an administrator the server's tools for a time.
+
 Differences from Java are in [Parity-Diffs](../../plans/Parity-Diffs.md#screen-and-web-review-2026-10-20) (P9-02, P9-03).

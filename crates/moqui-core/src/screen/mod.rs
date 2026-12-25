@@ -124,6 +124,11 @@ pub const ROOT_SCREEN: &str = "component://webroot/screen/webroot.xml";
 /// `refused` when the request tried to write.
 pub const ASSIST_ACT_HEADER: &str = "X-Moqui-Assist-Act";
 
+/// The request attribute a webapp's `before-request` actions set when the request may only read (an app's support
+/// session that looks at a customer's records): its value names why, and the rest of the request runs in a read fence
+/// that nothing it calls lifts. Only code on the server sets a request attribute.
+pub const READ_ONLY_ATTRIBUTE: &str = "moqui.readOnly";
+
 /// Where a path landed.
 #[derive(Clone, Debug)]
 pub struct ScreenHit {
@@ -646,6 +651,15 @@ fn run_request(
         return Ok(refused);
     }
     scripts.run_actions("before-request", parameters)?;
+    // what these actions answered (a redirect of a session that may not go on) is the answer: a transition or a screen's
+    // actions would run all the same after it
+    if web::output_sent() {
+        return Ok(web::take_response());
+    }
+    let _reads_only = web::attribute(READ_ONLY_ATTRIBUTE)
+        .map(|label| moqui_lib::object::to_plain_string(&label))
+        .filter(|label| !label.is_empty())
+        .map(crate::entity::fence::enter_firm);
     let Some(found) = scripts.match_servlet(&request.path) else {
         return Ok(web::json_error(404, "Not found"));
     };

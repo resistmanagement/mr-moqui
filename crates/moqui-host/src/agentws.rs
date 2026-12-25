@@ -48,7 +48,7 @@ use moqui_core::user::verify_session_cookie;
 use moqui_lib::sync::lock;
 
 use crate::http::{plain, Closing, HttpState};
-use crate::notws::{origin_allowed, session_cookie, session_user, take, Bucket, RequestSite};
+use crate::notws::{origin_allowed, session_cookie, take, tools_user, Bucket, RequestSite};
 
 type CoreError = moqui_core::context::Error;
 
@@ -194,7 +194,7 @@ pub(crate) async fn upgrade(
     let loaded = tokio::task::spawn_blocking(move || -> Result<(Option<String>, bool), CoreError> {
         match (key, lookup) {
             (Some(key), _) => crate::notws::key_user(factory, key, client),
-            (None, Credential::Session(id)) => Ok((session_user(factory, id)?, false)),
+            (None, Credential::Session(id)) => Ok((tools_user(factory, id)?, false)),
             (None, Credential::KeyHash(_)) => Ok((None, false)),
         }
     })
@@ -290,7 +290,7 @@ async fn still_signed_in(factory: &Arc<ExecutionContextFactory>, credential: &mu
         }
         Credential::Session(id) => {
             let factory = Arc::clone(factory);
-            match tokio::task::spawn_blocking(move || session_user(factory, id)).await {
+            match tokio::task::spawn_blocking(move || tools_user(factory, id)).await {
                 Ok(result) => result,
                 Err(_) => return true,
             }
