@@ -684,7 +684,7 @@
                 size: at(n, "size") || null, style: at(n, "size") ? null : "width:100%;",
                 maxlength: at(n, "maxlength") || null, disable: disabled || null,
                 class: cls(check.v.classes || null, align === "center" ? "text-center" : align === "right" ? "text-right" : null),
-                ...requiredAttrs(n, check), mask: mask ? quasarMask(mask) : null, "fill-mask": mask ? "_" : null,
+                inputmode: at(n, "input-mode") || null, ...requiredAttrs(n, check), mask: mask ? quasarMask(mask) : null, "fill-mask": mask ? "_" : null,
                 "reverse-fill-mask": mask && check.number ? true : null, ":rules": rulesOf(n, check), form: owner(), tooltip: tip(n)
             };
             Object.assign(attrs, defaultAttrs(n));

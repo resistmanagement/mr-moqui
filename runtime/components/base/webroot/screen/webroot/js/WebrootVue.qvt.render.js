@@ -8808,7 +8808,7 @@
               ], 10, ["id", "data-stacked"]))
             }
         } },
-        "m-date-period": { hash: "256a17e8", make: function (Vue) {
+        "m-date-period": { hash: "424d7a37", make: function (Vue) {
             const { resolveComponent: _resolveComponent, openBlock: _openBlock, createBlock: _createBlock, createCommentVNode: _createCommentVNode, createVNode: _createVNode, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, withCtx: _withCtx, createElementBlock: _createElementBlock, createElementVNode: _createElementVNode } = Vue
 
             return function render(_ctx, _cache) {
@@ -8917,6 +8917,7 @@
                         "onUpdate:modelValue": $event => ((_ctx.fields[_ctx.name+'_pdate']) = $event),
                         mask: "####-##-##",
                         "fill-mask": "",
+                        inputmode: "numeric",
                         for: _ctx.id,
                         name: _ctx.name+'_pdate',
                         form: _ctx.form,
@@ -9071,7 +9072,7 @@
                     ]))
             }
         } },
-        "m-date-time": { hash: "354308c5", make: function (Vue) {
+        "m-date-time": { hash: "ba6b8dc5", make: function (Vue) {
             const { resolveComponent: _resolveComponent, withModifiers: _withModifiers, withKeys: _withKeys, createVNode: _createVNode, withCtx: _withCtx, renderSlot: _renderSlot, openBlock: _openBlock, createBlock: _createBlock, createCommentVNode: _createCommentVNode, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, mergeProps: _mergeProps, createSlots: _createSlots } = Vue
 
             return function render(_ctx, _cache) {
@@ -9107,8 +9108,9 @@
                 style: {"max-width":"max-content"},
                 "bg-color": _ctx.bg
               }, _ctx.errorAttrs, {
+                inputmode: _ctx.touch && _ctx.hasDate && !_ctx.typing ? 'none' : 'numeric',
                 onFocus: $event => (_ctx.focused = true),
-                onBlur: $event => (_ctx.focused = false),
+                onBlur: _ctx.onBlur,
                 onClick: _ctx.openFromField
               }), _createSlots({
                 after: _withCtx(() => [
@@ -9215,7 +9217,7 @@
                       key: "1"
                     }
                   : undefined
-              ]), 1040, ["label", "model-value", "onUpdate:modelValue", "rules", "mask", "fill-mask", "placeholder", "for", "name", "form", "disable", "size", "clearable", "bg-color", "onFocus", "onBlur", "onClick"]))
+              ]), 1040, ["label", "model-value", "onUpdate:modelValue", "rules", "mask", "fill-mask", "placeholder", "for", "name", "form", "disable", "size", "clearable", "bg-color", "inputmode", "onFocus", "onBlur", "onClick"]))
             }
         } },
         "m-diagram-zoom": { hash: "36b2b70c", make: function (Vue) {
@@ -9449,7 +9451,7 @@
                     ], 8, ["id"]))
             }
         } },
-        "m-drop-down": { hash: "aff048af", make: function (Vue) {
+        "m-drop-down": { hash: "73f57c78", make: function (Vue) {
             const { resolveComponent: _resolveComponent, createVNode: _createVNode, vModelText: _vModelText, withModifiers: _withModifiers, withKeys: _withKeys, createElementVNode: _createElementVNode, withDirectives: _withDirectives, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, mergeProps: _mergeProps, createBlock: _createBlock, toDisplayString: _toDisplayString, renderList: _renderList, Fragment: _Fragment, normalizeClass: _normalizeClass, normalizeStyle: _normalizeStyle, createTextVNode: _createTextVNode, withCtx: _withCtx, renderSlot: _renderSlot, createSlots: _createSlots } = Vue
 
             return function render(_ctx, _cache) {
@@ -9671,7 +9673,10 @@
                     multiple: _ctx.multiple,
                     "emit-value": !_ctx.onSelectGoTo,
                     "map-options": "",
-                    behavior: "menu",
+                    behavior: _ctx.sheet ? 'dialog' : 'menu',
+                    inputmode: _ctx.keyboard,
+                    placeholder: _ctx.sheet && _ctx.popupOpen ? _ctx.t('Search') : undefined,
+                    onPopupShow: _ctx.onPopupShow,
                     "new-value-mode": _ctx.combo ? 'add-unique' : undefined,
                     "menu-offset": [0, 4],
                     "popup-content-class": _ctx.multiple ? 'm-select-menu m-select-menu--multi' : 'm-select-menu',
@@ -9850,7 +9855,7 @@
                           key: "3"
                         }
                       : undefined
-                  ]), 1040, ["model-value", "onUpdate:modelValue", "use-chips", "name", "for", "form", "input-debounce", "onFilter", "clearable", "disable", "multiple", "emit-value", "new-value-mode", "popup-content-class", "onPopupHide", "rules", "label", "loading", "bg-color", "options"]))
+                  ]), 1040, ["model-value", "onUpdate:modelValue", "use-chips", "name", "for", "form", "input-debounce", "onFilter", "clearable", "disable", "multiple", "emit-value", "behavior", "inputmode", "placeholder", "onPopupShow", "new-value-mode", "popup-content-class", "onPopupHide", "rules", "label", "loading", "bg-color", "options"]))
             }
         } },
         "m-dynamic-container": { hash: "70ca5338", make: function (Vue) {
@@ -10291,15 +10296,16 @@
                   }, 16, ["outlined", "borderless", "label", "bg-color", "disable"]))
             }
         } },
-        "m-file": { hash: "4423bd8", make: function (Vue) {
-            const { resolveComponent: _resolveComponent, createVNode: _createVNode, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, withCtx: _withCtx, openBlock: _openBlock, createBlock: _createBlock, createCommentVNode: _createCommentVNode, mergeProps: _mergeProps } = Vue
+        "m-file": { hash: "ace34c22", make: function (Vue) {
+            const { resolveComponent: _resolveComponent, withModifiers: _withModifiers, createVNode: _createVNode, toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, withCtx: _withCtx, openBlock: _openBlock, createBlock: _createBlock, createCommentVNode: _createCommentVNode, mergeProps: _mergeProps } = Vue
 
             return function render(_ctx, _cache) {
-              const _component_q_icon = _resolveComponent("q-icon")
+              const _component_q_btn = _resolveComponent("q-btn")
               const _component_q_tooltip = _resolveComponent("q-tooltip")
               const _component_q_file = _resolveComponent("q-file")
 
               return (_openBlock(), _createBlock(_component_q_file, _mergeProps({
+                ref: "file",
                 dense: "",
                 outlined: "",
                 "stack-label": "",
@@ -10320,10 +10326,16 @@
                 "bg-color": _ctx.bg
               }, _ctx.errorAttrs), {
                 append: _withCtx(() => [
-                  _createVNode(_component_q_icon, {
-                    name: "attach_file",
-                    size: "xs"
-                  })
+                  _createVNode(_component_q_btn, {
+                    flat: "",
+                    round: "",
+                    dense: "",
+                    size: "sm",
+                    icon: "attach_file",
+                    disable: _ctx.disable,
+                    "aria-label": _ctx.t('Choose a file'),
+                    onClick: _withModifiers(_ctx.pick, ["stop"])
+                  }, null, 8, ["disable", "aria-label", "onClick"])
                 ]),
                 default: _withCtx(() => [
                   (_ctx.tooltip)
@@ -20148,7 +20160,7 @@
               ]), 1032, ["label", "name", "id", "size", "maxlength", "form", "tooltip", "modelValue", "onUpdate:modelValue"]))
             }
         } },
-        "m-text-line": { hash: "d5fffd68", make: function (Vue) {
+        "m-text-line": { hash: "2d4ce553", make: function (Vue) {
             const { toDisplayString: _toDisplayString, createTextVNode: _createTextVNode, resolveComponent: _resolveComponent, withCtx: _withCtx, openBlock: _openBlock, createBlock: _createBlock, createCommentVNode: _createCommentVNode, renderSlot: _renderSlot, mergeProps: _mergeProps, createSlots: _createSlots } = Vue
 
             return function render(_ctx, _cache) {
@@ -20180,6 +20192,7 @@
                 "fill-mask": _ctx.fillMask,
                 "reverse-fill-mask": _ctx.reverseFillMask,
                 autocapitalize: "off",
+                inputmode: _ctx.keyboard,
                 autocomplete: _ctx.autocomplete
               }, _ctx.errorAttrs), _createSlots({
                 default: _withCtx(() => [
@@ -20203,7 +20216,7 @@
                       key: "0"
                     }
                   : undefined
-              ]), 1040, ["label", "prefix", "suffix", "model-value", "onUpdate:modelValue", "type", "for", "name", "size", "maxlength", "form", "loading", "rules", "disable", "bg-color", "mask", "fill-mask", "reverse-fill-mask", "autocomplete"]))
+              ]), 1040, ["label", "prefix", "suffix", "model-value", "onUpdate:modelValue", "type", "for", "name", "size", "maxlength", "form", "loading", "rules", "disable", "bg-color", "mask", "fill-mask", "reverse-fill-mask", "inputmode", "autocomplete"]))
             }
         } },
         "m-time-range": { hash: "4dde9a37", make: function (Vue) {

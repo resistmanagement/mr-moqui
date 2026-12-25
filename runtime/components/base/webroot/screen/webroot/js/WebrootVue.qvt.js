@@ -5692,6 +5692,10 @@
         }
     };
 
+    // Whether a finger is what points here (a phone, a tablet). A field that is focused there brings up the keyboard, which covers half
+    // the page: one that is chosen from (a drop-down, a date) asks for none (inputmode none) until it is touched again, to type.
+    qvt.touch = () => !!(root.matchMedia && root.matchMedia("(hover: none) and (pointer: coarse)").matches);
+
     // A value held here that follows the value given by the parent: the same widget works inside a form (v-model) and alone.
     const localValueMixin = {
         data() { return { local: this.modelValue }; },
@@ -5751,12 +5755,13 @@
         // The calendar opens under the field, from a click in it (typing and the date keys still work, the input keeps the focus)
         // or from its button (the calendar takes the focus and gives it back to the button); the mask fills only while typing, and
         // an empty field reads "Select date". A value can be cleared unless the field is required.
-        data() { return { focused: false, dateOpen: false, dateFocus: false }; },
+        // By touch the calendar comes without the keyboard; touching the field again, with the calendar open, brings up the digits.
+        data() { return { focused: false, dateOpen: false, dateFocus: false, touch: qvt.touch(), typing: false, openedAt: 0 }; },
         template:
             '<q-input dense outlined stack-label hide-bottom-space no-error-icon :label="label" :model-value="local" @update:model-value="onInput" :rules="allRules"' +
                     ' :mask="inputMask" :fill-mask="focused" :placeholder="focused ? undefined : placeholderText" :for="id" :name="name" :form="form" :disable="disable" :size="sizeVal"' +
                     ' :clearable="!required && !disable && hasValue" clear-icon="close" class="m-date-time" style="max-width:max-content;" :bg-color="bg" v-bind="errorAttrs"' +
-                    ' @focus="focused = true" @blur="focused = false" @click="openFromField">' +
+                    ' :inputmode="touch && hasDate && !typing ? \'none\' : \'numeric\'" @focus="focused = true" @blur="onBlur" @click="openFromField">' +
                 '<template v-slot:prepend v-if="hasDate">' +
                     '<q-btn flat round dense size="sm" icon="sym_o_calendar_today" :disable="disable" :aria-label="pickerLabel(\'Choose date for {field}\')" @keydown.enter.stop @click.stop="openDate(true)"></q-btn>' +
                 '</template>' +
@@ -5821,9 +5826,13 @@
             openFromField(event) {
                 const target = event && event.target;
                 if (target && target.closest && target.closest("button, .q-field__focusable-action, .q-field__append, .q-field__prepend")) return;
+                // the second touch, whether or not it closed the calendar first (a click on the label comes again from the input)
+                if (event && this.openedAt && event.timeStamp - this.openedAt > 100) this.typing = this.touch;
+                else if (event) this.openedAt = event.timeStamp;
                 this.openDate(false);
             },
-            onDate(value) { this.onInput(value); this.dateOpen = false; },
+            onBlur() { this.focused = false; this.typing = false; this.openedAt = 0; },
+            onDate(value) { this.onInput(value); this.dateOpen = false; this.openedAt = 0; },
             onTime(value) { this.onInput(value); if (this.$refs.qTimeProxy) this.$refs.qTimeProxy.hide(); }
         }
     });
@@ -5962,7 +5971,7 @@
             // Period mode is one labeled field: the base date, with the period and offset selects in a menu behind the button in its
             // append slot (as the find options of m-text-find), which reads the choice ("Last Month") once one is made.
             '<div v-else class="row"><q-input dense outlined stack-label hide-bottom-space :label="label" v-model="fields[name+\'_pdate\']"' +
-                    ' mask="####-##-##" fill-mask :for="id" :name="name+\'_pdate\'" :form="form" style="max-width:max-content;"' +
+                    ' mask="####-##-##" fill-mask inputmode="numeric" :for="id" :name="name+\'_pdate\'" :form="form" style="max-width:max-content;"' +
                     ' :bg-color="changed(name+\'_pdate\')">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
                 '<template v-slot:prepend>' +
@@ -6252,7 +6261,11 @@
         inject: { mFlowPop: { default: false } },
         data() { return { curOptions: this.options, allOptions: this.options, lastSearch: null, loading: false, listSearch: "", filtering: false,
             // the list in a filter: the values ticked as it opened, which stay on top, and the options seen, for the labels of ticked ones a search left out
-            topValues: [], seen: {}, tooMany: false }; },
+            topValues: [], seen: {}, tooMany: false,
+            // by touch: whether the menu is open, whether the keyboard was asked for, and whether the list opens as a sheet at the top
+            touch: qvt.touch(), popupOpen: false, typing: false, sheet: false }; },
+        // By touch the options open without the keyboard. A short list opens under the field; a long one, which is worth a search, as a sheet at
+        // the top of the page, whose field brings up the keyboard when it is touched: the options stay in view above it.
         // Selected text stays visible: hide-selected suppresses the chips as well as a single value. The menu opens under the field
         // (m-select-menu for a theme); with several values each option has a check box and the menu ends with Clear selected.
         template:
@@ -6286,7 +6299,7 @@
             '<q-select v-else ref="qSelect" :model-value="modelValue" @update:model-value="handleInput"' +
                     ' dense outlined options-dense use-input autocomplete="off" :use-chips="multiple" :name="name" :for="id" :form="form"' +
                     ' :input-debounce="serverSearch ? serverDelay : 100" @filter="filterFn" :clearable="allowEmpty||multiple" :disable="disable"' +
-                    ' :multiple="multiple" :emit-value="!onSelectGoTo" map-options behavior="menu" :new-value-mode="combo ? \'add-unique\' : undefined"' +
+                    ' :multiple="multiple" :emit-value="!onSelectGoTo" map-options :behavior="sheet ? \'dialog\' : \'menu\'" :inputmode="keyboard" :placeholder="sheet && popupOpen ? t(\'Search\') : undefined" @popup-show="onPopupShow" :new-value-mode="combo ? \'add-unique\' : undefined"' +
                     ' :menu-offset="[0, 4]" :popup-content-class="multiple ? \'m-select-menu m-select-menu--multi\' : \'m-select-menu\'" @popup-hide="onPopupHide"' +
                     ' :rules="[val => (required ? hasValue(val) : (allowEmpty||multiple||combo||val===\'\'||(val&&val.length)))||t(\'Please select an option\')]"' +
                     ' stack-label hide-bottom-space no-error-icon :label="label || undefined" :loading="loading" :bg-color="bg" :options="curOptions" v-bind="errorAttrs">' +
@@ -6307,6 +6320,11 @@
                 '<template v-if="$slots.after" v-slot:after><slot name="after"></slot></template>' +
             '</q-select>',
         computed: {
+            // a search that answers only to letters, or a field for a text of one's own with nothing to choose, is typed in at once
+            keyboard() {
+                const typed = (this.serverSearch && this.serverMinLength > 0) || (this.combo && !(this.allOptions || []).length);
+                return this.touch && !this.typing && !typed ? "none" : undefined;
+            },
             // in the side panel (mFlowPop.panel) the drop-down is a field with its menu, as everywhere
             inline() { return !!this.mFlowPop && !this.mFlowPop.panel && !this.combo && !this.onSelectGoTo; },
             // the filter's operator is drawn here, between the search and the options
@@ -6361,6 +6379,7 @@
                 if (list && list.length) this.setNewOptions(list);
             } else { this.curOptions = list; this.allOptions = list; }
         },
+        allOptions() { this.chooseSheet(); },
         // the list in a filter chip asks the server for what was typed, after a pause
         listSearch(term) {
             if (!this.inline || !this.serverSearch) return;
@@ -6408,11 +6427,27 @@
                 if (index < 0) { if (this.$refs.listInput) this.$refs.listInput.focus(); return; }
                 if (items[Math.min(index, items.length - 1)]) items[Math.min(index, items.length - 1)].focus();
             },
+            // not while it is open: Quasar would leave the one and open the other
+            chooseSheet() {
+                const count = (this.allOptions || []).length;
+                if (!this.popupOpen) this.sheet = this.touch && (this.serverSearch || this.combo || count > 10 || (!count && !!this.optionsUrl));
+            },
+            // the sheet is drawn at the end of the page, so its field is listened to there. Safari and Chrome bring the keyboard up as
+            // the focused field's inputmode changes
+            onPopupShow() {
+                this.popupOpen = true;
+                if (!this.sheet || this.keyboard !== "none") return;
+                this.$nextTick(() => {
+                    const input = root.document.querySelector(".q-select__dialog input");
+                    if (input) input.addEventListener("click", () => { this.typing = true; input.setAttribute("inputmode", "search"); });
+                });
+            },
             clearChosen() { this.$emit("update:modelValue", null); this.maybeSubmit(); },
             // what was typed to find values goes when the menu closes, so the field shows only the values chosen; not while a search
             // is answering, when Quasar closes the menu for a moment and opens it again with the answer (the text typed stays)
             onPopupHide() {
                 const select = this.$refs.qSelect;
+                if (!this.filtering) { this.popupOpen = false; this.typing = false; this.chooseSheet(); }
                 if (this.filtering) return;
                 if (this.multiple && select && select.updateInputValue) select.updateInputValue("", true);
             },
@@ -6545,6 +6580,7 @@
             },
         },
         created() {
+            this.chooseSheet();
             if (!this.inline) return;
             if (this.hosting) this.mFlowPop.hosted = true;
             this.topValues = this.chosenValues.slice();
@@ -6635,16 +6671,20 @@
         mixins: [fieldMixin, localValueMixin, defaultValueMixin],
         props: { modelValue: [String, Number], type: { type: String, default: "text" }, id: String, name: String, size: String, label: String,
             tooltip: String, prefix: String, suffix: String, disable: Boolean, mask: String, fillMask: String, reverseFillMask: Boolean, rules: Array, required: Boolean,
-            requiredMessage: { type: String, default: "Required" }, maxlength: String, form: String, autocomplete: { type: String, default: "off" } },
+            requiredMessage: { type: String, default: "Required" }, maxlength: String, form: String, autocomplete: { type: String, default: "off" },
+            // the keyboard of a phone: decimal, numeric, tel, email, url (the input-mode attribute); the field itself stays as it is
+            inputmode: String },
         emits: ["update:modelValue"],
         template:
             '<q-input dense outlined stack-label hide-bottom-space no-error-icon :label="label || undefined" :prefix="prefix" :suffix="suffix" :model-value="local" @update:model-value="onInput" :type="type"' +
                     ' :for="id" :name="name" :size="size" :maxlength="maxlength" :form="form" :loading="loading" :rules="allRules" :disable="disable" :bg-color="bg"' +
-                    ' :mask="mask" :fill-mask="fillMask" :reverse-fill-mask="reverseFillMask" autocapitalize="off" :autocomplete="autocomplete" v-bind="errorAttrs">' +
+                    ' :mask="mask" :fill-mask="fillMask" :reverse-fill-mask="reverseFillMask" autocapitalize="off" :inputmode="keyboard" :autocomplete="autocomplete" v-bind="errorAttrs">' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
                 '<template v-if="$slots.append" v-slot:append><slot name="append"></slot></template>' +
             '</q-input>',
         computed: {
+            // a mask of digits alone is typed on the digits
+            keyboard() { return this.inputmode || (this.mask && this.type === "text" && this.mask.includes("#") && !/[A-Za-z]/.test(this.mask) ? "numeric" : undefined); },
             allRules() {
                 const rules = this.rules ? this.rules.slice() : [];
                 if (this.required) rules.unshift((val) => (val !== null && val !== undefined && String(val).length > 0) || this.requiredMessage);
@@ -7018,11 +7058,16 @@
             disable: Boolean, form: String, tooltip: String },
         emits: ["update:modelValue"],
         template:
-            '<q-file dense outlined stack-label hide-bottom-space no-error-icon :use-chips="multiple" :counter="multiple" :label="label" :model-value="modelValue" @update:model-value="$emit(\'update:modelValue\', $event)" :name="name" :for="id"' +
+            '<q-file ref="file" dense outlined stack-label hide-bottom-space no-error-icon :use-chips="multiple" :counter="multiple" :label="label" :model-value="modelValue" @update:model-value="$emit(\'update:modelValue\', $event)" :name="name" :for="id"' +
                 ' :size="size" :multiple="multiple" :accept="accept" :form="form" :disable="disable" :bg-color="bg" v-bind="errorAttrs">' +
-                '<template v-slot:append><q-icon name="attach_file" size="xs"></q-icon></template>' +
+                '<template v-slot:append><q-btn flat round dense size="sm" icon="attach_file" :disable="disable" :aria-label="t(\'Choose a file\')" @click.stop="pick"></q-btn></template>' +
                 '<q-tooltip v-if="tooltip">{{tooltip}}</q-tooltip>' +
-            '</q-file>'
+            '</q-file>',
+        methods: {
+            t(text) { return moqui.t(text); },
+            // the paper clip opens the chooser as the field does (Quasar keeps a click there from the field)
+            pick(event) { this.$refs.file.pickFiles(event); }
+        }
     });
 
     component("m-range-find", {
